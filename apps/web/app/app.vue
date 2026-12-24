@@ -1,4 +1,0 @@
-<template>
-  <NuxtRouteAnnouncer />
-  <TodosTodoWorkspace />
-</template>

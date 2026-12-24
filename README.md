@@ -98,8 +98,9 @@ slice of a derived project while preserving the package boundaries.
 
 ```text
 apps/api            Elysia HTTP application
-apps/web            Nuxt SSR application
+apps/web            Nuxt dashboard host, a thin app extending packages/dashboard
 packages/contracts  framework-independent TypeBox DTOs
+packages/dashboard  Nuxt layer: dashboard shell, plugin admin pages, plugin layer discovery
 packages/database   Drizzle schema, migrations and repositories
 packages/config     shared TypeScript configuration
 packages/test-utils reusable test helpers
@@ -190,7 +191,7 @@ At the root, `nook-run --runner` keeps Turbo as the task runner and each app's `
 its session. The root `nook.toml` declares the apps, points the frontend at the API and lets the
 API accept `*.ntplatform.localhost` origins. Both apps still read the root `.env` for
 everything else. `bun run dev` inside `apps/api` or `apps/web` starts that app alone with the same
-URL; a standalone frontend uses the `NUXT_*_API_BASE_URL` values from `.env`.
+URL; a standalone frontend uses the `NUXT_PUBLIC_API_BASE_URL` value from `.env`.
 
 Put personal settings in an ignored root `nook.local.toml`. For a concurrent Git worktree, isolate
 its URLs with:
@@ -218,7 +219,7 @@ Stop it without deleting PostgreSQL data with `docker compose down`. Running
 ```sh
 bun run check             # format, lint, types, unit tests and builds (also: bun check)
 bun run test:integration  # requires the test PostgreSQL database
-bun run test:e2e          # API and Nuxt browser journeys
+bun run test:e2e          # dashboard browser journeys (the admin API is mocked)
 ```
 
 Integration commands refuse to use a database whose name does not contain `test`.

@@ -1,0 +1,97 @@
+import { describe, expect, test } from "bun:test";
+import {
+  failureLabel,
+  isPluginStatus,
+  isPluginTransient,
+  optimisticStatus,
+  pluginActionFor,
+  pluginActionsFor,
+  pluginIdOfPath,
+  windowTitle,
+  type PluginFailure,
+  type PluginState,
+} from "../../app/utils/plugins";
+
+const status = (state: PluginState, failure?: PluginFailure) => ({ id: "x", name: "X", state, failure });
+
+describe("plugin status", () => {
+  test("accepts the admin API's status shape", () => {
+    expect(isPluginStatus({ id: "hello", name: "Hello", state: "enabled" })).toBe(true);
+    expect(
+      isPluginStatus({ id: "hello", name: "Hello", state: "waiting", waitingFor: ["Database"], suspendedBy: "db" })
+    ).toBe(true);
+    expect(
+      isPluginStatus({ id: "hello", name: "Hello", state: "failed", failure: { reason: "timeout", message: "5s" } })
+    ).toBe(true);
+    expect(isPluginStatus({ id: "db", name: "Db", state: "failed", failure: { reason: "locked", message: "x" } })).toBe(
+      true
+    );
+  });
+
+  test("rejects anything else", () => {
+    expect(isPluginStatus({ id: "hello", name: "Hello", state: "sleeping" })).toBe(false);
+    expect(isPluginStatus({ id: "hello", state: "enabled" })).toBe(false);
+    expect(isPluginStatus({ id: "hello", name: "Hello", state: "failed", failure: { reason: "oops" } })).toBe(false);
+    expect(isPluginStatus({ id: "hello", name: "Hello", state: "waiting", waitingFor: "Database" })).toBe(false);
+    expect(isPluginStatus(null)).toBe(false);
+  });
+
+  test("labels every failure reason", () => {
+    expect(failureLabel("timeout")).toBe("Startup timed out");
+    expect(failureLabel("migration")).toBe("Migration failed");
+    expect(failureLabel("locked")).toBe("Another host is migrating it");
+    expect(failureLabel("pending")).toBe("Migration still running");
+  });
+
+  test("picks the action a toggle performs", () => {
+    expect(pluginActionFor("enabled")).toBe("disable");
+    expect(pluginActionFor("enabling")).toBe("disable");
+    expect(pluginActionFor("waiting")).toBe("disable");
+    expect(pluginActionFor("disabled")).toBe("enable");
+    expect(pluginActionFor("failed")).toBe("enable");
+    expect(pluginActionFor("registered")).toBe("enable");
+  });
+
+  test("shows where an action is heading, without the previous failure", () => {
+    const failed = {
+      id: "hello",
+      name: "Hello",
+      state: "failed",
+      failure: { reason: "error", message: "boom" },
+    } as const;
+    expect(optimisticStatus(failed, "enable")).toEqual({ id: "hello", name: "Hello", state: "enabling" });
+    expect(optimisticStatus({ id: "hello", name: "Hello", state: "enabled" }, "disable")).toMatchObject({
+      state: "disabled",
+    });
+  });
+
+  test("tells the states that change by themselves", () => {
+    for (const state of ["enabling", "migrating", "waiting"] as const)
+      expect(isPluginTransient(status(state))).toBe(true);
+    expect(isPluginTransient(status("enabled"))).toBe(false);
+    expect(isPluginTransient(status("failed", { reason: "error", message: "boom" }))).toBe(false);
+    // Retried at the next start, not sooner: nothing to poll for.
+    expect(isPluginTransient(status("failed", { reason: "locked", message: "held" }))).toBe(false);
+    expect(isPluginTransient(status("failed", { reason: "pending", message: "slow" }))).toBe(false);
+  });
+
+  test("offers both actions for a failure retried at the next start", () => {
+    expect(pluginActionsFor(status("failed", { reason: "locked", message: "held" }))).toEqual(["enable", "disable"]);
+    expect(pluginActionsFor(status("failed", { reason: "interrupted", message: "x" }))).toEqual(["enable", "disable"]);
+    expect(pluginActionsFor(status("failed", { reason: "error", message: "boom" }))).toEqual(["enable"]);
+    expect(pluginActionsFor(status("enabled"))).toEqual(["disable"]);
+  });
+
+  test("reads the plugin id of a dashboard path", () => {
+    expect(pluginIdOfPath("/plugins/hello")).toBe("hello");
+    expect(pluginIdOfPath("/plugins/hello/settings")).toBe("hello");
+    expect(pluginIdOfPath("/plugins")).toBeUndefined();
+    expect(pluginIdOfPath("/")).toBeUndefined();
+  });
+
+  test("titles the window without repeating the product name", () => {
+    expect(windowTitle("Plugins", "NTPlatform")).toBe("Plugins - NTPlatform");
+    expect(windowTitle(undefined, "NTPlatform")).toBe("NTPlatform");
+    expect(windowTitle("NTPlatform", "NTPlatform")).toBe("NTPlatform");
+  });
+});

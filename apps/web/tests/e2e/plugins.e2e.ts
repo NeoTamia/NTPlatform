@@ -1,0 +1,205 @@
+import { expect, type Page, type Route, test } from "@playwright/test";
+
+// The admin API is not part of this app yet: every test mocks it with route interception, following
+// the shared contract (`/api/v1/plugins`, RFC 9457 problem documents).
+interface PluginStatus {
+  id: string;
+  name: string;
+  state: "registered" | "enabling" | "migrating" | "enabled" | "waiting" | "disabled" | "failed";
+  failure?: {
+    reason: "error" | "timeout" | "interrupted" | "contract" | "cycle" | "migration" | "locked" | "pending";
+    message: string;
+  };
+  waitingFor?: string[];
+  suspendedBy?: string;
+}
+
+const api = "http://api.ntplatform.test/api/v1/plugins";
+
+const json = (route: Route, body: unknown, status = 200, contentType = "application/json") =>
+  route.fulfill({ status, contentType, body: JSON.stringify(body) });
+
+async function mockPluginsApi(page: Page, plugins: PluginStatus[]) {
+  const state = new Map(plugins.map(plugin => [plugin.id, plugin]));
+  await page.route(api, route => json(route, [...state.values()]));
+  return state;
+}
+
+const row = (page: Page, id: string) => page.locator(`li[data-plugin="${id}"]`);
+
+test("lists the plugins with their state", async ({ page }) => {
+  await mockPluginsApi(page, [
+    { id: "hello", name: "Hello", state: "enabled" },
+    { id: "greeter", name: "Greeter", state: "waiting", waitingFor: ["Database"], suspendedBy: "postgres" },
+    { id: "broken", name: "Broken", state: "failed", failure: { reason: "error", message: "Connection refused" } },
+  ]);
+  await page.goto("/");
+
+  await expect(page).toHaveURL(/\/plugins$/);
+  await expect(page).toHaveTitle("Plugins - NTPlatform");
+  await expect(row(page, "hello").getByTestId("plugin-state")).toHaveText("Enabled");
+  await expect(row(page, "greeter").getByTestId("plugin-state")).toHaveText("Waiting");
+  await expect(row(page, "greeter")).toContainText("Waiting for Database.");
+  await expect(row(page, "greeter")).toContainText("It was running until postgres was disabled.");
+  await expect(row(page, "broken").getByTestId("plugin-failure")).toHaveText("Startup error: Connection refused");
+});
+
+test("enables a plugin with optimistic feedback", async ({ page }) => {
+  const state = await mockPluginsApi(page, [{ id: "hello", name: "Hello", state: "disabled" }]);
+  const { promise: answered, resolve: release } = Promise.withResolvers<void>();
+  await page.route(`${api}/hello/enable`, async route => {
+    await answered;
+    const enabled: PluginStatus = { id: "hello", name: "Hello", state: "enabled" };
+    state.set("hello", enabled);
+    await json(route, enabled);
+  });
+  await page.goto("/plugins");
+
+  await page.getByRole("button", { name: "Enable Hello" }).click();
+  await expect(row(page, "hello").getByTestId("plugin-state")).toHaveText("Starting");
+  release();
+  await expect(row(page, "hello").getByTestId("plugin-state")).toHaveText("Enabled");
+  await expect(page.getByRole("button", { name: "Disable Hello" })).toBeEnabled();
+});
+
+test("treats an enable that waits for services as progress, not an error", async ({ page }) => {
+  const state = await mockPluginsApi(page, [{ id: "greeter", name: "Greeter", state: "disabled" }]);
+  await page.route(`${api}/greeter/enable`, async route => {
+    const waiting: PluginStatus = { id: "greeter", name: "Greeter", state: "waiting", waitingFor: ["Database"] };
+    state.set("greeter", waiting);
+    await json(route, waiting);
+  });
+  await page.goto("/plugins");
+
+  await page.getByRole("button", { name: "Enable Greeter" }).click();
+  await expect(row(page, "greeter").getByTestId("plugin-state")).toHaveText("Waiting");
+  const toast = page.getByRole("region", { name: /notifications/i }).getByRole("listitem");
+  await expect(toast).toContainText("Greeter is waiting for its services");
+  await expect(page.getByRole("button", { name: "Disable Greeter" })).toBeEnabled();
+});
+
+test("rolls back and shows the problem when an action is denied", async ({ page }) => {
+  await mockPluginsApi(page, [{ id: "hello", name: "Hello", state: "enabled" }]);
+  await page.route(`${api}/hello/disable`, route =>
+    json(
+      route,
+      {
+        type: "forbidden",
+        code: "FORBIDDEN",
+        title: "Forbidden",
+        status: 403,
+        detail: "You may not disable hello.",
+        requestId: "7f1c",
+      },
+      403,
+      "application/problem+json"
+    )
+  );
+  await page.goto("/plugins");
+
+  await page.getByRole("button", { name: "Disable Hello" }).click();
+  const toast = page.getByRole("region", { name: /notifications/i }).getByRole("listitem");
+  await expect(toast).toContainText("Forbidden");
+  await expect(toast).toContainText("You may not disable hello.");
+  await expect(row(page, "hello").getByTestId("plugin-state")).toHaveText("Enabled");
+});
+
+test("serves the pages of a plugin layer", async ({ page, isMobile }) => {
+  await mockPluginsApi(page, [{ id: "hello", name: "Hello", state: "enabled" }]);
+  await page.goto("/plugins");
+
+  if (isMobile) await page.getByRole("button", { name: /open/i }).first().click();
+  await page.getByRole("navigation", { name: "Dashboard" }).getByRole("link", { name: "Hello" }).click();
+  await expect(page).toHaveURL(/\/plugins\/hello$/);
+  await expect(page.getByText("Hello from the fixture plugin layer.")).toBeVisible();
+});
+
+test("reports a network error and keeps the row", async ({ page }) => {
+  await mockPluginsApi(page, [{ id: "hello", name: "Hello", state: "enabled" }]);
+  await page.goto("/plugins");
+  await expect(row(page, "hello").getByTestId("plugin-state")).toHaveText("Enabled");
+
+  // From now on the API is unreachable: the action and the reload after it both fail.
+  await page.route(`${api}**`, route => route.abort("connectionrefused"));
+  await page.getByRole("button", { name: "Disable Hello" }).click();
+  const toast = page.getByRole("region", { name: /notifications/i }).getByRole("listitem");
+  await expect(toast).toContainText("The API is unreachable");
+  await expect(row(page, "hello").getByTestId("plugin-state")).toHaveText("Enabled");
+});
+
+test("reports a non-problem HTML error and shows the server's state", async ({ page }) => {
+  const state = await mockPluginsApi(page, [{ id: "greeter", name: "Greeter", state: "enabled" }]);
+  await page.route(`${api}/greeter/disable`, async route => {
+    // The proxy gave up, but the server went on: the reload must show what it did.
+    state.set("greeter", { id: "greeter", name: "Greeter", state: "waiting", waitingFor: ["Database"] });
+    await route.fulfill({ status: 502, contentType: "text/html", body: "<html><h1>Bad gateway</h1></html>" });
+  });
+  await page.goto("/plugins");
+
+  await page.getByRole("button", { name: "Disable Greeter" }).click();
+  const toast = page.getByRole("region", { name: /notifications/i }).getByRole("listitem");
+  await expect(toast).toContainText("The API answered with status 502");
+  await expect(row(page, "greeter").getByTestId("plugin-state")).toHaveText("Waiting");
+});
+
+test("polls while a plugin is starting, and refreshes on demand", async ({ page }) => {
+  const state = await mockPluginsApi(page, [{ id: "hello", name: "Hello", state: "enabling" }]);
+  await page.goto("/plugins");
+  await expect(row(page, "hello").getByTestId("plugin-state")).toHaveText("Starting");
+
+  state.set("hello", { id: "hello", name: "Hello", state: "enabled" });
+  await expect(row(page, "hello").getByTestId("plugin-state")).toHaveText("Enabled");
+
+  state.set("hello", { id: "hello", name: "Hello", state: "disabled" });
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect(row(page, "hello").getByTestId("plugin-state")).toHaveText("Disabled");
+});
+
+test("shows an unavailable page for a disabled plugin's pages", async ({ page }) => {
+  await mockPluginsApi(page, [{ id: "hello", name: "Hello", state: "disabled" }]);
+  await page.goto("/plugins/hello");
+
+  await expect(page.getByTestId("plugin-unavailable")).toContainText("Hello is not enabled");
+  await expect(page.getByText("Hello from the fixture plugin layer.")).toHaveCount(0);
+});
+
+test("shows the shell at once on a deep link while the list is slow", async ({ page }) => {
+  const { promise: answered, resolve: release } = Promise.withResolvers<void>();
+  await page.route(api, async route => {
+    await answered;
+    await json(route, [{ id: "hello", name: "Hello", state: "enabled" }]);
+  });
+  await page.goto("/plugins/hello");
+
+  await expect(page.getByRole("status", { name: "Loading the plugin" })).toBeVisible();
+  release();
+  await expect(page.getByText("Hello from the fixture plugin layer.")).toBeVisible();
+});
+
+test("offers both actions for a failure retried at the next start", async ({ page }) => {
+  const state = await mockPluginsApi(page, [
+    { id: "audit", name: "Audit", state: "failed", failure: { reason: "locked", message: "host b holds the lock" } },
+  ]);
+  await page.route(`${api}/audit/disable`, async route => {
+    const disabled: PluginStatus = { id: "audit", name: "Audit", state: "disabled" };
+    state.set("audit", disabled);
+    await json(route, disabled);
+  });
+  await page.goto("/plugins");
+
+  await expect(row(page, "audit").getByTestId("plugin-state")).toHaveText("Retried at the next start");
+  await expect(row(page, "audit").getByTestId("plugin-failure")).toHaveText(
+    "Another host is migrating it: host b holds the lock"
+  );
+  await expect(page.getByRole("button", { name: "Enable Audit" })).toBeVisible();
+  await page.getByRole("button", { name: "Disable Audit" }).click();
+  await expect(row(page, "audit").getByTestId("plugin-state")).toHaveText("Disabled");
+});
+
+test("gates a plugin page that has no dashboard layout", async ({ page }) => {
+  await mockPluginsApi(page, [{ id: "hello", name: "Hello", state: "disabled" }]);
+  await page.goto("/plugins/hello/bare");
+
+  await expect(page.getByTestId("plugin-unavailable")).toContainText("Hello is not enabled");
+  await expect(page.getByText("A bare page of the fixture plugin.")).toHaveCount(0);
+});

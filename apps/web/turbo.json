@@ -1,0 +1,18 @@
+{
+  "$schema": "https://v2-11-17.turborepo.dev/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "env": ["NTPLATFORM_PLUGINS_DIR"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/plugins/**"]
+    },
+    "test:unit": {
+      "env": ["NTPLATFORM_PLUGINS_DIR"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/plugins/**"]
+    },
+    "typecheck": {
+      "env": ["NTPLATFORM_PLUGINS_DIR"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/plugins/**"]
+    }
+  }
+}
