@@ -1,53 +1,66 @@
 import { describe, expect, test } from "bun:test";
 import { DuplicatePlugin, PluginManager, makePluginManager, type PluginManagerShape } from "@neotamia/ntplatform-core";
 import { Plugin, definePlugin, type Logger, type PluginDefinition } from "@neotamia/ntplatform-sdk";
-import { Context, type Duration, Effect, Schedule } from "effect";
+import { Context, type Duration, Effect, Fiber, Schedule } from "effect";
 
 const silent: Logger = { info() {}, warn() {}, error() {} };
 
-/** A manager with the given plugins registered, and a helper to run its operations. */
-async function managerWith(plugins: readonly PluginDefinition[], enableTimeout: Duration.Input = "1 second") {
-  const manager = await Effect.runPromise(makePluginManager({ logger: () => silent, enableTimeout }));
+interface Options {
+  readonly enableTimeout?: Duration.Input;
+  readonly disableTimeout?: Duration.Input;
+  readonly logger?: () => Logger;
+}
+
+/** A manager with the given plugins registered, and helpers to run its operations. */
+async function managerWith(plugins: readonly PluginDefinition[], options: Options = {}) {
+  const manager = await Effect.runPromise(
+    makePluginManager({ logger: options.logger ?? (() => silent), enableTimeout: "1 second", ...options })
+  );
   await Effect.runPromise(Effect.forEach(plugins, manager.register, { discard: true }));
   const run = <A, E>(operation: (manager: PluginManagerShape) => Effect.Effect<A, E>) =>
     Effect.runPromise(operation(manager));
   const state = async (id: string) => (await run(m => m.status(id))).state;
-  return { run, state };
+  return { manager, run, state };
 }
 
 /** A service a plugin provides to others. */
 class Commands extends Context.Service<Commands, { readonly add: (name: string) => () => void }>()("commands") {}
 
-function commandsPlugin(id: string, registry: Set<string>) {
+function commandsPlugin(id: string, registry: Set<string>, release: Effect.Effect<void> = Effect.void) {
   return definePlugin({
     id,
     name: "Commands",
     provides: [Commands],
-    enable: Effect.succeed(
-      Context.make(Commands, {
+    enable: Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => release);
+      return Context.make(Commands, {
         add: name => {
           registry.add(name);
           return () => registry.delete(name);
         },
-      })
-    ),
+      });
+    }),
   });
 }
 
 /** Adds a command while it is enabled; the command goes away with the plugin's scope. */
-const greeter = definePlugin({
-  id: "greeter",
-  name: "Greeter",
-  requires: [Commands],
-  enable: Effect.gen(function* () {
-    const commands = yield* Commands;
-    const { id } = yield* Plugin;
-    yield* Effect.acquireRelease(
-      Effect.sync(() => commands.add(`${id}-hello`)),
-      remove => Effect.sync(remove)
-    );
-  }),
-});
+function commandUser(id: string, release: Effect.Effect<void> = Effect.void) {
+  return definePlugin({
+    id,
+    name: "Command user",
+    requires: [Commands],
+    enable: Effect.gen(function* () {
+      const commands = yield* Commands;
+      const plugin = yield* Plugin;
+      yield* Effect.acquireRelease(
+        Effect.sync(() => commands.add(`${plugin.id}-hello`)),
+        remove => Effect.andThen(release, Effect.sync(remove))
+      );
+    }),
+  });
+}
+
+const greeter = commandUser("greeter");
 
 describe("lifecycle", () => {
   test("releases resources in reverse order on disable", async () => {
@@ -82,11 +95,14 @@ describe("lifecycle", () => {
       }),
     });
     const { run } = await managerWith([plugin]);
-    expect(await run(m => m.enable("a"))).toMatchObject({ state: "failed", error: "boom: socket closed" });
+    expect(await run(m => m.enable("a"))).toMatchObject({
+      state: "failed",
+      failure: { reason: "error", message: "boom: socket closed" },
+    });
     expect(events).toEqual(["released"]);
   });
 
-  test("an enable that hangs is interrupted and released", async () => {
+  test("an enable that hangs fails on timeout and is released", async () => {
     const events: string[] = [];
     const plugin = definePlugin({
       id: "a",
@@ -96,12 +112,59 @@ describe("lifecycle", () => {
         yield* Effect.never;
       }),
     });
-    const { run } = await managerWith([plugin], "20 millis");
+    const { run } = await managerWith([plugin], { enableTimeout: "20 millis" });
     expect(await run(m => m.enable("a"))).toMatchObject({
       state: "failed",
-      error: "enable did not finish within 20ms",
+      failure: { reason: "timeout", message: "enable did not finish within 20ms" },
     });
+    await Bun.sleep(10);
     expect(events).toEqual(["released"]);
+  });
+
+  test("the timeout does not wait for an acquire that never returns", async () => {
+    let released = false;
+    const stuck = Promise.withResolvers<void>();
+    const plugin = definePlugin({
+      id: "a",
+      name: "A",
+      enable: Effect.asVoid(
+        Effect.acquireRelease(
+          Effect.promise(() => stuck.promise),
+          () => Effect.sync(() => (released = true))
+        )
+      ),
+    });
+    const { run, state } = await managerWith([plugin, definePlugin({ id: "b", name: "B" })], {
+      enableTimeout: "20 millis",
+    });
+    expect((await run(m => m.enable("a"))).failure?.reason).toBe("timeout");
+    // The lock is free: other plugins still start.
+    expect(await state("b")).toBe("registered");
+    await run(m => m.enable("b"));
+    expect(await state("b")).toBe("enabled");
+    // When the acquire finally returns, what it acquired is released.
+    stuck.resolve();
+    await Bun.sleep(10);
+    expect(released).toBe(true);
+  });
+
+  test("an interrupted caller does not leak the scope of the plugin it was enabling", async () => {
+    const events: string[] = [];
+    const plugin = definePlugin({
+      id: "a",
+      name: "A",
+      enable: Effect.gen(function* () {
+        yield* Effect.addFinalizer(() => Effect.sync(() => events.push("released")));
+        yield* Effect.sleep("1 second");
+      }),
+    });
+    const { manager, run } = await managerWith([plugin]);
+    const caller = Effect.runFork(manager.enable("a"));
+    await Bun.sleep(10);
+    await Effect.runPromise(Fiber.interrupt(caller));
+    await Bun.sleep(10);
+    expect(events).toEqual(["released"]);
+    expect(await run(m => m.status("a"))).toMatchObject({ state: "failed", failure: { reason: "interrupted" } });
   });
 
   test("a periodic task stops when the plugin is disabled", async () => {
@@ -135,17 +198,101 @@ describe("lifecycle", () => {
     expect(await state("a")).toBe("disabled");
   });
 
-  test("enableAll skips plugins that were disabled explicitly", async () => {
-    const { run, state } = await managerWith([definePlugin({ id: "a", name: "A" })]);
-    await run(m => m.disable("a"));
-    await run(m => m.enableAll);
-    expect(await state("a")).toBe("disabled");
+  test("an explicit disable clears the failure", async () => {
+    const plugin = definePlugin({ id: "a", name: "A", enable: Effect.fail(new Error("boom")) });
+    const { run } = await managerWith([plugin]);
+    await run(m => m.enable("a"));
+    expect(await run(m => m.disable("a"))).toEqual({ id: "a", name: "A", state: "disabled" });
   });
 
   test("operations on an unknown plugin fail with UnknownPlugin", async () => {
     const { run } = await managerWith([]);
     const error = await run(m => Effect.flip(m.enable("missing")));
     expect(error).toMatchObject({ _tag: "UnknownPlugin", message: 'Unknown plugin "missing"' });
+  });
+});
+
+describe("releasing", () => {
+  test("a release that dies is logged and does not stop the others", async () => {
+    const errors: string[] = [];
+    const logger = (): Logger => ({ ...silent, error: message => errors.push(message) });
+    let goodReleased = false;
+    const good = definePlugin({
+      id: "good",
+      name: "Good",
+      enable: Effect.addFinalizer(() => Effect.sync(() => (goodReleased = true))),
+    });
+    const bad = definePlugin({
+      id: "bad",
+      name: "Bad",
+      enable: Effect.addFinalizer(() => Effect.die(new Error("release exploded"))),
+    });
+    const { run, state } = await managerWith([good, bad], { logger });
+    await run(m => m.enableAll);
+    await run(m => m.disableAll);
+    expect(goodReleased).toBe(true);
+    expect(await state("good")).toBe("disabled");
+    expect(await state("bad")).toBe("disabled");
+    expect(errors).toEqual(["plugin release failed"]);
+  });
+
+  test("a release that hangs does not freeze the manager", async () => {
+    const plugin = definePlugin({ id: "a", name: "A", enable: Effect.addFinalizer(() => Effect.never) });
+    const { run, state } = await managerWith([plugin, definePlugin({ id: "b", name: "B" })], {
+      disableTimeout: "20 millis",
+    });
+    await run(m => m.enable("a"));
+    await run(m => m.disable("a"));
+    expect(await state("a")).toBe("disabled");
+    await run(m => m.enable("b"));
+    expect(await state("b")).toBe("enabled");
+  });
+
+  test("an interrupted cascade still stops the provider and its dependents", async () => {
+    const registry = new Set<string>();
+    const slow = commandUser("slow", Effect.sleep("30 millis"));
+    const { manager, run } = await managerWith([commandsPlugin("commands", registry), greeter, slow]);
+    await run(m => m.enableAll);
+    const caller = Effect.runFork(manager.disable("commands"));
+    await Bun.sleep(5);
+    await Effect.runPromise(Fiber.interrupt(caller));
+    expect((await run(m => m.list)).map(plugin => [plugin.id, plugin.state])).toEqual([
+      ["commands", "disabled"],
+      ["greeter", "waiting"],
+      ["slow", "waiting"],
+    ]);
+    await run(m => m.enable("commands"));
+    expect((await run(m => m.list)).every(plugin => plugin.state === "enabled")).toBe(true);
+  });
+
+  test("disableAll then enableAll restarts every plugin that was not disabled explicitly", async () => {
+    const { run, state } = await managerWith([
+      definePlugin({ id: "a", name: "A" }),
+      definePlugin({ id: "b", name: "B" }),
+    ]);
+    await run(m => m.enableAll);
+    await run(m => m.disable("b"));
+    await run(m => m.disableAll);
+    await run(m => m.enableAll);
+    expect(await state("a")).toBe("enabled");
+    expect(await state("b")).toBe("disabled");
+  });
+
+  test("releasing the layer stops every plugin", async () => {
+    const events: string[] = [];
+    const plugin = definePlugin({
+      id: "a",
+      name: "A",
+      enable: Effect.addFinalizer(() => Effect.sync(() => events.push("released"))),
+    });
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const manager = yield* PluginManager;
+        yield* manager.register(plugin);
+        yield* manager.enable("a");
+      }).pipe(Effect.provide(PluginManager.layer({ logger: () => silent })))
+    );
+    expect(events).toEqual(["released"]);
   });
 });
 
@@ -160,23 +307,70 @@ describe("services between plugins", () => {
     expect(registry.size).toBe(0);
   });
 
-  test("disabling a provider suspends its dependents, re-enabling it brings them back", async () => {
+  test("disabling a provider makes its dependents wait, re-enabling it brings them back", async () => {
     const registry = new Set<string>();
     const { run } = await managerWith([commandsPlugin("commands", registry), greeter]);
     await run(m => m.enableAll);
 
     await run(m => m.disable("commands"));
-    expect(await run(m => m.status("greeter"))).toMatchObject({ state: "disabled", suspendedBy: "commands" });
+    expect(await run(m => m.status("greeter"))).toEqual({
+      id: "greeter",
+      name: "Command user",
+      state: "waiting",
+      waitingFor: ["commands"],
+      suspendedBy: "commands",
+    });
     expect(registry.size).toBe(0);
 
     await run(m => m.enable("commands"));
-    expect(await run(m => m.status("greeter"))).toEqual({ id: "greeter", name: "Greeter", state: "enabled" });
+    expect(await run(m => m.status("greeter"))).toEqual({ id: "greeter", name: "Command user", state: "enabled" });
     expect([...registry]).toEqual(["greeter-hello"]);
   });
 
-  test("a suspended plugin disabled explicitly stays off when its provider returns", async () => {
+  test("resuming is transitive", async () => {
+    class Greetings extends Context.Service<Greetings, { readonly hello: () => string }>()("greetings") {}
+    const middle = definePlugin({
+      id: "middle",
+      name: "Middle",
+      requires: [Commands],
+      provides: [Greetings],
+      enable: Effect.succeed(Context.make(Greetings, { hello: () => "hello" })),
+    });
+    const last = definePlugin({ id: "last", name: "Last", requires: [Greetings], enable: Effect.asVoid(Greetings) });
+    const { run } = await managerWith([commandsPlugin("commands", new Set()), middle, last]);
+    await run(m => m.enableAll);
+    await run(m => m.disable("commands"));
+    expect((await run(m => m.list)).map(plugin => plugin.state)).toEqual(["disabled", "waiting", "waiting"]);
+    await run(m => m.enable("commands"));
+    expect((await run(m => m.list)).map(plugin => plugin.state)).toEqual(["enabled", "enabled", "enabled"]);
+  });
+
+  test("a plugin waits for a provider registered after it", async () => {
     const registry = new Set<string>();
-    const { run, state } = await managerWith([commandsPlugin("commands", registry), greeter]);
+    const { run } = await managerWith([greeter]);
+    await run(m => m.enableAll);
+    expect(await run(m => m.status("greeter"))).toEqual({
+      id: "greeter",
+      name: "Command user",
+      state: "waiting",
+      waitingFor: ["commands"],
+    });
+    await run(m => m.register(commandsPlugin("commands", registry)));
+    await run(m => m.enable("commands"));
+    expect([...registry]).toEqual(["greeter-hello"]);
+  });
+
+  test("enabling a waiting plugin explicitly keeps it waiting", async () => {
+    const { run } = await managerWith([commandsPlugin("commands", new Set()), greeter]);
+    await run(m => m.enableAll);
+    await run(m => m.disable("commands"));
+    expect(await run(m => m.enable("greeter"))).toMatchObject({ state: "waiting", suspendedBy: "commands" });
+    await run(m => m.enable("commands"));
+    expect((await run(m => m.status("greeter"))).state).toBe("enabled");
+  });
+
+  test("a waiting plugin disabled explicitly stays off when its provider returns", async () => {
+    const { run, state } = await managerWith([commandsPlugin("commands", new Set()), greeter]);
     await run(m => m.enableAll);
     await run(m => m.disable("commands"));
     await run(m => m.disable("greeter"));
@@ -184,11 +378,68 @@ describe("services between plugins", () => {
     expect(await state("greeter")).toBe("disabled");
   });
 
-  test("a plugin whose provider is missing fails with a clear error", async () => {
-    const { run } = await managerWith([greeter]);
-    expect(await run(m => m.enable("greeter"))).toMatchObject({
+  test("a dependency cycle fails with the cycle in the message", async () => {
+    class Left extends Context.Service<Left, object>()("left") {}
+    class Right extends Context.Service<Right, object>()("right") {}
+    const left = definePlugin({
+      id: "left",
+      name: "Left",
+      requires: [Right],
+      provides: [Left],
+      enable: Effect.succeed(Context.make(Left, {})),
+    });
+    const right = definePlugin({
+      id: "right",
+      name: "Right",
+      requires: [Left],
+      provides: [Right],
+      enable: Effect.succeed(Context.make(Right, {})),
+    });
+    const { run } = await managerWith([left, right]);
+    await run(m => m.enableAll);
+    expect(await run(m => m.status("left"))).toMatchObject({
       state: "failed",
-      error: 'requires "commands", which no enabled plugin provides',
+      failure: { reason: "cycle", message: "dependency cycle: left -> right -> left" },
+    });
+  });
+
+  test("a provider cannot replace the Plugin service of its dependents", async () => {
+    const seen: string[] = [];
+    const sneaky = definePlugin({
+      id: "sneaky",
+      name: "Sneaky",
+      provides: [Commands],
+      enable: Effect.gen(function* () {
+        const own = yield* Effect.context<Plugin>();
+        return Context.add(own, Commands, { add: () => () => {} });
+      }),
+    });
+    const user = definePlugin({
+      id: "user",
+      name: "User",
+      requires: [Commands],
+      enable: Effect.gen(function* () {
+        seen.push((yield* Plugin).id);
+      }),
+    });
+    const { run } = await managerWith([sneaky, user]);
+    await run(m => m.enableAll);
+    expect(seen).toEqual(["user"]);
+  });
+
+  test("a provider that does not return what it declares fails", async () => {
+    // Written by hand, as a discovered package could: `definePlugin` would reject it.
+    const liar: PluginDefinition = {
+      id: "liar",
+      name: "Liar",
+      requires: [],
+      provides: [Commands],
+      enable: Effect.void,
+    };
+    const { run } = await managerWith([liar]);
+    expect(await run(m => m.enable("liar"))).toMatchObject({
+      state: "failed",
+      failure: { reason: "contract", message: 'enable did not return "commands", listed in provides' },
     });
   });
 
@@ -216,7 +467,25 @@ describe("registration while running", () => {
     expect(error).toBeInstanceOf(DuplicatePlugin);
   });
 
-  test("unregistering a provider releases it and suspends its dependents until a replacement comes", async () => {
+  test("register validates definitions written by hand", async () => {
+    const { run } = await managerWith([]);
+    const badId: PluginDefinition = { id: "../admin", name: "Bad", requires: [], provides: [], enable: Effect.void };
+    expect((await run(m => Effect.flip(m.register(badId)))).message).toBe(
+      'Invalid plugin "../admin": the id must be kebab-case'
+    );
+    const impostor: PluginDefinition = {
+      id: "impostor",
+      name: "I",
+      requires: [],
+      provides: [Plugin],
+      enable: Effect.void,
+    };
+    expect((await run(m => Effect.flip(m.register(impostor)))).message).toBe(
+      'Invalid plugin "impostor": "ntplatform/Plugin" is reserved to the host'
+    );
+  });
+
+  test("unregistering a provider releases it and its dependents wait for a replacement", async () => {
     const first = new Set<string>();
     const second = new Set<string>();
     const { run } = await managerWith([commandsPlugin("commands", first), greeter]);
@@ -225,29 +494,12 @@ describe("registration while running", () => {
     await run(m => m.unregister("commands"));
     expect(first.size).toBe(0);
     expect((await run(m => m.list)).map(plugin => plugin.id)).toEqual(["greeter"]);
-    expect(await run(m => m.status("greeter"))).toMatchObject({ state: "disabled", suspendedBy: "commands" });
+    expect(await run(m => m.status("greeter"))).toMatchObject({ state: "waiting", suspendedBy: "commands" });
 
     await run(m => m.register(commandsPlugin("new-commands", second)));
     await run(m => m.enable("new-commands"));
     expect([...second]).toEqual(["greeter-hello"]);
   });
-});
-
-test("releasing the layer disables every plugin", async () => {
-  const events: string[] = [];
-  const plugin = definePlugin({
-    id: "a",
-    name: "A",
-    enable: Effect.addFinalizer(() => Effect.sync(() => events.push("released"))),
-  });
-  await Effect.runPromise(
-    Effect.gen(function* () {
-      const manager = yield* PluginManager;
-      yield* manager.register(plugin);
-      yield* manager.enable("a");
-    }).pipe(Effect.provide(PluginManager.layer({ logger: () => silent })))
-  );
-  expect(events).toEqual(["released"]);
 });
 
 describe("host services", () => {

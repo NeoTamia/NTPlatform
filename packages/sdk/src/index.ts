@@ -52,6 +52,17 @@ export interface PluginDefinition {
 
 const PLUGIN_ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 
+/** Whether `id` is a valid plugin id: kebab-case, starting with a letter. */
+export const isPluginId = (id: string): boolean => PLUGIN_ID.test(id);
+
+/** `enable` may be omitted only when the plugin provides nothing. */
+type EnableField<
+  Requires extends readonly ServiceKey[],
+  Provides extends readonly ServiceKey[],
+> = Provides["length"] extends 0
+  ? { readonly enable?: Effect.Effect<void, unknown, Requirements<Requires>> }
+  : { readonly enable: Effect.Effect<Provided<Provides>, unknown, Requirements<Requires>> };
+
 /**
  * Declares a plugin. The compiler checks that `enable` only uses the services listed in
  * `requires` and returns every service listed in `provides`.
@@ -61,14 +72,15 @@ const PLUGIN_ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 export function definePlugin<
   const Requires extends readonly ServiceKey[] = [],
   const Provides extends readonly ServiceKey[] = [],
->(definition: {
-  readonly id: string;
-  readonly name: string;
-  readonly requires?: Requires;
-  readonly provides?: Provides;
-  readonly enable?: Effect.Effect<Provided<Provides>, unknown, Requirements<Requires>>;
-}): PluginDefinition {
-  if (!PLUGIN_ID.test(definition.id)) throw new Error(`Invalid plugin id "${definition.id}": use kebab-case`);
+>(
+  definition: {
+    readonly id: string;
+    readonly name: string;
+    readonly requires?: Requires;
+    readonly provides?: Provides;
+  } & EnableField<Requires, Provides>
+): PluginDefinition {
+  if (!isPluginId(definition.id)) throw new Error(`Invalid plugin id "${definition.id}": use kebab-case`);
   return {
     id: definition.id,
     name: definition.name,

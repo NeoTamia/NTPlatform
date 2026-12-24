@@ -33,7 +33,10 @@ describe("definePlugin", () => {
           // @ts-expect-error declares that it provides Commands but returns nothing.
           enable: Effect.void,
         }),
+      () =>
+        // @ts-expect-error a plugin that provides a service must say how in `enable`.
+        definePlugin({ id: "lazy", name: "Lazy", provides: [Commands] }),
     ];
-    expect(checks).toHaveLength(2);
+    expect(checks).toHaveLength(3);
   });
 });
