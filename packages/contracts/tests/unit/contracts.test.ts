@@ -14,6 +14,12 @@ describe("plugin contracts", () => {
       Schema.is(PluginStatusSchema)({ ...example, state: "waiting", waitingFor: ["db"], suspendedBy: "database" })
     ).toBe(true);
     expect(Schema.is(PluginStatusSchema)({ ...example, failure: { reason: "oops", message: "" } })).toBe(false);
+    for (const reason of ["migration", "locked", "pending"]) {
+      expect(Schema.is(PluginStatusSchema)({ ...example, state: "failed", failure: { reason, message: "" } })).toBe(
+        true
+      );
+    }
+    expect(Schema.is(PluginStatusSchema)({ ...example, state: "migrating" })).toBe(true);
     expect(Schema.is(PluginStatusSchema)({ ...example, state: "running" })).toBe(false);
   });
 

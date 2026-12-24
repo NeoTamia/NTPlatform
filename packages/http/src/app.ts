@@ -23,7 +23,7 @@ import type { MountedVersion, PluginRoutes } from "./routes";
 export class PluginDisabled extends Data.TaggedError("PluginDisabled")<{}> {}
 /** The plugin waits for services; which ones stays in the admin API. */
 export class PluginWaiting extends Data.TaggedError("PluginWaiting")<{}> {}
-/** The plugin is enabling; the client should retry. */
+/** The plugin is migrating or enabling; the client should retry. */
 export class PluginStarting extends Data.TaggedError("PluginStarting")<{}> {}
 /** The plugin failed. Why stays in the admin API: it may name internal resources. */
 export class PluginFailed extends Data.TaggedError("PluginFailed")<{}> {}
@@ -247,6 +247,8 @@ function failUnlessEnabled({
       return Effect.void;
     case "waiting":
       return Effect.fail(new PluginWaiting());
+    // Migrations run before `enable`: to a client, both are the plugin starting.
+    case "migrating":
     case "enabling":
       return Effect.fail(new PluginStarting());
     case "failed":

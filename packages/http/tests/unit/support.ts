@@ -1,5 +1,10 @@
 import { expect } from "bun:test";
-import { PluginManager, type PluginManagerOptions } from "@neotamia/ntplatform-core";
+import {
+  PluginManager,
+  PluginMigrator,
+  type PluginManagerOptions,
+  type PluginMigratorShape,
+} from "@neotamia/ntplatform-core";
 import { Http } from "@neotamia/ntplatform-sdk/http";
 import { Context, Effect, Layer, ManagedRuntime } from "effect";
 import { RequestAbilities } from "@/abilities";
@@ -13,10 +18,18 @@ export interface TestHostOptions extends Omit<HttpAppOptions, "runtime" | "route
   readonly abilities?: Layer.Layer<RequestAbilities>;
   readonly routes?: PluginRoutesOptions;
   readonly manager?: Omit<PluginManagerOptions, "services">;
+  /** Runs plugins' migrations; without it, a plugin with migrations fails. */
+  readonly migrator?: PluginMigratorShape;
 }
 
 /** A host with no plugin yet: register them through `manager`. */
-export function makeHost({ abilities, routes: routesOptions, manager: managerOptions, ...app }: TestHostOptions = {}) {
+export function makeHost({
+  abilities,
+  routes: routesOptions,
+  manager: managerOptions,
+  migrator,
+  ...app
+}: TestHostOptions = {}) {
   const routes = makePluginRoutes(routesOptions);
   const runtime = ManagedRuntime.make(
     Layer.merge(
@@ -24,7 +37,7 @@ export function makeHost({ abilities, routes: routesOptions, manager: managerOpt
         logger: () => ({ info: () => {}, warn: () => {}, error: () => {} }),
         ...managerOptions,
         services: Context.make(Http, routes.http),
-      }),
+      }).pipe(Layer.provide(migrator ? Layer.succeed(PluginMigrator, migrator) : Layer.empty)),
       abilities ?? RequestAbilities.bearerToken(token)
     )
   );

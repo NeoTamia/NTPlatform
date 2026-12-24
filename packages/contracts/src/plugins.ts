@@ -13,6 +13,7 @@ export { standard };
 
 export const PluginStateSchema = Schema.Literals([
   "registered",
+  "migrating",
   "enabling",
   "enabled",
   "waiting",
@@ -20,7 +21,16 @@ export const PluginStateSchema = Schema.Literals([
   "failed",
 ]);
 
-export const FailureReasonSchema = Schema.Literals(["error", "timeout", "interrupted", "contract", "cycle"]);
+export const FailureReasonSchema = Schema.Literals([
+  "error",
+  "timeout",
+  "interrupted",
+  "contract",
+  "cycle",
+  "migration",
+  "locked",
+  "pending",
+]);
 
 export const PluginFailureSchema = Schema.Struct({ reason: FailureReasonSchema, message: Schema.String });
 

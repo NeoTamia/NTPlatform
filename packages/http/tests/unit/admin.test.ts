@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createPlatformAbility } from "@neotamia/ntplatform-sdk/abilities";
+import { MigrationFailed } from "@neotamia/ntplatform-core";
 import { definePlugin } from "@neotamia/ntplatform-sdk";
 import { Effect, Layer } from "effect";
 import { Http } from "@neotamia/ntplatform-sdk/http";
@@ -101,6 +102,20 @@ describe("admin API", () => {
     expect(await (await request("/api/v1/plugins/versioned", { headers: admin })).json()).toEqual(expected);
     const disabled = await request("/api/v1/plugins/versioned/disable", { method: "POST", headers: admin });
     expect(await disabled.json()).toEqual({ id: "versioned", name: "Versioned", state: "disabled" });
+  });
+
+  test("reports a failed migration with its reason", async () => {
+    const host = makeHost({
+      migrator: {
+        migrate: ({ pluginId }) => Effect.fail(new MigrationFailed({ pluginId, cause: new Error("bad sql") })),
+      },
+    });
+    await host.manager(m =>
+      m.register(definePlugin({ id: "migrated", name: "Migrated", migrations: import.meta.dir }))
+    );
+    const response = await host.request("/api/v1/plugins/migrated/enable", { method: "POST", headers: admin });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ state: "failed", failure: { reason: "migration" } });
   });
 
   test("answers 403 FORBIDDEN without the token or with a wrong one", async () => {

@@ -177,6 +177,26 @@ describe("plugin gate", () => {
     expect((await enabling).state).toBe("enabled");
   });
 
+  test("503 PLUGIN_STARTING with Retry-After while migrating", async () => {
+    const started = Promise.withResolvers<void>();
+    const release = Effect.runSync(Deferred.make<void>());
+    const host = makeHost({
+      migrator: {
+        migrate: () => Effect.andThen(Effect.sync(started.resolve), Deferred.await(release)),
+      },
+    });
+    const migrated = definePlugin({ id: "migrated", name: "Migrated", migrations: import.meta.dir });
+    await host.manager(m => m.register(migrated));
+    const enabling = host.runtime.runPromise(PluginManager.use(m => m.enable("migrated")));
+    await started.promise;
+    expect((await host.manager(m => m.status("migrated"))).state).toBe("migrating");
+    const response = await host.request("/api/plugins/migrated/v1/hello");
+    expect(response.headers.get("retry-after")).toBe("5");
+    await expectGate(response, 503, "PLUGIN_STARTING");
+    Effect.runSync(Deferred.succeed(release, undefined));
+    expect((await enabling).state).toBe("enabled");
+  });
+
   test("503 PLUGIN_FAILED without the reason", async () => {
     const { request, manager } = makeHost();
     await manager(m =>
