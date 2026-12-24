@@ -1,4 +1,4 @@
-import { createDatabase, createTodoRepository, runMigrations } from "@neotamia/monorepo-template-database";
+import { createDatabase, createTodoRepository, runMigrations } from "@neotamia/ntplatform-database";
 import { sql } from "drizzle-orm";
 import { createApp } from "./app";
 import { loadApiEnv } from "./env";

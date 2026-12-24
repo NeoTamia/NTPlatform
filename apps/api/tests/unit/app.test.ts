@@ -1,5 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
-import type { TodoRepository } from "@neotamia/monorepo-template-database";
+import type { TodoRepository } from "@neotamia/ntplatform-database";
 import { createApp } from "@/app";
 
 const todo = {

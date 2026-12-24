@@ -1,6 +1,6 @@
 <script setup lang="ts">
   import { Check, LoaderCircle, Plus, RefreshCw, Trash2 } from "@lucide/vue";
-  import type { Todo } from "@neotamia/monorepo-template-contracts";
+  import type { Todo } from "@neotamia/ntplatform-contracts";
 
   const api = useTodosApi();
   useHead({

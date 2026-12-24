@@ -6,8 +6,8 @@ import {
   TodoListSchema,
   TodoSchema,
   UpdateTodoSchema,
-} from "@neotamia/monorepo-template-contracts";
-import type { TodoRepository } from "@neotamia/monorepo-template-database";
+} from "@neotamia/ntplatform-contracts";
+import type { TodoRepository } from "@neotamia/ntplatform-database";
 import { Elysia, NotFound, ParseError, ValidationError, problem, setupTypebox } from "elysia";
 import { log } from "./logger";
 

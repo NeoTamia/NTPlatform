@@ -6,7 +6,7 @@ import {
   type CreateTodo,
   type Todo,
   type UpdateTodo,
-} from "@neotamia/monorepo-template-contracts";
+} from "@neotamia/ntplatform-contracts";
 import type { TSchema } from "typebox";
 import { Value } from "typebox/value";
 

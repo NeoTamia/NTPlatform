@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "@neotamia/monorepo-template",
+      "name": "@neotamia/ntplatform",
       "devDependencies": {
         "@commitlint/cli": "catalog:",
         "@commitlint/config-conventional": "catalog:",
@@ -17,28 +17,28 @@
       },
     },
     "apps/api": {
-      "name": "@neotamia/monorepo-template-api",
+      "name": "@neotamia/ntplatform-api",
       "version": "0.0.0",
       "dependencies": {
         "@elysia/cors": "catalog:",
-        "@neotamia/monorepo-template-contracts": "workspace:*",
-        "@neotamia/monorepo-template-database": "workspace:*",
+        "@neotamia/ntplatform-contracts": "workspace:*",
+        "@neotamia/ntplatform-database": "workspace:*",
         "drizzle-orm": "catalog:",
         "elysia": "catalog:",
       },
       "devDependencies": {
-        "@neotamia/monorepo-template-config": "workspace:*",
+        "@neotamia/ntplatform-config": "workspace:*",
         "@neotamia/nook-run": "catalog:",
         "@types/bun": "catalog:",
         "typescript": "catalog:",
       },
     },
     "apps/web": {
-      "name": "@neotamia/monorepo-template-web",
+      "name": "@neotamia/ntplatform-web",
       "version": "0.0.0",
       "dependencies": {
         "@lucide/vue": "catalog:",
-        "@neotamia/monorepo-template-contracts": "workspace:*",
+        "@neotamia/ntplatform-contracts": "workspace:*",
         "class-variance-authority": "catalog:",
         "clsx": "catalog:",
         "nuxt": "catalog:",
@@ -49,8 +49,8 @@
         "vue-router": "catalog:",
       },
       "devDependencies": {
-        "@neotamia/monorepo-template-config": "workspace:*",
-        "@neotamia/monorepo-template-database": "workspace:*",
+        "@neotamia/ntplatform-config": "workspace:*",
+        "@neotamia/ntplatform-database": "workspace:*",
         "@neotamia/nook-run": "catalog:",
         "@nuxt/test-utils": "catalog:",
         "@playwright/test": "catalog:",
@@ -66,41 +66,41 @@
       },
     },
     "packages/config": {
-      "name": "@neotamia/monorepo-template-config",
+      "name": "@neotamia/ntplatform-config",
       "version": "0.0.0",
     },
     "packages/contracts": {
-      "name": "@neotamia/monorepo-template-contracts",
+      "name": "@neotamia/ntplatform-contracts",
       "version": "0.0.0",
       "dependencies": {
         "typebox": "catalog:",
       },
       "devDependencies": {
-        "@neotamia/monorepo-template-config": "workspace:*",
+        "@neotamia/ntplatform-config": "workspace:*",
         "@types/bun": "catalog:",
         "typescript": "catalog:",
       },
     },
     "packages/database": {
-      "name": "@neotamia/monorepo-template-database",
+      "name": "@neotamia/ntplatform-database",
       "version": "0.0.0",
       "dependencies": {
-        "@neotamia/monorepo-template-contracts": "workspace:*",
+        "@neotamia/ntplatform-contracts": "workspace:*",
         "drizzle-orm": "catalog:",
         "postgres": "catalog:",
       },
       "devDependencies": {
-        "@neotamia/monorepo-template-config": "workspace:*",
+        "@neotamia/ntplatform-config": "workspace:*",
         "@types/bun": "catalog:",
         "drizzle-kit": "catalog:",
         "typescript": "catalog:",
       },
     },
     "packages/test-utils": {
-      "name": "@neotamia/monorepo-template-test-utils",
+      "name": "@neotamia/ntplatform-test-utils",
       "version": "0.0.0",
       "devDependencies": {
-        "@neotamia/monorepo-template-config": "workspace:*",
+        "@neotamia/ntplatform-config": "workspace:*",
         "@types/bun": "catalog:",
         "typescript": "catalog:",
       },
@@ -344,17 +344,17 @@
 
     "@mdit-vue/types": ["@mdit-vue/types@4.0.0", "", { "dependencies": { "markdown-it": "^15.0.3" } }, "sha512-c8YYON97dW2WIE5zPwH5noB8a9JYsvktEZLy8G3nLcsDJTlnzVJ0Ux9VRNqkv8yEHN+iTLP53wuB+Vd79ntICw=="],
 
-    "@neotamia/monorepo-template-api": ["@neotamia/monorepo-template-api@workspace:apps/api"],
+    "@neotamia/ntplatform-api": ["@neotamia/ntplatform-api@workspace:apps/api"],
 
-    "@neotamia/monorepo-template-config": ["@neotamia/monorepo-template-config@workspace:packages/config"],
+    "@neotamia/ntplatform-config": ["@neotamia/ntplatform-config@workspace:packages/config"],
 
-    "@neotamia/monorepo-template-contracts": ["@neotamia/monorepo-template-contracts@workspace:packages/contracts"],
+    "@neotamia/ntplatform-contracts": ["@neotamia/ntplatform-contracts@workspace:packages/contracts"],
 
-    "@neotamia/monorepo-template-database": ["@neotamia/monorepo-template-database@workspace:packages/database"],
+    "@neotamia/ntplatform-database": ["@neotamia/ntplatform-database@workspace:packages/database"],
 
-    "@neotamia/monorepo-template-test-utils": ["@neotamia/monorepo-template-test-utils@workspace:packages/test-utils"],
+    "@neotamia/ntplatform-test-utils": ["@neotamia/ntplatform-test-utils@workspace:packages/test-utils"],
 
-    "@neotamia/monorepo-template-web": ["@neotamia/monorepo-template-web@workspace:apps/web"],
+    "@neotamia/ntplatform-web": ["@neotamia/ntplatform-web@workspace:apps/web"],
 
     "@neotamia/nook-run": ["@neotamia/nook-run@1.1.0", "", { "bin": { "nook-run": "bin/nook-run.js" } }, "sha512-6yD12MwysQyDVvqGajLny7gwFBoVo6VF9oSduZxevOO9N7KHaMvlFfiDWSrKY+0lU7+ctc4aHcAGQjnoM7lyag=="],
 
@@ -1600,7 +1600,7 @@
 
     "@mapbox/node-pre-gyp/nopt": ["nopt@8.1.0", "", { "dependencies": { "abbrev": "^3.0.0" }, "bin": { "nopt": "bin/nopt.js" } }, "sha512-ieGu42u/Qsa4TFktmaKEwM6MQH0pOWnaB3htzh0JRtx84+Mebc0cbZYN5bC+6WTZ4+77xrL9Pn5m7CV6VIkV7A=="],
 
-    "@neotamia/monorepo-template-web/typescript": ["@typescript/typescript6@6.0.2", "", { "dependencies": { "@typescript/old": "npm:typescript@^6" }, "bin": { "tsc6": "bin/tsc6" } }, "sha512-mbCddXd+jm7hfx7w2YU64/Av4/NqqeG3GoRZgxPcgoTxYjhrcfJRw9ULch71SS4G+Q3bOXFhRvPqjguN0Hyp5w=="],
+    "@neotamia/ntplatform-web/typescript": ["@typescript/typescript6@6.0.2", "", { "dependencies": { "@typescript/old": "npm:typescript@^6" }, "bin": { "tsc6": "bin/tsc6" } }, "sha512-mbCddXd+jm7hfx7w2YU64/Av4/NqqeG3GoRZgxPcgoTxYjhrcfJRw9ULch71SS4G+Q3bOXFhRvPqjguN0Hyp5w=="],
 
     "@nuxt/kit/rou3": ["rou3@1.0.0", "", {}, "sha512-ySeaQkSrua+ut9g+65I7FHqOFBaY8tV0FmccXItoq0q21se32Q3u4YiW7/RqXSosWgYJaaKwRHXy3BST9PeCNQ=="],
 
