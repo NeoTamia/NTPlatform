@@ -2,10 +2,11 @@
   "name": "@neotamia/ntplatform-core",
   "version": "0.0.0",
   "private": true,
-  "description": "NTPlatform host runtime: plugin registry and lifecycle.",
+  "description": "NTPlatform host runtime: plugin registry, lifecycle and discovery.",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./discovery": "./src/discovery/index.ts"
   },
   "scripts": {
     "test:coverage": "bun test --coverage tests/unit",
