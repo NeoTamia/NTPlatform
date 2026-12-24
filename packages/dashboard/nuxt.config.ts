@@ -31,10 +31,13 @@ export default defineNuxtConfig({
     public: {
       // Overridden at runtime with NUXT_PUBLIC_API_BASE_URL.
       apiBaseUrl: "http://localhost:8080",
-      // Development only, until authentication lands: the bearer token of a playground host
-      // (NUXT_PUBLIC_ADMIN_TOKEN). A production build never sends it.
-      adminToken: "",
     },
+  },
+  // Development only, until authentication lands: the bearer token of a playground host
+  // (NUXT_PUBLIC_ADMIN_TOKEN). Public runtime config is written into the page, so the key must not
+  // exist in a production build: Nuxt only maps an environment variable onto a declared key.
+  $development: {
+    runtimeConfig: { public: { adminToken: "" } },
   },
   // Nuxt UI downloads web fonts at build time by default; the system stack keeps builds offline.
   ui: { fonts: false },

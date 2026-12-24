@@ -5,6 +5,7 @@ import { Http, problemErrors, standard, type Handler, type MountOptions } from "
 import { createPlatformAbility, everything } from "@neotamia/ntplatform-sdk/abilities";
 import { Context, Deferred, Effect, Layer, Schema } from "effect";
 import { RequestAbilities } from "@/abilities";
+import { defaultCredentialHeaders } from "@/index";
 import { Elysia } from "elysia";
 import { admin, makeHost, problemOf } from "./support";
 
@@ -114,6 +115,9 @@ const generationOf = (generation: number, apiVersions: readonly number[]) =>
       yield* Effect.addFinalizer(() => Effect.sleep("150 millis"));
     }),
   });
+
+/** Never answers, whatever happens to its request. */
+const neverAnswers: Handler = () => new Promise<Response>(() => {});
 
 async function enabled(...plugins: PluginDefinition[]) {
   const host = makeHost();
@@ -463,9 +467,20 @@ describe("forwarding", () => {
     ).json()) as Record<string, string>;
     expect(Object.keys(received).filter(name => name in credentials)).toEqual(["x-secret"]);
 
-    const custom = makeHost({ routes: { credentialHeaders: ["x-secret"] } });
-    await custom.manager(m => Effect.andThen(m.register(plugin("demo", seen)), m.enable("demo")));
-    const kept = (await (await custom.request("/api/plugins/demo/v1/", { headers: credentials })).json()) as Record<
+    expect(defaultCredentialHeaders).toEqual(["authorization", "cookie", "proxy-authorization", "x-api-key"]);
+    // A custom list adds to the defaults…
+    const added = makeHost({ routes: { credentialHeaders: ["X-Secret"] } });
+    await added.manager(m => Effect.andThen(m.register(plugin("demo", seen)), m.enable("demo")));
+    const stripped = (await (await added.request("/api/plugins/demo/v1/", { headers: credentials })).json()) as Record<
+      string,
+      string
+    >;
+    expect(Object.keys(stripped).filter(name => name in credentials)).toEqual([]);
+
+    // …unless it replaces them.
+    const replaced = makeHost({ routes: { credentialHeaders: ["x-secret"], replaceDefaultCredentialHeaders: true } });
+    await replaced.manager(m => Effect.andThen(m.register(plugin("demo", seen)), m.enable("demo")));
+    const kept = (await (await replaced.request("/api/plugins/demo/v1/", { headers: credentials })).json()) as Record<
       string,
       string
     >;
@@ -523,7 +538,7 @@ describe("forwarding", () => {
 });
 
 describe("unmounting", () => {
-  test("disable aborts in-flight requests and waits for them", async () => {
+  test("disable aborts in-flight requests, waits for them, and delivers an answer given in time", async () => {
     const started = Promise.withResolvers<void>();
     const events: string[] = [];
     const slow: Handler = request =>
@@ -531,23 +546,70 @@ describe("unmounting", () => {
         started.resolve();
         request.signal.addEventListener("abort", () => {
           events.push("aborted");
-          // The handler cleans up after the abort, before the release may finish.
+          // The handler finishes its work after the abort, within the drain deadline.
           setTimeout(() => {
-            events.push("cleaned up");
-            resolve(new Response("late"));
+            events.push("answered");
+            resolve(new Response("applied", { status: 201 }));
           }, 20);
         });
       });
     const { request, manager } = await enabled(plugin("demo", () => slow));
-    const pending = request("/api/plugins/demo/v1/slow");
+    const pending = request("/api/plugins/demo/v1/slow", { method: "POST" });
     await started.promise;
-    await manager(m => m.disable("demo"));
-    events.push("disabled");
-    expect(events).toEqual(["aborted", "cleaned up", "disabled"]);
-    // The handler answered after the unmount: the client gets a retryable 503, not its late body.
+    const disabling = manager(m => m.disable("demo")).then(() => events.push("disabled"));
+    // The request was applied: the client gets the real answer, not a 503 inviting a retry.
     const response = await pending;
-    expect(response.headers.get("retry-after")).toBe("5");
-    await expectGate(response, 503, "PLUGIN_STOPPING");
+    expect(response.status).toBe(201);
+    expect(await response.text()).toBe("applied");
+    await disabling;
+    expect(events).toEqual(["aborted", "answered", "disabled"]);
+  });
+
+  test("a POST still running at the deadline gets a 503 without Retry-After, a GET with it", async () => {
+    const host = makeHost({ routes: { drainTimeout: "30 millis" } });
+    await host.manager(m => Effect.andThen(m.register(plugin("demo", () => neverAnswers)), m.enable("demo")));
+    const post = host.request("/api/plugins/demo/v1/x", { method: "POST" });
+    const get = host.request("/api/plugins/demo/v1/x");
+    await Bun.sleep(5);
+    await host.manager(m => m.disable("demo"));
+    const [posted, got] = await Promise.all([post, get]);
+    expect(posted.headers.get("retry-after")).toBeNull();
+    await expectGate(posted, 503, "PLUGIN_STOPPING");
+    expect(got.headers.get("retry-after")).toBe("5");
+    await expectGate(got, 503, "PLUGIN_STOPPING");
+  });
+
+  test("an answer given while the mount closes has its body cut at the deadline", async () => {
+    const started = Promise.withResolvers<void>();
+    const endless: Handler = request =>
+      new Promise<Response>(resolve => {
+        started.resolve();
+        request.signal.addEventListener("abort", () =>
+          resolve(
+            new Response(
+              new ReadableStream<Uint8Array>({
+                // A slow producer: each chunk waits, like a real stream does.
+                pull: async controller => {
+                  await Bun.sleep(1);
+                  controller.enqueue(new Uint8Array(8));
+                },
+              })
+            )
+          )
+        );
+      });
+    const host = makeHost({ routes: { drainTimeout: "50 millis" } });
+    await host.manager(m => Effect.andThen(m.register(plugin("demo", () => endless)), m.enable("demo")));
+    const pending = host.request("/api/plugins/demo/v1/x");
+    await started.promise;
+    const before = performance.now();
+    const disabling = host.manager(m => m.disable("demo"));
+    const response = await pending;
+    expect(response.status).toBe(200);
+    // Reading never ends on its own: the deadline cuts it, as a reset.
+    expect(response.arrayBuffer()).rejects.toThrow();
+    await disabling;
+    expect(performance.now() - before).toBeLessThan(1000);
   });
 
   test("a request whose mount closed before it reached the handler gets a 503", async () => {
@@ -581,7 +643,8 @@ describe("unmounting", () => {
     const reader = response.body?.getReader();
     expect(new TextDecoder().decode((await reader?.read())?.value)).toBe("data: hello\n\n");
     await manager(m => m.disable("demo"));
-    expect((await reader?.read())?.done).toBe(true);
+    // A reset, not a clean end: the client cannot take the cut stream for a complete one.
+    expect(reader?.read()).rejects.toThrow('"demo" v1 was unmounted');
   });
 
   test("the wait for in-flight requests is bounded", async () => {

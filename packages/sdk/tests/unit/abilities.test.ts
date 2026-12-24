@@ -55,7 +55,14 @@ describe("abilities", () => {
     const wrongField: PlatformRule = { action: "read", subject: "Plugin", conditions: { owner: "ada" } };
     // @ts-expect-error `all` takes no conditions: no field is common to every subject.
     const conditionsOnAll: PlatformRule = { action: "read", subject: "all", conditions: { id: "example" } };
-    const rules = [wrongAction, wrongField, conditionsOnAll];
-    expect(rules).toHaveLength(3);
+    // @ts-expect-error A rule needs at least one subject.
+    const noSubject: PlatformRule = { action: "read", subject: [] };
+    // @ts-expect-error `publish` is not an action of every listed subject.
+    const notShared: PlatformRule = { action: "publish", subject: ["Plugin", "TestReport"] };
+    const shared: PlatformRule = { action: "read", subject: ["Plugin", "TestReport"] };
+    const listedOnce: PlatformRule = { action: ["publish"], subject: ["TestReport"] };
+    const rules = [wrongAction, wrongField, conditionsOnAll, noSubject, notShared, shared, listedOnce];
+    expect(rules).toHaveLength(7);
+    expect(createPlatformAbility([listedOnce]).can("publish", "TestReport")).toBe(true);
   });
 });

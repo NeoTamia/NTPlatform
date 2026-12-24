@@ -17,4 +17,11 @@ export {
   type HttpAppOptions,
 } from "./app";
 export { log, type Log, type LogFields } from "./logger";
-export { makePluginRoutes, type MountedVersion, type PluginRoutes, type PluginRoutesOptions } from "./routes";
+export {
+  MountClosed,
+  defaultCredentialHeaders,
+  makePluginRoutes,
+  type MountedVersion,
+  type PluginRoutes,
+  type PluginRoutesOptions,
+} from "./routes";

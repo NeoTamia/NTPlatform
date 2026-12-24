@@ -89,4 +89,32 @@ describe("shutdown", () => {
     expect(performance.now() - before).toBeLessThan(3000);
     await reader?.cancel().catch(() => {});
   });
+
+  test("answers in-flight requests with a 503, not a 500", async () => {
+    const started = Promise.withResolvers<void>();
+    const stuck = definePlugin({
+      id: "stuck",
+      name: "Stuck",
+      requires: [Http],
+      enable: Effect.flatMap(Http, http =>
+        http.mount(1, () => {
+          started.resolve();
+          return new Promise<Response>(() => {});
+        })
+      ),
+    });
+    const stopping = await createHost({
+      corsOrigins: [],
+      adminToken,
+      plugins: [stuck],
+      drainTimeout: "50 millis",
+      log: () => {},
+    });
+    await new Promise<void>(resolve => stopping.app.listen({ hostname: "127.0.0.1", port: 0 }, () => resolve()));
+    const pending = fetch(`http://127.0.0.1:${stopping.app.server?.port}/api/plugins/stuck/v1/x`);
+    await started.promise;
+    const [response] = await Promise.all([pending, stopping.stop()]);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ code: "PLUGIN_STOPPING" });
+  });
 });

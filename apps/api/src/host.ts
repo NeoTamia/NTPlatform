@@ -30,6 +30,8 @@ export interface HostOptions {
   readonly disableTimeout?: Duration.Input;
   /** How long an enable waits for the plugin's migrations. Defaults to 5 minutes, like the core. */
   readonly migrationTimeout?: Duration.Input;
+  /** How long a disabled plugin's in-flight requests get to finish. Defaults to 5 seconds. */
+  readonly drainTimeout?: Duration.Input;
   readonly log?: Log;
 }
 
@@ -65,7 +67,7 @@ export async function createHost(options: HostOptions) {
     disableTimeout: options.disableTimeout ?? "10 seconds",
     migrationTimeout: options.migrationTimeout ?? "5 minutes",
   };
-  const routes = makePluginRoutes();
+  const routes = makePluginRoutes(options.drainTimeout === undefined ? {} : { drainTimeout: options.drainTimeout });
   const runtime = ManagedRuntime.make(
     Layer.merge(
       PluginManager.layer({ services: Context.make(Http, routes.http), ...timeouts }),
@@ -92,12 +94,14 @@ export async function createHost(options: HostOptions) {
     runtime,
     idleTimeout: idleTimeoutSeconds(plugins.length, timeouts),
     /**
-     * Stops the listener and every plugin together. The listener waits for open connections, and
-     * only stopping the plugins cuts their streams: one after the other, an open SSE stream would
-     * hold the listener until the shutdown deadline.
+     * Stops the listener and every plugin together, then the runtime. The listener waits for open
+     * connections, and only stopping the plugins ends their requests and cuts their streams: one
+     * after the other, an open SSE stream would hold the listener until the shutdown deadline.
+     * The runtime goes last: disposing it interrupts the request fibers, which would answer 500.
      */
     async stop(): Promise<void> {
-      await Promise.all([app.stop(), runtime.dispose()]);
+      await Promise.all([app.stop(), runtime.runPromise(PluginManager.use(manager => manager.disableAll))]);
+      await runtime.dispose();
     },
   };
 }

@@ -18,7 +18,10 @@ const pluginPath = (id: string) => `/api/v1/plugins/${encodeURIComponent(id)}`;
 // TODO(admin-api): once the admin API merges, build this client with an Eden treaty typed from the
 // API app, and drop the hand-written guards. The `PluginsApi` interface is what pages depend on.
 export function usePluginsApi(): PluginsApi {
-  const { apiBaseUrl: baseURL, adminToken } = useRuntimeConfig().public;
+  const config = useRuntimeConfig().public;
+  const baseURL = config.apiBaseUrl;
+  // `adminToken` is declared in development only: a production build has no such key.
+  const adminToken = "adminToken" in config && typeof config.adminToken === "string" ? config.adminToken : "";
   const headers = adminRequestHeaders(adminToken, import.meta.dev);
 
   const request = async (path: string, method: "GET" | "POST"): Promise<unknown> => {

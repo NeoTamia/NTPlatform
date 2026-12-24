@@ -4,6 +4,8 @@ const webPort = 3100;
 const webBaseURL = `http://127.0.0.1:${webPort}`;
 // Never reached: the tests intercept every request to it (the admin API is mocked per test).
 const apiBaseURL = "http://api.ntplatform.test";
+/** Set in the production server's environment; `admin-token.e2e.ts` checks it never reaches a page. */
+const productionAdminToken = "e2e-admin-token-that-must-stay-server-side";
 
 export default defineConfig({
   expect: { timeout: 10_000 },
@@ -31,6 +33,8 @@ export default defineConfig({
         HOST: "127.0.0.1",
         NTPLATFORM_PLUGINS_DIR: "tests/fixtures/plugins",
         NUXT_PUBLIC_API_BASE_URL: apiBaseURL,
+        // A production build must not publish it: `admin-token.e2e.ts` checks the page.
+        NUXT_PUBLIC_ADMIN_TOKEN: productionAdminToken,
         PORT: String(webPort),
       },
       reuseExistingServer: false,

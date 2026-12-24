@@ -58,6 +58,8 @@ export interface HttpAppOptions {
 /** `/api/plugins/<id>/<version>/<rest>`, on the raw path: ids and versions are never decoded. */
 const pluginPath = /^\/api\/plugins\/([^/]*)\/([^/]*)(\/.*)?$/;
 const versionSegment = /^v([1-9]\d{0,8})$/;
+/** Methods a client may repeat without changing the outcome (RFC 9110, section 9.2.2). */
+const idempotent: ReadonlySet<string> = new Set(["GET", "HEAD", "OPTIONS", "TRACE", "PUT", "DELETE"]);
 
 /**
  * The admin API answers the manager's statuses as the contract describes them. The response is
@@ -239,7 +241,9 @@ export function createHttpApp(options: HttpAppOptions) {
             Effect.sync(() => {
               // Gate answers describe the plugin's current state: never cache them.
               set.headers["cache-control"] = "no-store";
-              if (error instanceof PluginStarting || error instanceof PluginStopping) {
+              if (error instanceof PluginStarting) set.headers["retry-after"] = retryAfter;
+              // The handler may have applied the request: only an idempotent one is safe to retry.
+              if (error instanceof PluginStopping && idempotent.has(incoming.method)) {
                 set.headers["retry-after"] = retryAfter;
               }
               if (error instanceof ApiVersionSunset) {

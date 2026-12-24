@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { PluginManager } from "@neotamia/ntplatform-core";
 import { RequestAbilities, createHttpApp, makePluginRoutes } from "@neotamia/ntplatform-http";
+import { createPlatformAbility } from "@neotamia/ntplatform-sdk/abilities";
 import { Http } from "@neotamia/ntplatform-sdk/http";
 import { Context, Effect, Layer, ManagedRuntime } from "effect";
 import { NoteStoreInMemory } from "@/adapters/memory";
@@ -30,6 +31,23 @@ function countingStore() {
 const token = "example-plugin-test-token";
 const admin = { authorization: `Bearer ${token}` };
 
+/**
+ * The admin token grants everything; `x-reader: <text>` grants reading the notes with that text
+ * only, to check that the plugin authorizes each note rather than the subject type.
+ */
+const abilities = Layer.effect(
+  RequestAbilities,
+  Effect.map(RequestAbilities, bearer =>
+    RequestAbilities.of({
+      forRequest: request => {
+        const text = request.headers.get("x-reader");
+        if (text === null) return bearer.forRequest(request);
+        return Effect.succeed(createPlatformAbility([{ action: "read", subject: "Note", conditions: { text } }]));
+      },
+    })
+  )
+).pipe(Layer.provide(RequestAbilities.bearerToken(token)));
+
 async function hostWithExample(options: { readonly maxNotes?: number } = {}) {
   const { counter, store } = countingStore();
   const routes = makePluginRoutes();
@@ -39,7 +57,7 @@ async function hostWithExample(options: { readonly maxNotes?: number } = {}) {
         services: Context.make(Http, routes.http),
         logger: () => ({ info: () => {}, warn: () => {}, error: () => {} }),
       }),
-      RequestAbilities.bearerToken(token)
+      abilities
     )
   );
   const manager = <A, E>(f: (manager: PluginManager["Service"]) => Effect.Effect<A, E>) =>
@@ -94,6 +112,22 @@ describe("example plugin", () => {
     // Reading needs the `read` action on notes, too.
     const reads = await Promise.all([request("/notes", { headers: {} }), request("/notes/any", { headers: {} })]);
     expect(reads.map(response => response.status)).toEqual([403, 403]);
+    await runtime.dispose();
+  });
+
+  test("authorizes each note, not only the subject type", async () => {
+    const { manager, request, runtime } = await hostWithExample();
+    await manager(m => m.enable("example"));
+    const [shown, hidden] = await Promise.all(
+      ["public", "private"].map(async text => (await request("/notes", post({ text, ttlSeconds: 60 }))).json())
+    );
+    const reader = { headers: { "x-reader": "public" } };
+    expect(await (await request("/notes", reader)).json()).toEqual([shown]);
+    expect(await (await request(`/notes/${(shown as { id: string }).id}`, reader)).json()).toEqual(shown);
+    // A note the reader may not see answers like a missing one.
+    const denied = await request(`/notes/${(hidden as { id: string }).id}`, reader);
+    expect(denied.status).toBe(404);
+    expect(await denied.json()).toMatchObject({ code: "NOTE_NOT_FOUND" });
     await runtime.dispose();
   });
 

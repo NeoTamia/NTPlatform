@@ -7,8 +7,10 @@
  * may mount while a slow release of the previous one has not reached its mounts yet: its first
  * mount evicts every mount of the plugin left by another scope.
  *
- * A request never reaches a handler whose mount is closing: it fails with {@link MountClosed},
- * and so does a request whose handler has not answered when the mount closes.
+ * A request never reaches a handler whose mount is closing: it fails with {@link MountClosed}. A
+ * request the handler already has is aborted (its signal) and gets until the drain deadline to
+ * answer: an answer that arrives in time is delivered, its body cut at the deadline; after the
+ * deadline, the request fails with {@link MountClosed}. Its handler may have applied it.
  *
  * @module
  */
@@ -66,14 +68,22 @@ export interface PluginRoutesOptions {
    * them. Defaults to 5 seconds.
    */
   readonly drainTimeout?: Duration.Input;
-  /** Request headers kept from plugins unless a mount sets `forwardCredentials`. */
+  /**
+   * Request headers kept from plugins unless a mount sets `forwardCredentials`, on top of
+   * {@link defaultCredentialHeaders}.
+   */
   readonly credentialHeaders?: readonly string[];
+  /** Use `credentialHeaders` alone, without the defaults. */
+  readonly replaceDefaultCredentialHeaders?: boolean;
 }
 
 interface Mount extends MountedVersion {
   /** Scope of the `enable` that mounted it. */
   readonly scope: Scope.Scope;
+  /** Aborted when the mount starts closing: handlers learn it through their request's signal. */
   readonly controller: AbortController;
+  /** Aborted at the drain deadline: what is still running is cut. */
+  readonly expired: AbortController;
   readonly inFlight: Set<Promise<void>>;
 }
 
@@ -81,7 +91,10 @@ export const makePluginRoutes = (options: PluginRoutesOptions = {}): PluginRoute
   const mounts = new Map<string, Map<number, Mount>>();
   const contexts = new WeakMap<Request, RequestContext>();
   const drainMillis = Duration.toMillis(Duration.fromInputUnsafe(options.drainTimeout ?? "5 seconds"));
-  const credentialHeaders = options.credentialHeaders ?? defaultCredentialHeaders;
+  const credentialHeaders = [
+    ...(options.replaceDefaultCredentialHeaders ? [] : defaultCredentialHeaders),
+    ...(options.credentialHeaders ?? []),
+  ].map(name => name.toLowerCase());
   /** When the releases of a scope stop waiting for requests. */
   const drainDeadlines = new WeakMap<Scope.Scope, number>();
 
@@ -93,8 +106,10 @@ export const makePluginRoutes = (options: PluginRoutesOptions = {}): PluginRoute
     log: Logger
   ): Mount => {
     const controller = new AbortController();
+    const expired = new AbortController();
     const inFlight = new Set<Promise<void>>();
     const serve: MountedVersion["serve"] = async (request, path, { requestId, ability }) => {
+      // Refused before the handler: the request was not applied.
       if (controller.signal.aborted) throw new MountClosed();
       const signal = AbortSignal.any([request.signal, controller.signal]);
       const headers = new Headers(request.headers);
@@ -118,28 +133,35 @@ export const makePluginRoutes = (options: PluginRoutesOptions = {}): PluginRoute
       const finished = new Promise<void>(resolve => (finish = resolve));
       inFlight.add(finished);
       void finished.then(() => inFlight.delete(finished));
-      // Followed until the handler settles and its body is sent or cancelled, whoever wins below:
-      // the client going away or the mount closing cancels the body, so nothing is held.
+      // The body is followed until it is sent, or cut when the client leaves. An answer given
+      // before the mount closed is cut when it closes (a stream must not outlive the plugin); an
+      // answer given while it closes is delivered, and cut at the drain deadline.
       const handled = (async () => handler(forwarded))().then(
-        response => track(response, signal, finish),
+        response =>
+          track(
+            response,
+            AbortSignal.any([request.signal, controller.signal.aborted ? expired.signal : controller.signal]),
+            finish
+          ),
         (error: unknown) => {
           finish();
           throw error;
         }
       );
-      const { promise: closed, reject } = Promise.withResolvers<never>();
-      const onClose = () => reject(new MountClosed());
-      controller.signal.addEventListener("abort", onClose, { once: true });
+      const { promise: deadline, reject } = Promise.withResolvers<never>();
+      const onExpire = () => reject(new MountClosed());
+      if (expired.signal.aborted) onExpire();
+      else expired.signal.addEventListener("abort", onExpire, { once: true });
       // The losing side settles later: keep its rejection from going unhandled.
       handled.catch(() => {});
-      closed.catch(() => {});
+      deadline.catch(() => {});
       try {
-        const response = await Promise.race([handled, closed]);
-        // A handler that answered while the mount closed: its body is already cancelled.
-        if (controller.signal.aborted) throw new MountClosed();
+        const response = await Promise.race([handled, deadline]);
+        // Answered after the deadline: its body is already cut.
+        if (expired.signal.aborted) throw new MountClosed();
         return response;
       } finally {
-        controller.signal.removeEventListener("abort", onClose);
+        expired.signal.removeEventListener("abort", onExpire);
       }
     };
     return {
@@ -148,6 +170,7 @@ export const makePluginRoutes = (options: PluginRoutesOptions = {}): PluginRoute
       serve,
       scope,
       controller,
+      expired,
       inFlight,
     };
   };
@@ -179,20 +202,24 @@ export const makePluginRoutes = (options: PluginRoutesOptions = {}): PluginRoute
             const versions = mounts.get(id);
             if (versions?.get(version) === created) versions.delete(version);
             if (versions?.size === 0) mounts.delete(id);
-            created.controller.abort(new Error(`"${id}" v${version} was unmounted`));
             // One deadline for every mount of the scope: releases run one after the other.
             const deadline = drainDeadlines.get(scope) ?? Date.now() + drainMillis;
             drainDeadlines.set(scope, deadline);
-            if (created.inFlight.size === 0) return;
-            yield* Effect.promise(() => Promise.allSettled(created.inFlight)).pipe(
-              Effect.timeoutOrElse({
-                duration: Duration.millis(Math.max(0, deadline - Date.now())),
-                orElse: () =>
-                  Effect.sync(() =>
-                    log.warn("requests still running after unmount", { version, requests: created.inFlight.size })
-                  ),
-              })
-            );
+            const reason = new DOMException(`"${id}" v${version} was unmounted`, "AbortError");
+            created.controller.abort(reason);
+            if (created.inFlight.size > 0) {
+              yield* Effect.promise(() => Promise.allSettled(created.inFlight)).pipe(
+                Effect.timeoutOrElse({
+                  duration: Duration.millis(Math.max(0, deadline - Date.now())),
+                  orElse: () =>
+                    Effect.sync(() =>
+                      log.warn("requests still running after unmount", { version, requests: created.inFlight.size })
+                    ),
+                })
+              );
+            }
+            // Whatever still runs is cut now: bodies are cancelled, waiting requests fail.
+            created.expired.abort(reason);
           })
       );
     });
@@ -228,24 +255,28 @@ function track(response: Response, signal: AbortSignal, finish: () => void): Res
   }
   const reader = response.body.getReader();
   let finished = false;
+  let downstream: ReadableStreamDefaultController<Uint8Array> | undefined;
   const done = () => {
     if (finished) return;
     finished = true;
-    signal.removeEventListener("abort", cancel);
+    signal.removeEventListener("abort", cut);
     finish();
   };
-  // Done at once: nobody may be reading the body any more.
-  const cancel = () => {
+  // Done at once: nobody may be reading the body any more. The stream errors rather than ends, so
+  // the client sees a cut download (a reset), not a complete one.
+  const cut = () => {
     void reader.cancel(signal.reason).catch(() => {});
+    downstream?.error(signal.reason);
     done();
   };
-  // A handler that answers after the abort gets its body cancelled right away.
-  if (signal.aborted) cancel();
-  else signal.addEventListener("abort", cancel, { once: true });
   const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      downstream = controller;
+    },
     async pull(controller) {
       try {
         const chunk = await reader.read();
+        if (finished) return;
         if (chunk.done) {
           controller.close();
           done();
@@ -260,6 +291,9 @@ function track(response: Response, signal: AbortSignal, finish: () => void): Res
       await reader.cancel(reason);
     },
   });
+  // A handler that answers after the abort gets its body cut right away.
+  if (signal.aborted) cut();
+  else signal.addEventListener("abort", cut, { once: true });
   return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
 }
 

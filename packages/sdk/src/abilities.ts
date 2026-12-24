@@ -55,7 +55,15 @@ type AbilityTuples =
 
 export type PlatformAbility = MongoAbility<AbilityTuples>;
 
-type OneOrMore<T> = T | readonly T[];
+/** One value, or a non-empty list of them. */
+type OneOrMore<T> = T | readonly [T, ...T[]];
+
+/** Actions every subject has: the only ones a rule over different subjects can grant. */
+export type CommonAction = { [Name in SubjectName]: (action: ActionOf<Name>) => void }[SubjectName] extends (
+  action: infer Action
+) => void
+  ? Action
+  : never;
 
 interface RuleBase {
   /** A denial instead of a grant. Later rules win over earlier ones. */
@@ -65,19 +73,22 @@ interface RuleBase {
   readonly reason?: string;
 }
 
-/** A rule on one subject: its own actions, and conditions on its own fields. */
+/** A rule on one subject (named once or listed): its own actions, conditions on its own fields. */
 type SubjectRule = {
   [Name in SubjectName]: RuleBase & {
     readonly action: OneOrMore<ActionOf<Name>>;
-    readonly subject: Name;
+    readonly subject: OneOrMore<Name>;
     readonly conditions?: MongoQuery<Subjects[Name]["instance"]>;
   };
 }[SubjectName];
 
-/** A rule on several subjects at once; its conditions apply to any of them. */
+/**
+ * A rule on different subjects at once: only the actions they all have, and conditions that may
+ * name the fields of any of them. Write one rule per subject for the others.
+ */
 interface SubjectsRule extends RuleBase {
-  readonly action: OneOrMore<AnyAction>;
-  readonly subject: readonly SubjectName[];
+  readonly action: OneOrMore<CommonAction>;
+  readonly subject: readonly [SubjectName, SubjectName, ...SubjectName[]];
   readonly conditions?: MongoQuery<Subjects[SubjectName]["instance"]>;
 }
 

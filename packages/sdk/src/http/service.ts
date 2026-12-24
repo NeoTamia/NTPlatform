@@ -35,8 +35,9 @@ export interface Deprecation {
 export interface MountOptions {
   readonly deprecated?: Deprecation;
   /**
-   * Forward the client's `Authorization` and `Cookie` headers. Off by default: the host already
-   * authenticated the caller, and {@link HttpShape.context} gives the plugin its ability.
+   * Forward the client's credentials. Off by default: the host already authenticated the caller,
+   * and {@link HttpShape.context} gives the plugin its ability. The host strips `Authorization`,
+   * `Cookie`, `Proxy-Authorization` and `X-Api-Key`, plus any header it adds to that list.
    */
   readonly forwardCredentials?: boolean;
 }
