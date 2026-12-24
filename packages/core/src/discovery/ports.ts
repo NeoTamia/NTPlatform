@@ -32,7 +32,7 @@ export interface PluginFilesShape {
   /** Whether the path is a directory (after resolving symbolic links). */
   readonly isDirectory: (path: string) => Effect.Effect<boolean>;
   /**
-   * What identifies the directory or file itself (device and inode), or none when it does not
+   * What identifies the directory or file itself (device, inode, creation time), or none when it does not
    * exist: it changes when the path is removed and created again, or another one is renamed onto it.
    */
   readonly identity: (path: string) => Effect.Effect<Option.Option<string>>;

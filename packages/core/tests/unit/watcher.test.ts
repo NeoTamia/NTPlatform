@@ -230,9 +230,14 @@ describe("watcher retries", () => {
         writeFileSync(new URL("../log.txt", import.meta.url), String(Date.now()));
         throw new Error("not today");`,
     });
-    await eventually(() => Reflect.get(globalThis, counter) === 1);
+    // Written during the first attempt, the log retries once; written during the second too, it
+    // is the package's own output. (A plugin.ts read while being written may add one attempt.)
+    await eventually(() => Number(Reflect.get(globalThis, counter)) >= 2);
+    await Bun.sleep(400);
+    const settled = Reflect.get(globalThis, counter);
     await Bun.sleep(500);
-    expect(Reflect.get(globalThis, counter)).toBe(1);
+    expect(Reflect.get(globalThis, counter)).toBe(settled);
+    expect(settled).toBeLessThanOrEqual(3);
   });
 
   test("reloads a file rewritten while the package was being loaded", async () => {

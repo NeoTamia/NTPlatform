@@ -231,7 +231,13 @@ describe("replace", () => {
     await run(manager.register(notes()));
     await run(manager.enable("notes"));
     const error = await run(Effect.flip(manager.replace("notes", notes("Notes v2", migrationsV2))));
-    expect(error).toMatchObject({ _tag: "ReplaceFailed", reason: "migrations failed: syntax error", restored: true });
+    expect(error).toMatchObject({
+      _tag: "ReplaceFailed",
+      reason: "migrations failed: syntax error",
+      restored: true,
+      current: "previous",
+      failure: "migration",
+    });
     expect(await run(manager.status("notes"))).toEqual({ id: "notes", name: "Notes", state: "enabled" });
     expect(slow.runs).toEqual([migrations, migrationsV2]);
   });
@@ -274,6 +280,8 @@ describe("replace", () => {
       _tag: "ReplaceFailed",
       reason: "migrations of the new version did not finish within 100ms",
       restored: false,
+      current: "new",
+      failure: "pending",
     });
     expect(await run(manager.status("notes"))).toMatchObject({
       name: "Notes v2",

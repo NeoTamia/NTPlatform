@@ -63,7 +63,8 @@ export const BunPluginFiles: Layer.Layer<PluginFiles> = Layer.succeed(PluginFile
   identity: path =>
     Effect.promise(() =>
       stat(path).then(
-        stats => Option.some(`${stats.dev}:${stats.ino}`),
+        // The creation time tells apart a directory created again on a reused inode (ext4 does).
+        stats => Option.some(`${stats.dev}:${stats.ino}:${stats.birthtimeMs}`),
         () => Option.none<string>()
       )
     ),

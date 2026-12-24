@@ -19,11 +19,19 @@
  * it stopped running, so that a release still running in the background is not cut short.
  *
  * Watching, and its limits:
- * - a package is reloaded when a file it loaded changes contents, or when it failed and then a
- *   file it read changes or a new file appears in it;
+ * - an installed package is reloaded when a file it loaded changes contents, when its
+ *   `package.json` is touched, or when its directory is replaced (a link switched, a directory
+ *   renamed onto it);
+ * - a package that failed to load, or whose upgrade failed, is retried when any of its files
+ *   changes contents, or when a new loadable file (`.ts`, `.js`, `.json`...) appears in it, which
+ *   may be the one it was missing; new files retry with a growing delay;
+ * - a file the package writes during two loads in a row is its own output (a cache it
+ *   regenerates): its changes do not reload it, until it changes while nothing loads;
+ * - a package uninstalled with `uninstall` stays uninstalled until its `package.json` changes or
+ *   is touched, or until it is installed again;
  * - files outside the package directory (`plugins/_shared/util.ts`) and in its `node_modules`
  *   are not watched: upgrade the package explicitly after changing them;
- * - a plugin that rewrites a file it imports is reloaded each time it does;
+ * - a plugin that rewrites a file it imports with new contents is reloaded each time it does;
  * - operations run one at a time: while an upgrade migrates its database, the changes that come
  *   are applied in the next batch, once it is done.
  *
@@ -42,6 +50,7 @@ import {
   Duration,
   Effect,
   Exit,
+  Fiber,
   Layer,
   Option,
   Queue,
@@ -103,6 +112,12 @@ export interface PluginLoaderOptions {
    * finish if it outlived the manager's `disableTimeout`. Defaults to 1 minute.
    */
   readonly releaseDelay?: Duration.Input;
+  /**
+   * First delay before retrying what may succeed later: an upgrade that another host's migrations
+   * held back (`locked`, `pending`), retried 5 times; a failed package that keeps getting new
+   * files. It doubles each time, up to 1 minute. Defaults to 2 seconds.
+   */
+  readonly retryDelay?: Duration.Input;
   /** Quiet period the watcher waits for before it applies changes. Defaults to 200 ms. */
   readonly watchDebounce?: Duration.Input;
   /** Longest the watcher holds changes back while they keep coming. Defaults to 2 seconds. */
@@ -173,6 +188,7 @@ export class PluginLoader extends Context.Service<PluginLoader, PluginLoaderShap
   static layer(
     options: PluginLoaderOptions
   ): Layer.Layer<PluginLoader, never, PluginManager | PluginFiles | ModuleImporter> {
+    // Released with the layer: the loader's plugins are unregistered and their modules disposed.
     return Layer.effect(PluginLoader, makePluginLoader(options));
   }
 }
@@ -186,15 +202,27 @@ const MISSING = "";
  * stamped up to this long before a read started may have been written during it.
  */
 const CLOCK_SLACK = 10;
+/** Files a plugin may import: a new one may be the module a failed load was missing. */
+const LOADABLE = /\.(?:[cm]?[jt]sx?|json)$/u;
+/** Retries of an upgrade that another host's migrations held back. */
+const MIGRATION_RETRIES = 5;
+const MAX_RETRY_DELAY = 60_000;
 
 /** What a load, or an attempt to load, read from a package. */
 interface Snapshot {
   /** Real path of the package directory. */
   readonly root: string;
-  /** Digest of each file read (real paths, `package.json` included). */
+  /** What identifies that directory (device, inode, creation), to see it replaced. */
+  readonly identity: Option.Option<string>;
+  /**
+   * Digest of each file it depends on (real paths, `package.json` included): the files a load
+   * read, or every file of the package for an attempt that failed, since its error may be in any.
+   */
   readonly read: ReadonlyMap<string, string>;
   /** The package's files once it was read: a file that appears later may be one it was missing. */
   readonly existing: ReadonlySet<string>;
+  /** Files written while it was read. Written again during the next read, they are the package's own. */
+  readonly writtenDuring: ReadonlySet<string>;
 }
 
 interface Installed {
@@ -214,7 +242,7 @@ const HostManifest = Schema.Struct({
 
 export const makePluginLoader = (
   options: PluginLoaderOptions
-): Effect.Effect<PluginLoaderShape, never, PluginManager | PluginFiles | ModuleImporter> =>
+): Effect.Effect<PluginLoaderShape, never, PluginManager | PluginFiles | ModuleImporter | Scope.Scope> =>
   Effect.gen(function* () {
     const manager = yield* PluginManager;
     const files = yield* PluginFiles;
@@ -224,11 +252,20 @@ export const makePluginLoader = (
     const failures = new Map<string, LoadFailure>();
     /** What the last failed attempt read, for each package path that is not installed. */
     const attempts = new Map<string, Snapshot>();
+    /** Failed attempts in a row, and when the last one ended, for each package path. */
+    const backoff = new Map<string, { readonly count: number; readonly at: number }>();
+    /** Packages uninstalled on request, with the `package.json` they had: the watcher leaves them. */
+    const held = new Map<string, string>();
+    /** Modules of versions that stopped, released after `releaseDelay`. */
+    const retiring = new Map<LoadedModule, Fiber.Fiber<void>>();
+    /** Retries of upgrades held back by migrations, by plugin id. */
+    const retries = new Map<string, Fiber.Fiber<void>>();
     const lock = yield* Semaphore.make(1);
     // Like the manager's operations: an interrupted caller must not leave a plugin half swapped.
     const serialized = <A, E>(operation: Effect.Effect<A, E>) => lock.withPermits(1)(Effect.uninterruptible(operation));
     const loadTimeout = millis(options.loadTimeout, "30 seconds");
     const releaseDelay = millis(options.releaseDelay, "1 minute");
+    const retryDelay = millis(options.retryDelay, "2 seconds");
     const debounce = millis(options.watchDebounce, "200 millis");
     const maxWait = millis(options.watchMaxWait, "2 seconds");
     const recheck = millis(options.watchRecheck, "1 second");
@@ -238,11 +275,17 @@ export const makePluginLoader = (
       files.realPath(resolve(path)).pipe(Effect.map(Option.getOrElse(() => resolve(path))))
     );
 
-    // Only the loader's own messages are logged, and the class of an import's cause: the cause
-    // itself may carry anything, so it is kept in `failures` for the caller to show.
-    const report = (failure: LoadFailure) => {
+    /**
+     * Records a failure and logs it, unless `quiet` and the same kind of failure is already
+     * recorded for this path (a retry that fails again). Only the loader's own messages are logged,
+     * and the class of an import's cause: the cause itself may carry anything, so it is kept in
+     * `failures` for the caller to show.
+     */
+    const report = (failure: LoadFailure, { quiet = false } = {}) => {
       const { path, error } = failure;
+      const repeated = failures.get(path)?.error.name === error.name;
       failures.set(path, failure);
+      if (quiet && repeated) return;
       log.warn("plugin not loaded", {
         path,
         error: error.name,
@@ -253,27 +296,70 @@ export const makePluginLoader = (
 
     /** Released once a release that outlived the manager's timeout had time to finish. */
     const retire = (module: LoadedModule): Effect.Effect<void> =>
-      Effect.asVoid(Effect.forkDetach(Effect.andThen(Effect.sleep(releaseDelay), module.release)));
-
-    const digestOf = (file: string, startedAt?: number): Effect.Effect<string> =>
-      files.fingerprint(file).pipe(
-        Effect.map(found => {
-          if (Option.isNone(found)) return MISSING;
-          return startedAt !== undefined && found.value.modifiedAt >= startedAt - CLOCK_SLACK
-            ? UNKNOWN
-            : found.value.digest;
-        })
-      );
-
-    /** What a read of a package that started at `startedAt` saw, for the files it read. */
-    const snapshot = (root: string, startedAt: number, read: Iterable<string>): Effect.Effect<Snapshot> =>
       Effect.gen(function* () {
-        // Only the package's own files: its dependencies are not watched, and are most of what it loads.
-        const own = [...new Set(read)].filter(file => isWithin(file, root) && !ignored(file, root));
-        const digests = yield* Effect.forEach(own, file =>
-          digestOf(file, startedAt).pipe(Effect.map(digest => [file, digest] as const))
+        const fiber = yield* Effect.forkDetach(
+          Effect.andThen(
+            Effect.sleep(releaseDelay),
+            Effect.andThen(
+              module.release,
+              Effect.sync(() => {
+                retiring.delete(module);
+              })
+            )
+          )
         );
-        return { root, read: new Map(digests), existing: new Set(yield* files.listFiles(root)) };
+        retiring.set(module, fiber);
+      });
+
+    /**
+     * Fingerprints files read since `startedAt`. A file written during the read is `UNKNOWN`, so
+     * that its next change reloads, unless it was also written during the previous read: then it
+     * is the package's own output (a cache it regenerates) and its digest is kept.
+     */
+    const snapshot = (
+      root: string,
+      startedAt: number,
+      read: Iterable<string>,
+      previous?: Snapshot
+    ): Effect.Effect<Snapshot> =>
+      Effect.gen(function* () {
+        const manifest = join(root, "package.json");
+        // Only the package's own files: its dependencies are not watched, and are most of what it loads.
+        const own = [...new Set([manifest, ...read])].filter(file => isWithin(file, root) && !ignored(file, root));
+        const writtenDuring = new Set<string>();
+        const digests = yield* Effect.forEach(own, file =>
+          Effect.map(files.fingerprint(file), found => {
+            if (Option.isNone(found)) return [file, MISSING] as const;
+            const { digest, modifiedAt } = found.value;
+            // Without the slack: a file written just before the read is not one the package writes.
+            if (modifiedAt >= startedAt) writtenDuring.add(file);
+            const during = modifiedAt >= startedAt - CLOCK_SLACK;
+            if (during && !(writtenDuring.has(file) && previous?.writtenDuring.has(file))) {
+              return [file, UNKNOWN] as const;
+            }
+            // `touch package.json` is the usual way to ask for a reload: its time counts.
+            return [file, file === manifest ? `${digest}@${modifiedAt}` : digest] as const;
+          })
+        );
+        return {
+          root,
+          identity: yield* files.identity(root),
+          read: new Map(digests),
+          existing: new Set(yield* files.listFiles(root)),
+          writtenDuring,
+        };
+      });
+
+    /** What a failed attempt depends on: every file of the package, since its error may be in any. */
+    const failedSnapshot = (root: string, startedAt: number, read: Iterable<string>, previous?: Snapshot) =>
+      Effect.flatMap(files.listFiles(root), all => snapshot(root, startedAt, [...read, ...all], previous));
+
+    /** The digest a snapshot would record for `file` now. */
+    const digestNow = (file: string, root: string): Effect.Effect<string> =>
+      Effect.map(files.fingerprint(file), found => {
+        if (Option.isNone(found)) return MISSING;
+        const { digest, modifiedAt } = found.value;
+        return file === join(root, "package.json") ? `${digest}@${modifiedAt}` : digest;
       });
 
     /** Reads and checks a package's manifest. None when the package declares no back-end plugin. */
@@ -351,20 +437,29 @@ export const makePluginLoader = (
 
     /**
      * Runs one attempt on the package at `path`, timed and recorded: on failure, `onFailure` gets
-     * what the attempt read; on success, the snapshot of the version it loaded.
+     * what the attempt depended on, compared with `previous` (the last failed attempt).
      */
     const attempt = <A, E>(
       path: string,
+      previous: Snapshot | undefined,
       run: (read: Set<string>, startedAt: number) => Effect.Effect<A, E>,
       onFailure: (snapshot: Snapshot) => void
     ): Effect.Effect<A, E> =>
       Effect.gen(function* () {
-        const startedAt = yield* Clock.currentTimeMillis;
+        // Below the millisecond: a file written just before, in the same millisecond, must not
+        // look written during the read (the clocks of Effect have millisecond precision only).
+        const startedAt = yield* Effect.sync(() => performance.timeOrigin + performance.now());
         const read = new Set<string>();
         const root = Option.getOrElse(yield* files.realPath(path), () => path);
-        read.add(join(root, "package.json"));
         return yield* run(read, startedAt).pipe(
-          Effect.tapError(() => Effect.map(snapshot(root, startedAt, read), onFailure))
+          Effect.tapError(() =>
+            Effect.gen(function* () {
+              onFailure(yield* failedSnapshot(root, startedAt, read, previous));
+              const now = yield* Clock.currentTimeMillis;
+              backoff.set(path, { count: (backoff.get(path)?.count ?? 0) + 1, at: now });
+            })
+          ),
+          Effect.tap(() => Effect.sync(() => backoff.delete(path)))
         );
       });
 
@@ -372,6 +467,7 @@ export const makePluginLoader = (
     const add = (path: string): Effect.Effect<Option.Option<PluginStatus>, InstallError> =>
       attempt(
         path,
+        attempts.get(path),
         (read, startedAt) =>
           Effect.gen(function* () {
             const candidate = yield* readCandidate(path);
@@ -382,10 +478,11 @@ export const makePluginLoader = (
             const { definition, module } = yield* load(candidate.value, read);
             // Registered before it ever ran: nothing can still be stopping.
             const status = yield* manager.register(definition).pipe(Effect.tapError(() => module.release));
-            const loaded = yield* snapshot(root, startedAt, read);
+            const loaded = yield* snapshot(root, startedAt, read, attempts.get(path));
             installed.set(id, { package: { ...candidate.value, name: definition.name }, module, snapshot: loaded });
             attempts.delete(path);
             failures.delete(path);
+            held.delete(path);
             log.info("plugin installed", { plugin: id, path });
             return Option.some(status);
           }),
@@ -402,13 +499,55 @@ export const makePluginLoader = (
         return yield* Effect.orDie(manager.enable(status.value.id));
       });
 
-    const upgrade = (id: string): Effect.Effect<PluginStatus, UpgradeError> =>
+    const cancelRetry = (id: string): Effect.Effect<void> =>
+      Effect.suspend(() => {
+        const fiber = retries.get(id);
+        retries.delete(id);
+        return fiber ? Fiber.interrupt(fiber) : Effect.void;
+      });
+
+    /**
+     * Retries, with a growing delay, an upgrade that migrations held back: another host held the
+     * plugin's migrations (`locked`), or they outlived the manager's wait (`pending`). When the new
+     * version is in place, starting it is enough; otherwise the upgrade runs again.
+     */
+    const scheduleRetry = (id: string, current: "previous" | "new"): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        yield* cancelRetry(id);
+        const retry = Effect.gen(function* () {
+          let target = current;
+          for (let round = 1; round <= MIGRATION_RETRIES; round++) {
+            yield* Effect.sleep(Math.min(retryDelay * 2 ** (round - 1), MAX_RETRY_DELAY));
+            if (!installed.has(id)) return;
+            log.warn("plugin upgrade retried", { plugin: id, round });
+            if (target === "new") {
+              const status = yield* serialized(manager.enable(id)).pipe(Effect.option);
+              if (Option.isNone(status) || status.value.state !== "failed") return;
+              const reason = status.value.failure?.reason;
+              if (reason !== "locked" && reason !== "pending") return;
+              continue;
+            }
+            const upgraded = yield* Effect.result(serialized(upgrade(id, { retrying: true })));
+            if (Result.isSuccess(upgraded)) return;
+            const error = upgraded.failure;
+            if (!(error instanceof ReplaceFailed) || (error.failure !== "locked" && error.failure !== "pending"))
+              return;
+            target = error.current;
+          }
+          log.error("plugin upgrade retries ran out", { plugin: id, retries: MIGRATION_RETRIES });
+        }).pipe(Effect.ensuring(Effect.sync(() => retries.delete(id))));
+        retries.set(id, yield* Effect.forkDetach(retry));
+      });
+
+    const upgrade = (id: string, { retrying = false } = {}): Effect.Effect<PluginStatus, UpgradeError> =>
       Effect.gen(function* () {
         const current = installed.get(id);
         if (!current) return yield* new UnknownPlugin({ id });
+        if (!retrying) yield* cancelRetry(id);
         const { path } = current.package;
         return yield* attempt(
           path,
+          current.retry,
           (read, startedAt) =>
             Effect.gen(function* () {
               const found = yield* readCandidate(path);
@@ -424,24 +563,40 @@ export const makePluginLoader = (
               }
               const loaded = yield* load(candidate, read);
               const previous = yield* Effect.option(manager.status(id));
-              // Validated before anything stops; on any failure the previous version keeps running.
-              yield* manager.replace(id, loaded.definition).pipe(
-                Effect.tapError(error => {
-                  if (!(error instanceof ReplaceFailed) || error.restored) return loaded.module.release;
-                  // The manager holds the previous definition again, so its modules stay loaded,
-                  // and the new version may still be stopping. The reason is the plugin's own
-                  // error: it goes to `failures`, not to the log.
-                  log.error("plugin upgrade failed and the previous version did not restart", { plugin: id, path });
-                  return retire(loaded.module);
-                })
-              );
-              installed.set(id, {
-                package: { ...candidate, name: loaded.definition.name },
-                module: loaded.module,
-                snapshot: yield* snapshot(candidate.root, startedAt, read),
+              const swapped = Effect.gen(function* () {
+                installed.set(id, {
+                  package: { ...candidate, name: loaded.definition.name },
+                  module: loaded.module,
+                  snapshot: yield* snapshot(candidate.root, startedAt, read, current.snapshot),
+                });
+                // The previous version's release may outlive the manager's timeout.
+                yield* retire(current.module);
               });
-              // The previous version's release may outlive the manager's timeout.
-              yield* retire(current.module);
+              // Validated before anything stops; on any failure the previous version keeps running,
+              // unless the new one must stay because its migrations still run.
+              yield* manager.replace(id, loaded.definition).pipe(
+                Effect.tapError(error =>
+                  Effect.gen(function* () {
+                    if (!(error instanceof ReplaceFailed)) return yield* loaded.module.release;
+                    if (error.current === "new") {
+                      // The manager keeps the new definition: its modules must stay loaded.
+                      yield* swapped;
+                      log.error("plugin upgrade waits for the new version's migrations", { plugin: id, path });
+                    } else if (error.restored) {
+                      yield* loaded.module.release;
+                    } else {
+                      // The previous definition is back, and the new version may still be stopping.
+                      // The reason is the plugin's own error: it goes to `failures`, not to the log.
+                      log.error("plugin upgrade failed and the previous version did not restart", { plugin: id, path });
+                      yield* retire(loaded.module);
+                    }
+                    if (!retrying && (error.failure === "locked" || error.failure === "pending")) {
+                      yield* scheduleRetry(id, error.current);
+                    }
+                  })
+                )
+              );
+              yield* swapped;
               failures.delete(path);
               // `replace` restarts only a running plugin; a failed one gets another chance.
               if (Option.isSome(previous) && previous.value.state === "failed") {
@@ -461,11 +616,32 @@ export const makePluginLoader = (
       Effect.gen(function* () {
         const current = installed.get(id);
         if (!current) return yield* new UnknownPlugin({ id });
+        yield* cancelRetry(id);
         yield* Effect.ignore(manager.unregister(id));
         installed.delete(id);
         yield* retire(current.module);
         log.info("plugin uninstalled", { plugin: id, path: current.package.path });
       });
+
+    // Closing the loader's scope stops its plugins and releases every module at once, the
+    // retiring ones included: nothing of theirs keeps the process alive.
+    yield* Effect.addFinalizer(() =>
+      serialized(
+        Effect.gen(function* () {
+          yield* Effect.forEach([...retries.keys()], cancelRetry, { discard: true });
+          for (const [id, entry] of installed) {
+            yield* Effect.ignore(manager.unregister(id));
+            yield* entry.module.release;
+          }
+          installed.clear();
+          for (const [module, fiber] of retiring) {
+            yield* Fiber.interrupt(fiber);
+            yield* module.release;
+          }
+          retiring.clear();
+        })
+      )
+    );
 
     /**
      * Package directories of the plugins directory, `@scope/name` ones included. Files at its root
@@ -560,69 +736,99 @@ export const makePluginLoader = (
           else if (Option.isSome(added.success)) statuses.push(added.success.value);
         }
       }
-      failed.forEach(report);
+      failed.forEach(failure => report(failure));
       log.info("plugins discovered", { installed: statuses.length, failed: failed.length });
       return { installed: statuses, failed };
     });
 
-    /** Whether the package directory now leads somewhere else (replaced, or a link switched). */
-    const moved = (path: string, root: string, changed: readonly string[]): Effect.Effect<boolean> =>
-      changed.includes(path)
-        ? files.realPath(path).pipe(Effect.map(now => Option.isNone(now) || now.value !== root))
-        : Effect.succeed(false);
+    /**
+     * Whether the package directory now leads somewhere else: a link switched to another release,
+     * or a directory replaced by another one at the same path. Checked when the directory itself
+     * changed, and on a rescan, which comes with no file names.
+     */
+    const moved = (path: string, read: Snapshot, changed: readonly string[], rescan: boolean): Effect.Effect<boolean> =>
+      Effect.gen(function* () {
+        if (!rescan && !changed.includes(path)) return false;
+        const now = yield* files.realPath(path);
+        if (Option.isNone(now) || now.value !== read.root) return true;
+        const identity = yield* files.identity(read.root);
+        return Option.isSome(read.identity) && (Option.isNone(identity) || identity.value !== read.identity.value);
+      });
+
+    /** The files to compare: those that changed, or every file recorded on a rescan. */
+    const toCompare = (read: Snapshot, path: string, changed: readonly string[], rescan: boolean) =>
+      new Set([...changedFiles(path, read.root, changed), ...(rescan ? read.read.keys() : [])]);
 
     /** Whether changes below a package altered what its installed version runs. */
-    const changedCode = (entry: Installed, changed: readonly string[]): Effect.Effect<boolean> =>
+    const changedCode = (entry: Installed, changed: readonly string[], rescan: boolean): Effect.Effect<boolean> =>
       Effect.gen(function* () {
         const { path, root } = entry.package;
-        if (yield* moved(path, root, changed)) return true;
+        if (yield* moved(path, entry.snapshot, changed, rescan)) return true;
         // Read when it is compared: modules the plugin imported since it loaded count too.
         const loaded = new Set(yield* entry.module.files);
-        for (const file of changedFiles(path, root, changed)) {
+        for (const file of toCompare(entry.snapshot, path, changed, rescan)) {
           const recorded = entry.snapshot.read.get(file);
           if (recorded === undefined) {
             // A module imported after the load: its change is one the running code may use.
             if (loaded.has(file)) return true;
             continue;
           }
-          if ((yield* digestOf(file)) !== recorded) return true;
+          if ((yield* digestNow(file, root)) !== recorded) return true;
         }
         return false;
       });
 
     /**
-     * Whether a failed attempt is worth another one: a file it read changed, the package moved, or
-     * a file appeared that may be the one it was missing. A file the package itself rewrites
-     * (a log, a cache) is in `existing` already, so it does not retry.
+     * Whether a failed attempt is worth another one now: a file of the package changed (its error
+     * may be in any), the package moved, or a loadable file appeared that may be the one it was
+     * missing. New files are what a running version keeps creating, so they retry with a growing
+     * delay: `later` gets the files to bring back once it has passed.
      */
-    const worthRetrying = (failed: Snapshot, path: string, changed: readonly string[]): Effect.Effect<boolean> =>
+    const worthRetrying = (
+      failed: Snapshot,
+      path: string,
+      changed: readonly string[],
+      rescan: boolean,
+      later: (files: readonly string[], wait: number) => void
+    ): Effect.Effect<boolean> =>
       Effect.gen(function* () {
-        if (yield* moved(path, failed.root, changed)) return true;
-        for (const file of changedFiles(path, failed.root, changed)) {
+        if (yield* moved(path, failed, changed, rescan)) return true;
+        const appeared: string[] = [];
+        for (const file of toCompare(failed, path, changed, rescan)) {
           const recorded = failed.read.get(file);
           if (recorded !== undefined) {
-            if ((yield* digestOf(file)) !== recorded) return true;
-          } else if (!failed.existing.has(file) && (yield* files.isFile(file))) {
-            return true;
+            if ((yield* digestNow(file, failed.root)) !== recorded) return true;
+          } else if (LOADABLE.test(file) && !failed.existing.has(file) && (yield* files.isFile(file))) {
+            appeared.push(file);
           }
         }
+        if (appeared.length === 0) return false;
+        const last = backoff.get(path);
+        if (last === undefined) return true;
+        const wait =
+          last.at + Math.min(retryDelay * 2 ** (last.count - 1), MAX_RETRY_DELAY) - (yield* Clock.currentTimeMillis);
+        if (wait <= 0) return true;
+        later(appeared, wait);
         return false;
       });
 
-    /** Reports a failure, unless the same one is already reported for this path. */
-    const reportOnce = (failure: LoadFailure) => {
-      if (failures.get(failure.path)?.error.name !== failure.error.name) report(failure);
-    };
+    /** Whether a failure only says the plugin is installed already, from this very path. */
+    const installedThere = (path: string, error: LoadFailure["error"]) =>
+      error instanceof DuplicatePlugin && installed.get(error.id)?.package.path === path;
 
     /** Applies a batch of changes of the plugins directory. */
-    const reconcile = (directory: string, changes: readonly string[]): Effect.Effect<void> =>
+    const reconcile = (
+      directory: string,
+      changes: readonly string[],
+      later: (files: readonly string[], wait: number) => void
+    ): Effect.Effect<void> =>
       Effect.gen(function* () {
         const exists = yield* files.isDirectory(directory);
         const listed = exists
           ? yield* Effect.result(listDirectory(directory))
           : Result.succeed<{ readonly paths: string[]; readonly problems: LoadFailure[] }>({ paths: [], problems: [] });
-        if (Result.isFailure(listed)) return reportOnce({ path: directory, error: listed.failure });
-        listed.success.problems.forEach(reportOnce);
+        if (Result.isFailure(listed)) return report({ path: directory, error: listed.failure }, { quiet: true });
+        listed.success.problems.forEach(problem => report(problem, { quiet: true }));
         const present = new Set(listed.success.paths);
         const rescan = changes.includes("");
         const absolute = [...new Set(changes)].map(change => join(directory, change));
@@ -630,40 +836,76 @@ export const makePluginLoader = (
           const slot = isWithin(path, directory) ? slotOf(relative(directory, path)) : undefined;
           return slot !== undefined && join(directory, slot) === path;
         };
-        // Forget the failures of packages that are gone.
-        for (const path of new Set([...failures.keys(), ...attempts.keys()])) {
-          if (inSlot(path) && !present.has(path) && !isInstalledAt(path, Option.none())) {
-            failures.delete(path);
-            attempts.delete(path);
-          }
-        }
+        const backLater = (paths: readonly string[], wait: number) =>
+          later(
+            paths.map(file => relative(directory, file)),
+            wait
+          );
         // Only the packages that sit in a slot of the directory: one installed from a nested path
         // is not the watcher's to remove.
         for (const entry of [...installed.values()].filter(({ package: { path } }) => inSlot(path))) {
           const { id, path } = entry.package;
           if (present.has(path)) {
-            const retry = entry.retry !== undefined && (yield* worthRetrying(entry.retry, path, absolute));
-            if (!retry && !(yield* changedCode(entry, absolute))) continue;
+            const retry =
+              entry.retry !== undefined &&
+              (yield* worthRetrying(entry.retry, path, absolute, rescan, (found, wait) =>
+                backLater(
+                  found.map(file => join(path, relative(entry.package.root, file))),
+                  wait
+                )
+              ));
+            if (!retry && !(yield* changedCode(entry, absolute, rescan))) continue;
             const candidate = yield* Effect.result(readCandidate(path));
             const replaced = Result.isSuccess(candidate) && Option.getOrUndefined(candidate.success)?.id !== id;
             if (!replaced) {
-              // An invalid manifest fails the upgrade and keeps the running version.
-              const upgraded = yield* Effect.result(serialized(upgrade(id)));
-              if (Result.isFailure(upgraded)) report({ path, error: upgraded.failure });
+              // Decided again under the lock: an explicit `upgrade` of the same change may have run
+              // meanwhile. An invalid manifest fails the upgrade and keeps the running version.
+              const upgraded = yield* Effect.result(
+                serialized(
+                  Effect.gen(function* () {
+                    const now = installed.get(id);
+                    if (now === undefined) return;
+                    if (now.module !== entry.module && !(yield* changedCode(now, absolute, rescan))) return;
+                    yield* upgrade(id);
+                  })
+                )
+              );
+              if (Result.isFailure(upgraded)) report({ path, error: upgraded.failure }, { quiet: true });
               continue;
             }
           }
           // Removed, no longer a plugin, or now another plugin: the new one is added below.
           yield* Effect.ignore(serialized(uninstall(id)));
         }
+        // Forget the failures of packages that are gone, once they are uninstalled.
+        for (const path of new Set([...failures.keys(), ...attempts.keys(), ...held.keys()])) {
+          if (inSlot(path) && !present.has(path) && !isInstalledAt(path, Option.none())) {
+            failures.delete(path);
+            attempts.delete(path);
+            backoff.delete(path);
+            held.delete(path);
+          }
+        }
         for (const path of present) {
           const touched = rescan || absolute.some(change => isWithin(change, path) || isWithin(path, change));
           if (!touched || isInstalledAt(path, Option.none())) continue;
+          const kept = held.get(path);
+          if (kept !== undefined) {
+            const root = Option.getOrElse(yield* files.realPath(path), () => path);
+            // Uninstalled on request: back only once its `package.json` changes.
+            if ((yield* digestNow(join(root, "package.json"), root)) === kept) continue;
+            held.delete(path);
+          }
           const failed = attempts.get(path);
-          if (failed !== undefined && !rescan && !(yield* worthRetrying(failed, path, absolute))) continue;
+          if (failed !== undefined && !rescan && !(yield* worthRetrying(failed, path, absolute, false, backLater))) {
+            continue;
+          }
           const added = yield* Effect.result(serialized(add(path)));
-          if (Result.isFailure(added)) report({ path, error: added.failure });
-          else if (Option.isSome(added.success)) yield* Effect.ignore(manager.enable(added.success.value.id));
+          if (Result.isFailure(added)) {
+            if (!installedThere(path, added.failure)) report({ path, error: added.failure }, { quiet: true });
+          } else if (Option.isSome(added.success)) {
+            yield* Effect.ignore(manager.enable(added.success.value.id));
+          }
         }
       }).pipe(
         // The watcher must outlive a defect in one batch.
@@ -678,6 +920,8 @@ export const makePluginLoader = (
       if (options.directory === undefined) return;
       const directory = resolve(options.directory);
       const changes = yield* Queue.unbounded<string>();
+      /** The system watch on the directory as it is now, and what identifies that directory. */
+      let armed: { readonly scope: Scope.Closeable; readonly identity: string; stale: boolean } | undefined;
       const listener = {
         onChange: (path: string) => {
           // Changes in `node_modules` and hidden directories (caches, VCS metadata) are not
@@ -687,13 +931,11 @@ export const makePluginLoader = (
         },
         onClose: (error?: FileSystemError) => {
           log.error("plugin watcher stopped", { directory, ...(error ? { error: errorName(error.cause) } : {}) });
-          // Whatever happened to the directory, the next batch compares it with what runs.
+          // The next check sets the watch again, even on the same directory.
+          if (armed) armed.stale = true;
           Queue.offerUnsafe(changes, "");
         },
       };
-
-      /** The system watch on the directory as it is now, and what identifies that directory. */
-      let armed: { readonly scope: Scope.Closeable; readonly identity: string } | undefined;
       const arm = (identity: string) =>
         Effect.gen(function* () {
           const scope = yield* Scope.make();
@@ -701,7 +943,7 @@ export const makePluginLoader = (
             Scope.provide(scope),
             Effect.tapError(() => Scope.close(scope, Exit.void))
           );
-          armed = { scope, identity };
+          armed = { scope, identity, stale: false };
         });
       const disarm = Effect.suspend(() => {
         const current = armed;
@@ -716,18 +958,21 @@ export const makePluginLoader = (
 
       /**
        * A system watch follows the directory it was set on: renamed away or removed, it reports
-       * nothing more. Watch the directory that is at the path now, and compare it with what runs.
+       * nothing more, and it may stop on its own. Watch the directory that is at the path now, and
+       * compare it with what runs.
        */
       const follow = Effect.gen(function* () {
         const now = yield* files.identity(directory);
-        const current = armed?.identity;
-        if (Option.isSome(now) && now.value === current) return;
-        if (current !== undefined) {
+        const current = armed;
+        if (current && !current.stale && Option.isSome(now) && now.value === current.identity) return;
+        if (current) {
           yield* disarm;
-          log.error("plugin watcher stopped", {
-            directory,
-            reason: Option.isNone(now) ? "the directory was removed" : "the directory was replaced",
-          });
+          if (!current.stale) {
+            log.error("plugin watcher stopped", {
+              directory,
+              reason: Option.isNone(now) ? "the directory was removed" : "the directory was replaced",
+            });
+          }
           Queue.offerUnsafe(changes, "");
         }
         if (Option.isNone(now)) return;
@@ -752,19 +997,40 @@ export const makePluginLoader = (
           batched.push(next.value);
         }
       });
-      yield* Effect.forkScoped(Effect.forever(Effect.flatMap(batch, batched => reconcile(directory, batched))));
+      const round = Effect.gen(function* () {
+        const batched = yield* batch;
+        /** Changes to bring back once a retry's delay has passed. */
+        const delayed: { readonly paths: readonly string[]; readonly wait: number }[] = [];
+        yield* reconcile(directory, batched, (paths, wait) => delayed.push({ paths, wait }));
+        yield* Effect.forEach(
+          delayed,
+          ({ paths, wait }) =>
+            Effect.forkScoped(
+              Effect.andThen(
+                Effect.sleep(wait),
+                Effect.sync(() => paths.forEach(path => Queue.offerUnsafe(changes, path)))
+              )
+            ),
+          { discard: true }
+        );
+      });
+      yield* Effect.forkScoped(Effect.forever(round));
       log.info("watching plugins", { directory });
     });
 
     return {
       discover: serialized(discover),
       install: path =>
-        serialized(install(resolve(path))).pipe(
+        serialized(
+          Effect.andThen(
+            Effect.sync(() => held.delete(resolve(path))),
+            install(resolve(path))
+          )
+        ).pipe(
           Effect.tapError(error =>
             Effect.sync(() => {
               // Already installed from this path (the watcher came first): not a failure of it.
-              const twice = error instanceof DuplicatePlugin && installed.get(error.id)?.package.path === resolve(path);
-              if (!twice) report({ path: resolve(path), error });
+              if (!installedThere(resolve(path), error)) report({ path: resolve(path), error });
             })
           )
         ),
@@ -777,7 +1043,18 @@ export const makePluginLoader = (
             })
           )
         ),
-      uninstall: id => serialized(uninstall(id)),
+      uninstall: id =>
+        serialized(
+          Effect.gen(function* () {
+            const entry = installed.get(id);
+            yield* uninstall(id);
+            // Asked for: the watcher leaves the package until its `package.json` changes.
+            if (entry) {
+              const { path, root } = entry.package;
+              held.set(path, yield* digestNow(join(root, "package.json"), root));
+            }
+          })
+        ),
       packages: Effect.sync(() => [...installed.values()].map(entry => entry.package)),
       failures: Effect.sync(() => [...failures.values()]),
       watch,

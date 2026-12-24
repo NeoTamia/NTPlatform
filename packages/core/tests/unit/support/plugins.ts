@@ -6,7 +6,13 @@ import { afterEach, beforeEach } from "bun:test";
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { PluginManager, makePluginManager, type PluginManagerShape } from "@neotamia/ntplatform-core";
+import {
+  PluginManager,
+  PluginMigrator,
+  makePluginManager,
+  type PluginManagerShape,
+  type PluginMigratorShape,
+} from "@neotamia/ntplatform-core";
 import {
   makePluginLoader,
   PluginFiles,
@@ -24,10 +30,15 @@ export class Probe extends Context.Service<Probe, { readonly record: (event: str
 export const paths = { tmp: "", plugins: "" };
 const scopes: Scope.Closeable[] = [];
 
-/** Registers the hooks that give each test a fresh temporary directory. */
-export function useTemporaryDirectory(): void {
+/**
+ * Registers the hooks that give each test a fresh temporary directory: in the system's (often a
+ * tmpfs), or `onDisk`, below the worktree, for what depends on a real filesystem (inode reuse).
+ */
+export function useTemporaryDirectory({ onDisk = false } = {}): void {
   beforeEach(async () => {
-    paths.tmp = await realpath(await mkdtemp(join(tmpdir(), "ntplatform-discovery-")));
+    const base = onDisk ? join(import.meta.dir, "..", "..", "..", "node_modules", ".cache") : tmpdir();
+    await mkdir(base, { recursive: true });
+    paths.tmp = await realpath(await mkdtemp(join(base, "ntplatform-discovery-")));
     paths.plugins = join(paths.tmp, "plugins");
     await mkdir(paths.plugins);
     // Fixture packages resolve `effect` and the SDK from the core package, like plugins installed
@@ -67,7 +78,7 @@ const probeKey = `class Probe extends Context.Service()("test/Probe") {}`;
  * A plugin module that records when it is enabled and when its scope is released. `prelude` is
  * top-level code; `body` runs in `enable` after the probe is acquired.
  */
-export const recorder = (id: string, { prelude = "", body = "" } = {}) => `
+export const recorder = (id: string, { prelude = "", body = "", fields = "" } = {}) => `
 import { definePlugin } from "@neotamia/ntplatform-sdk";
 import { Context, Effect } from "effect";
 ${prelude}
@@ -76,6 +87,7 @@ export default definePlugin({
   id: "${id}",
   name: "${id}",
   requires: [Probe],
+  ${fields}
   enable: Effect.gen(function* () {
     const probe = yield* Probe;
     yield* Effect.acquireRelease(
@@ -170,9 +182,14 @@ export async function setup(
   options: Partial<PluginLoaderOptions> = {},
   {
     disableTimeout = "1 second",
+    migrationTimeout = "5 minutes",
+    migrator,
     files: wrapFiles = shape => shape,
   }: {
     readonly disableTimeout?: Duration.Input;
+    readonly migrationTimeout?: Duration.Input;
+    /** Runs the plugins' migrations; without one, a plugin with migrations cannot start. */
+    readonly migrator?: PluginMigratorShape;
     /** Wraps the Bun filesystem port, to observe what the loader asks of it. */
     readonly files?: (files: PluginFilesShape) => PluginFilesShape;
   } = {}
@@ -183,13 +200,17 @@ export async function setup(
     logs.push({ level, message, ...(data === undefined ? {} : { data }) });
   const logger: Logger = { info: capture("info"), warn: capture("warn"), error: capture("error") };
   const silent: Logger = { info() {}, warn() {}, error() {} };
+  const make = makePluginManager({
+    services: Context.make(Probe, { record: event => events.push(event) }),
+    logger: () => silent,
+    disableTimeout,
+    migrationTimeout,
+  });
   const manager = await Effect.runPromise(
-    makePluginManager({
-      services: Context.make(Probe, { record: event => events.push(event) }),
-      logger: () => silent,
-      disableTimeout,
-    })
+    migrator === undefined ? make : Effect.provideService(make, PluginMigrator, migrator)
   );
+  // The loader lives as long as this scope, closed after the test.
+  const loaderScope = await testScope();
   const loader = await Effect.runPromise(
     makePluginLoader({
       directory: paths.plugins,
@@ -198,11 +219,13 @@ export async function setup(
       watchDebounce: "30 millis",
       watchRecheck: "50 millis",
       releaseDelay: 0,
+      retryDelay: "50 millis",
       ...options,
     }).pipe(
       Effect.provideService(PluginManager, manager),
       Effect.provideService(PluginFiles, wrapFiles(bunFiles)),
-      Effect.provide(BunModuleImporter)
+      Effect.provide(BunModuleImporter),
+      Scope.provide(loaderScope)
     )
   );
   const run = <A, E>(operation: (loader: PluginLoaderShape, manager: PluginManagerShape) => Effect.Effect<A, E>) =>
@@ -215,7 +238,8 @@ export async function setup(
     const scope = await testScope();
     await run(l => Scope.provide(l.watch, scope));
   };
-  return { events, logs, loader, manager, run, state, watch };
+  const close = () => Effect.runPromise(Scope.close(loaderScope, Exit.void));
+  return { close, events, logs, loader, manager, run, state, watch };
 }
 
 /** Polls `check` until it holds, for the watcher's asynchronous reactions. */
