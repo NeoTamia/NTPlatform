@@ -2,6 +2,7 @@ export {
   DuplicatePlugin,
   InvalidPlugin,
   PluginManager,
+  ReplaceFailed,
   ServiceConflict,
   UnknownPlugin,
   makePluginManager,

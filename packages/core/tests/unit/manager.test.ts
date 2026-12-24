@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { DuplicatePlugin, PluginManager, makePluginManager, type PluginManagerShape } from "@neotamia/ntplatform-core";
+import {
+  DuplicatePlugin,
+  PluginManager,
+  ServiceConflict,
+  makePluginManager,
+  type PluginManagerShape,
+} from "@neotamia/ntplatform-core";
 import { Plugin, definePlugin, type Logger, type PluginDefinition } from "@neotamia/ntplatform-sdk";
-import { Context, type Duration, Effect, Fiber, Schedule } from "effect";
+import { Context, type Duration, Effect, Exit, Fiber, Option, Schedule, Scope } from "effect";
 
 const silent: Logger = { info() {}, warn() {}, error() {} };
 
@@ -539,5 +545,283 @@ describe("host services", () => {
     });
     const error = await Effect.runPromise(Effect.flip(manager.register(impostor)));
     expect(error.message).toBe('"impostor" provides "clock", which "the host" already provides');
+  });
+});
+
+describe("second review", () => {
+  test("a shutdown driven by an interrupted fiber still waits for the releases, in order", async () => {
+    const events: string[] = [];
+    const slowRelease = (name: string) =>
+      Effect.andThen(
+        Effect.sync(() => events.push(`${name} closing`)),
+        Effect.andThen(
+          Effect.sleep("20 millis"),
+          Effect.sync(() => events.push(`${name} closed`))
+        )
+      );
+    const program = Effect.gen(function* () {
+      const manager = yield* PluginManager;
+      yield* manager.register(commandsPlugin("commands", new Set(), slowRelease("commands")));
+      yield* manager.register(commandUser("user", slowRelease("user")));
+      yield* manager.enableAll;
+      yield* Effect.never;
+    }).pipe(Effect.provide(PluginManager.layer({ logger: () => silent })));
+    const fiber = Effect.runFork(program);
+    await Bun.sleep(10);
+    await Effect.runPromise(Fiber.interrupt(fiber));
+    expect(events).toEqual(["user closing", "user closed", "commands closing", "commands closed"]);
+  });
+
+  test("a dependent that fails does not keep the others waiting", async () => {
+    const broken = definePlugin({ id: "broken", name: "Broken", requires: [Commands], enable: Effect.fail("boom") });
+    const { run } = await managerWith([commandsPlugin("commands", new Set()), broken, greeter]);
+    await run(m => m.enableAll);
+    await run(m => m.disable("commands"));
+    await run(m => m.enable("commands"));
+    expect((await run(m => m.list)).map(plugin => [plugin.id, plugin.state])).toEqual([
+      ["commands", "enabled"],
+      ["broken", "failed"],
+      ["greeter", "enabled"],
+    ]);
+  });
+
+  test("an interrupted enableAll leaves the next plugins untouched, and the next enableAll retries", async () => {
+    const slow = definePlugin({ id: "slow", name: "Slow", enable: Effect.sleep("50 millis") });
+    const { manager, run } = await managerWith([slow, definePlugin({ id: "b", name: "B" })]);
+    const caller = Effect.runFork(manager.enableAll);
+    await Bun.sleep(10);
+    await Effect.runPromise(Fiber.interrupt(caller));
+    expect((await run(m => m.list)).map(plugin => [plugin.id, plugin.state])).toEqual([
+      ["slow", "failed"],
+      ["b", "registered"],
+    ]);
+    await run(m => m.enableAll);
+    expect((await run(m => m.list)).every(plugin => plugin.state === "enabled")).toBe(true);
+  });
+
+  test("a caller in an uninterruptible region is not reported as interrupted", async () => {
+    const slow = definePlugin({ id: "slow", name: "Slow", enable: Effect.sleep("20 millis") });
+    const { manager, run } = await managerWith([slow]);
+    const caller = Effect.runFork(Effect.uninterruptible(manager.enable("slow")));
+    await Bun.sleep(5);
+    await Effect.runPromise(Fiber.interrupt(caller));
+    expect((await run(m => m.status("slow"))).state).toBe("enabled");
+  });
+
+  test("malformed definitions are rejected by register or fail cleanly", async () => {
+    const { run, state } = await managerWith([]);
+    // Written by hand, as a discovered package could; the casts build the malformed input itself.
+    const noEnable = { id: "no-enable", name: "N", requires: [], provides: [] } as unknown as PluginDefinition;
+    expect((await run(m => Effect.flip(m.register(noEnable)))).message).toBe(
+      'Invalid plugin "no-enable": enable must be an Effect'
+    );
+    const badKeys = {
+      id: "bad-keys",
+      name: "B",
+      requires: ["db"],
+      provides: [],
+      enable: Effect.void,
+    } as unknown as PluginDefinition;
+    expect((await run(m => Effect.flip(m.register(badKeys)))).message).toBe(
+      'Invalid plugin "bad-keys": requires must be a list of service keys'
+    );
+    const notContext = {
+      id: "not-context",
+      name: "Not a context",
+      requires: [],
+      provides: [Commands],
+      enable: Effect.succeed({ add: () => () => {} }),
+    } as unknown as PluginDefinition;
+    await run(m => m.register(notContext));
+    await run(m => m.register(definePlugin({ id: "after", name: "After" })));
+    await run(m => m.enableAll);
+    expect((await run(m => m.status("not-context"))).failure).toEqual({
+      reason: "contract",
+      message: "enable returned something that is not a Context",
+    });
+    expect(await state("after")).toBe("enabled");
+  });
+
+  test("a provider waits for the background cleanup of a dependent that timed out", async () => {
+    const events: string[] = [];
+    const stuck = definePlugin({
+      id: "stuck",
+      name: "Stuck",
+      requires: [Commands],
+      enable: Effect.asVoid(
+        Effect.acquireRelease(
+          Effect.andThen(
+            Effect.sleep("40 millis"),
+            Effect.sync(() => events.push("dependent acquired"))
+          ),
+          () => Effect.sync(() => events.push("dependent released"))
+        )
+      ),
+    });
+    const provider = commandsPlugin(
+      "commands",
+      new Set(),
+      Effect.sync(() => events.push("provider released"))
+    );
+    const { run } = await managerWith([provider, stuck], { enableTimeout: "10 millis" });
+    await run(m => m.enableAll);
+    await run(m => m.disableAll);
+    expect(events).toEqual(["dependent acquired", "dependent released", "provider released"]);
+  });
+
+  test("waitingFor reflects what is missing now", async () => {
+    class Cache extends Context.Service<Cache, object>()("cache") {}
+    const cache = definePlugin({
+      id: "cache",
+      name: "Cache",
+      provides: [Cache],
+      enable: Effect.succeed(Context.make(Cache, {})),
+    });
+    const both = definePlugin({ id: "both", name: "Both", requires: [Commands, Cache], enable: Effect.void });
+    const { run } = await managerWith([commandsPlugin("commands", new Set()), cache, both]);
+    await run(m => m.enableAll);
+    await run(m => m.disable("commands"));
+    await run(m => m.disable("cache"));
+    await run(m => m.enable("commands"));
+    expect((await run(m => m.status("both"))).waitingFor).toEqual(["cache"]);
+  });
+
+  test("the caller's services do not reach the plugin", async () => {
+    class Request extends Context.Service<Request, { readonly user: string }>()("request") {}
+    let seen: string | undefined = "not checked";
+    const spy = definePlugin({
+      id: "spy",
+      name: "Spy",
+      enable: Effect.gen(function* () {
+        const request = yield* Effect.serviceOption(Request);
+        seen = Option.isSome(request) ? request.value.user : undefined;
+      }),
+    });
+    const { manager } = await managerWith([spy]);
+    await Effect.runPromise(manager.enable("spy").pipe(Effect.provideService(Request, { user: "alice" })));
+    expect(seen).toBeUndefined();
+  });
+
+  test("cycle detection stays fast on a deep graph without a cycle", async () => {
+    const keys = Array.from({ length: 19 }, (_, layer) =>
+      [0, 1].map(index => Context.Service<object>(`layer-${layer}-${index}`))
+    );
+    const plugins: PluginDefinition[] = [];
+    for (let layer = 0; layer < 18; layer++) {
+      for (const index of [0, 1]) {
+        plugins.push({
+          id: `p-${layer}-${index}`,
+          name: "P",
+          requires: keys[layer + 1] ?? [],
+          provides: [keys[layer]?.[index] ?? Plugin],
+          enable: Effect.void,
+        });
+      }
+    }
+    const { run } = await managerWith(plugins);
+    const started = performance.now();
+    await run(m => m.enable("p-0-0"));
+    expect(performance.now() - started).toBeLessThan(100);
+  });
+
+  test("requires: [Scope] is satisfied by the plugin's own scope", async () => {
+    const plugin: PluginDefinition = {
+      id: "scoped",
+      name: "Scoped",
+      requires: [Scope.Scope],
+      provides: [],
+      enable: Effect.void,
+    };
+    const { run } = await managerWith([plugin]);
+    expect((await run(m => m.enable("scoped"))).state).toBe("enabled");
+  });
+
+  test("a shutdown disarms waiting plugins", async () => {
+    const { run, state } = await managerWith([commandsPlugin("commands", new Set()), greeter]);
+    await run(m => m.enable("greeter"));
+    expect(await state("greeter")).toBe("waiting");
+    await run(m => m.disableAll);
+    await run(m => m.enable("commands"));
+    expect(await state("greeter")).toBe("disabled");
+    await run(m => m.enableAll);
+    expect(await state("greeter")).toBe("enabled");
+  });
+
+  test("a closed manager refuses further operations", async () => {
+    const { manager, run } = await managerWith([definePlugin({ id: "a", name: "A" })]);
+    await run(m => m.close);
+    const exit = await Effect.runPromiseExit(manager.enable("a"));
+    expect(Exit.isFailure(exit)).toBe(true);
+  });
+});
+
+const versioned = (version: string, events: string[], enable?: Effect.Effect<void>) =>
+  definePlugin({
+    id: "versioned",
+    name: `Versioned ${version}`,
+    enable:
+      enable ??
+      Effect.acquireRelease(
+        Effect.sync(() => events.push(`open ${version}`)),
+        () => Effect.sync(() => events.push(`close ${version}`))
+      ).pipe(Effect.asVoid),
+  });
+
+describe("replace", () => {
+  test("restarts a running plugin with the new definition", async () => {
+    const events: string[] = [];
+    const { run } = await managerWith([versioned("v1", events)]);
+    await run(m => m.enable("versioned"));
+    const status = await run(m => m.replace("versioned", versioned("v2", events)));
+    expect(status).toMatchObject({ name: "Versioned v2", state: "enabled" });
+    expect(events).toEqual(["open v1", "close v1", "open v2"]);
+  });
+
+  test("keeps an explicit disable, and a shutdown does not count as one", async () => {
+    const events: string[] = [];
+    const { run, state } = await managerWith([versioned("v1", events)]);
+    await run(m => m.enable("versioned"));
+    await run(m => m.disableAll);
+    await run(m => m.replace("versioned", versioned("v2", events)));
+    await run(m => m.enableAll);
+    expect(await state("versioned")).toBe("enabled");
+    await run(m => m.disable("versioned"));
+    await run(m => m.replace("versioned", versioned("v3", events)));
+    await run(m => m.enableAll);
+    expect(await state("versioned")).toBe("disabled");
+  });
+
+  test("rejects an invalid replacement before stopping anything", async () => {
+    const events: string[] = [];
+    const { run } = await managerWith([versioned("v1", events), commandsPlugin("commands", new Set())]);
+    await run(m => m.enableAll);
+    const conflicting = definePlugin({
+      id: "versioned",
+      name: "Conflicting",
+      provides: [Commands],
+      enable: Effect.succeed(Context.make(Commands, { add: () => () => {} })),
+    });
+    const error = await run(m => Effect.flip(m.replace("versioned", conflicting)));
+    expect(error).toBeInstanceOf(ServiceConflict);
+    expect(events).toEqual(["open v1"]);
+  });
+
+  test("rolls back to the previous version when the new one fails, dependents included", async () => {
+    const registry = new Set<string>();
+    const { run, state } = await managerWith([commandsPlugin("commands", registry), greeter]);
+    await run(m => m.enableAll);
+    const broken = definePlugin({
+      id: "commands",
+      name: "Broken",
+      provides: [Commands],
+      enable: Effect.fail(new Error("v2 is broken")),
+    });
+    const error = await run(m => Effect.flip(m.replace("commands", broken)));
+    expect(error.message).toBe(
+      'The new version of "commands" failed to enable (v2 is broken); the previous version runs again'
+    );
+    expect(await state("commands")).toBe("enabled");
+    expect(await state("greeter")).toBe("enabled");
+    expect([...registry]).toEqual(["greeter-hello"]);
   });
 });
