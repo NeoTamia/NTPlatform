@@ -177,10 +177,12 @@ export const makePluginManager = <HostServices = never>(
       ...(suspendedBy === undefined ? {} : { suspendedBy }),
     });
 
-    const find = (id: string): Effect.Effect<Entry, UnknownPlugin> => {
-      const entry = entries.get(id);
-      return entry ? Effect.succeed(entry) : Effect.fail(new UnknownPlugin({ id }));
-    };
+    // Looked up when the operation runs, so `register(p)` then `enable(p.id)` composes.
+    const find = (id: string): Effect.Effect<Entry, UnknownPlugin> =>
+      Effect.suspend(() => {
+        const entry = entries.get(id);
+        return entry ? Effect.succeed(entry) : Effect.fail(new UnknownPlugin({ id }));
+      });
 
     const setState = (entry: Entry, state: PluginState, details: Omit<PluginStatus, "id" | "name" | "state"> = {}) => {
       entry.state = state;

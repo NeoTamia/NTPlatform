@@ -461,6 +461,13 @@ describe("registration while running", () => {
     expect(await state("b")).toBe("enabled");
   });
 
+  test("operations look the plugin up when they run, not when they are built", async () => {
+    const { run } = await managerWith([]);
+    const plugin = definePlugin({ id: "late", name: "Late" });
+    const status = await run(m => Effect.andThen(m.register(plugin), m.enable("late")));
+    expect(status.state).toBe("enabled");
+  });
+
   test("a plugin id can only be registered once", async () => {
     const { run } = await managerWith([definePlugin({ id: "a", name: "A" })]);
     const error = await run(m => Effect.flip(m.register(definePlugin({ id: "a", name: "Again" }))));
