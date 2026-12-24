@@ -1,0 +1,39 @@
+import { describe, expect, test } from "bun:test";
+import { definePlugin } from "@neotamia/ntplatform-sdk";
+import { Context, Effect } from "effect";
+
+class Commands extends Context.Service<Commands, { readonly add: (name: string) => void }>()("commands") {}
+
+describe("definePlugin", () => {
+  test("fills the optional fields", () => {
+    const plugin = definePlugin({ id: "example", name: "Example" });
+    expect(plugin).toMatchObject({ id: "example", name: "Example", requires: [], provides: [] });
+  });
+
+  test("rejects an id that is not kebab-case", () => {
+    expect(() => definePlugin({ id: "Example_Plugin", name: "Example" })).toThrow(
+      'Invalid plugin id "Example_Plugin": use kebab-case'
+    );
+  });
+
+  test("the compiler checks requires and provides", () => {
+    const checks = [
+      () =>
+        definePlugin({
+          id: "sneaky",
+          name: "Sneaky",
+          // @ts-expect-error Commands is used but not listed in `requires`.
+          enable: Effect.asVoid(Commands),
+        }),
+      () =>
+        definePlugin({
+          id: "liar",
+          name: "Liar",
+          provides: [Commands],
+          // @ts-expect-error declares that it provides Commands but returns nothing.
+          enable: Effect.void,
+        }),
+    ];
+    expect(checks).toHaveLength(2);
+  });
+});

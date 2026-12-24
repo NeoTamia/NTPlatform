@@ -14,8 +14,10 @@ COPY --chown=bun:bun package.json bun.lock bunfig.toml ./
 COPY --chown=bun:bun apps/api/package.json ./apps/api/
 COPY --chown=bun:bun apps/web/package.json ./apps/web/
 COPY --chown=bun:bun packages/config/package.json ./packages/config/
+COPY --chown=bun:bun packages/core/package.json ./packages/core/
 COPY --chown=bun:bun packages/contracts/package.json ./packages/contracts/
 COPY --chown=bun:bun packages/database/package.json ./packages/database/
+COPY --chown=bun:bun packages/sdk/package.json ./packages/sdk/
 COPY --chown=bun:bun packages/test-utils/package.json ./packages/test-utils/
 # Every workspace gets a node_modules directory, even without dependencies, so that its volume
 # mount point is owned by bun rather than root. The devcontainer remaps bun to the host UID

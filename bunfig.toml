@@ -29,6 +29,8 @@ suspicious = "warn"
 
 [lint.rules]
 "eqeqeq" = "error"
+# Effect discriminates errors and data types on `_tag`.
+"no-underscore-dangle" = ["warn", { allow = ["_tag"] }]
 "no-console" = ["warn", { allow = ["error", "info", "warn"] }]
 "typescript/no-explicit-any" = "error"
 "unicorn/prefer-node-protocol" = "error"

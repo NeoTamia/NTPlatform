@@ -27,8 +27,8 @@
         "elysia": "catalog:",
       },
       "devDependencies": {
-        "@neotamia/ntplatform-config": "workspace:*",
         "@neotamia/nook-run": "catalog:",
+        "@neotamia/ntplatform-config": "workspace:*",
         "@types/bun": "catalog:",
         "typescript": "catalog:",
       },
@@ -49,9 +49,9 @@
         "vue-router": "catalog:",
       },
       "devDependencies": {
+        "@neotamia/nook-run": "catalog:",
         "@neotamia/ntplatform-config": "workspace:*",
         "@neotamia/ntplatform-database": "workspace:*",
-        "@neotamia/nook-run": "catalog:",
         "@nuxt/test-utils": "catalog:",
         "@playwright/test": "catalog:",
         "@tailwindcss/vite": "catalog:",
@@ -81,6 +81,19 @@
         "typescript": "catalog:",
       },
     },
+    "packages/core": {
+      "name": "@neotamia/ntplatform-core",
+      "version": "0.0.0",
+      "dependencies": {
+        "@neotamia/ntplatform-sdk": "workspace:*",
+        "effect": "catalog:",
+      },
+      "devDependencies": {
+        "@neotamia/ntplatform-config": "workspace:*",
+        "@types/bun": "catalog:",
+        "typescript": "catalog:",
+      },
+    },
     "packages/database": {
       "name": "@neotamia/ntplatform-database",
       "version": "0.0.0",
@@ -94,6 +107,19 @@
         "@types/bun": "catalog:",
         "drizzle-kit": "catalog:",
         "typescript": "catalog:",
+      },
+    },
+    "packages/sdk": {
+      "name": "@neotamia/ntplatform-sdk",
+      "version": "0.0.0",
+      "devDependencies": {
+        "@neotamia/ntplatform-config": "workspace:*",
+        "@types/bun": "catalog:",
+        "effect": "catalog:",
+        "typescript": "catalog:",
+      },
+      "peerDependencies": {
+        "effect": "catalog:",
       },
     },
     "packages/test-utils": {
@@ -126,6 +152,7 @@
     "clsx": "2.1.1",
     "drizzle-kit": "1.0.0-rc.6",
     "drizzle-orm": "1.0.0-rc.6",
+    "effect": "4.2.2",
     "elysia": "2.0.0-rc.11",
     "happy-dom": "21.0.4",
     "lefthook": "2.3.3",
@@ -344,19 +371,23 @@
 
     "@mdit-vue/types": ["@mdit-vue/types@4.0.0", "", { "dependencies": { "markdown-it": "^15.0.3" } }, "sha512-c8YYON97dW2WIE5zPwH5noB8a9JYsvktEZLy8G3nLcsDJTlnzVJ0Ux9VRNqkv8yEHN+iTLP53wuB+Vd79ntICw=="],
 
+    "@neotamia/nook-run": ["@neotamia/nook-run@1.1.0", "", { "bin": { "nook-run": "bin/nook-run.js" } }, "sha512-6yD12MwysQyDVvqGajLny7gwFBoVo6VF9oSduZxevOO9N7KHaMvlFfiDWSrKY+0lU7+ctc4aHcAGQjnoM7lyag=="],
+
     "@neotamia/ntplatform-api": ["@neotamia/ntplatform-api@workspace:apps/api"],
 
     "@neotamia/ntplatform-config": ["@neotamia/ntplatform-config@workspace:packages/config"],
 
     "@neotamia/ntplatform-contracts": ["@neotamia/ntplatform-contracts@workspace:packages/contracts"],
 
+    "@neotamia/ntplatform-core": ["@neotamia/ntplatform-core@workspace:packages/core"],
+
     "@neotamia/ntplatform-database": ["@neotamia/ntplatform-database@workspace:packages/database"],
+
+    "@neotamia/ntplatform-sdk": ["@neotamia/ntplatform-sdk@workspace:packages/sdk"],
 
     "@neotamia/ntplatform-test-utils": ["@neotamia/ntplatform-test-utils@workspace:packages/test-utils"],
 
     "@neotamia/ntplatform-web": ["@neotamia/ntplatform-web@workspace:apps/web"],
-
-    "@neotamia/nook-run": ["@neotamia/nook-run@1.1.0", "", { "bin": { "nook-run": "bin/nook-run.js" } }, "sha512-6yD12MwysQyDVvqGajLny7gwFBoVo6VF9oSduZxevOO9N7KHaMvlFfiDWSrKY+0lU7+ctc4aHcAGQjnoM7lyag=="],
 
     "@nodelib/fs.scandir": ["@nodelib/fs.scandir@2.1.5", "", { "dependencies": { "@nodelib/fs.stat": "2.0.5", "run-parallel": "^1.1.9" } }, "sha512-vq24Bq3ym5HEQm2NKCr3yXDwjc7vTsEThRDnkp2DK9p1uqLR+DHurm/NOTo0KG7HYHU7eppKZj3MyqYuMBf62g=="],
 
@@ -907,6 +938,8 @@
     "editorconfig": ["editorconfig@3.0.2", "", { "dependencies": { "@one-ini/wasm": "0.2.1", "commander": "^14.0.3", "minimatch": "~10.2.4", "semver": "^7.7.4" }, "bin": { "editorconfig": "bin/editorconfig" } }, "sha512-T0ix8GhtxyKVfUFEcvdNDt3YGqlwkFHbD4/5bgFUDgFmxhI/cSRAeJ87/Sz//Cq8Eam6JX/e23RkoFO71P7aAA=="],
 
     "ee-first": ["ee-first@1.1.1", "", {}, "sha512-WMwm9LhRUo+WUaRN+vRuETqG89IgZphVSNkdFgeb6sS/E4OrDIN7t48CAewSHXc6C8lefD8KKfr5vY61brQlow=="],
+
+    "effect": ["effect@4.2.2", "", {}, "sha512-iYBilUlMJY+NaRfUTB9XmljxG4Dm/q7NDTo6CP5qocYvB91+3XzcFtJnVxKHqU09HZ509TxPtQegXad6Uqnrpg=="],
 
     "electron-to-chromium": ["electron-to-chromium@1.5.514", "", {}, "sha512-RXFaN3odEsS5dAlmZ2k3HJ506RnVpTNBDobgViNgEQ5oz2OFAgOvB1DNgbdz/uff65MD5ngGKF8s3m3anj9uSw=="],
 
