@@ -1,5 +1,11 @@
 import type { Ref } from "vue";
-import { failureLabel, optimisticStatus, type PluginAction, type PluginStatus } from "../utils/plugins";
+import {
+  failureLabel,
+  isRetryableFailure,
+  optimisticStatus,
+  type PluginAction,
+  type PluginStatus,
+} from "../utils/plugins";
 import { describeProblem, toProblem, type ProblemDocument } from "../utils/problem";
 
 export interface LoadOptions {
@@ -100,10 +106,11 @@ export function usePlugins(): PluginsState {
       settle();
       replace(next);
       if (next.state === "failed") {
+        const retried = next.failure !== undefined && isRetryableFailure(next.failure.reason);
         toast.add({
-          color: "error",
-          icon: "i-lucide-circle-alert",
-          title: `${next.name} failed to start`,
+          color: retried ? "neutral" : "error",
+          icon: retried ? "i-lucide-rotate-cw" : "i-lucide-circle-alert",
+          title: retried ? `${next.name} will be retried` : `${next.name} failed to start`,
           ...(next.failure === undefined
             ? {}
             : { description: `${failureLabel(next.failure.reason)}: ${next.failure.message}` }),

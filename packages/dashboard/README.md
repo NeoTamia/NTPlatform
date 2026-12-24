@@ -23,9 +23,11 @@ export default defineNuxtConfig({
 });
 ```
 
-`pluginLayers` reads the `dependencies` of the host's `package.json` (and, when `pluginsDir` is set,
-every package or link to a package in that directory) and keeps the plugins that declare a
-dashboard, sorted by plugin id. Two packages with the same plugin id fail the build.
+`pluginLayers` reads the `dependencies` of the host's `package.json`, found like Node finds them
+(the host's `node_modules`, then its parents', so isolated and hoisted installs both work), and,
+when `pluginsDir` is set, every package in that directory: links to packages and scoped packages
+(`@scope/name`) included. It keeps the plugins that declare a dashboard, sorted by plugin id. Two
+packages with the same plugin id fail the build, even when one only has a back end.
 
 Layers are resolved at build time: rebuild the dashboard after installing, upgrading or removing a
 plugin. The API keeps running meanwhile. Turbo hashes `NTPLATFORM_PLUGINS_DIR`, the web app's files
@@ -64,11 +66,20 @@ may read plugins:
 ```
 
 Pages get the dashboard layout; `title` sets the header. While the plugin is not enabled, or the
-user may not read plugins, the layout shows a "plugin unavailable" page instead of the plugin's
-pages. `apps/web/tests/fixtures/plugins/hello` is a complete example used by the tests.
+user may not read that plugin, the layout shows a "plugin unavailable" page instead of the
+plugin's pages. `apps/web/tests/fixtures/plugins/hello` is a complete example used by the tests.
 
-The build fails when a plugin layer adds a page outside `/plugins/<its id>`, or when two layers add
-the same route: a plugin cannot replace the core pages or another plugin's pages.
+The `/plugins/<id>` namespace belongs to plugin `<id>` alone. Once `definePageMeta` has set each
+page's `path`, `alias` and `name`, the build fails when:
+
+- a plugin route or alias leaves `/plugins/<its id>`;
+- any other page enters it, a host page included (Nuxt would otherwise let a host file at
+  `pages/plugins/hello/index.vue` silently replace the plugin's);
+- two owners use the same route name.
+
+A page belongs to the plugin whose package contains it, whatever nested `package.json` or extended
+directory sits in between. Values that `definePageMeta` computes at runtime cannot be seen at
+build: the dashboard checks the routes again when it starts and removes those that break the rule.
 
 ## Trust
 
@@ -107,6 +118,8 @@ export default defineNuxtPlugin(nuxtApp => {
 id. It will become an Eden client once the admin API is merged; pages depend only on its interface.
 
 `usePlugins()` holds the statuses for the whole dashboard. Actions are optimistic, and the list is
-reloaded after each one; only the latest list response is applied. The Plugins page polls while a
-plugin is `enabling`, `migrating` or `waiting`, backing off up to 30 seconds and pausing while the
-page is hidden.
+reloaded after each one; only the latest list response is applied. Requests time out after 10
+seconds. The layout polls while a plugin is `enabling`, `migrating` or `waiting`, or failed in a
+way the host retries (`interrupted`, `locked`, `pending`, shown as "Will retry"), backing off up to
+30 seconds and pausing while the page is hidden or the user may not read plugins. The Plugins page
+reloads the list each time it opens, and has a Refresh button.

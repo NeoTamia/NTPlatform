@@ -9,8 +9,8 @@ export interface PollingOptions {
 }
 
 /**
- * Refreshes the plugin list while a plugin is `enabling`, `migrating` or `waiting`, since those
- * states change without any action. The delay backs off while nothing changes and starts over
+ * Refreshes the plugin list while a plugin is `enabling`, `migrating` or `waiting`, or failed in a
+ * way the host retries, since those states change without any action. The delay backs off while nothing changes and starts over
  * when a state does. Polling pauses while the page is hidden or the user may not read plugins, and
  * stops for good with the calling component (the dashboard layout).
  */
@@ -21,7 +21,7 @@ export function usePluginPolling({ initialDelay = 1000, maxDelay = 30_000 }: Pol
   const transient = computed(() =>
     can("read", "Plugin")
       ? plugins.value
-          .filter(plugin => isPluginTransient(plugin.state))
+          .filter(plugin => isPluginTransient(plugin))
           .map(plugin => `${plugin.id}:${plugin.state}`)
           .join(",")
       : ""

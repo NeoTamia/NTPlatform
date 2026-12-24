@@ -7,7 +7,11 @@ import {
   pluginActionFor,
   pluginIdOfPath,
   windowTitle,
+  type PluginFailure,
+  type PluginState,
 } from "../../app/utils/plugins";
+
+const status = (state: PluginState, failure?: PluginFailure) => ({ id: "x", name: "X", state, failure });
 
 describe("plugin status", () => {
   test("accepts the admin API's status shape", () => {
@@ -18,6 +22,9 @@ describe("plugin status", () => {
     expect(
       isPluginStatus({ id: "hello", name: "Hello", state: "failed", failure: { reason: "timeout", message: "5s" } })
     ).toBe(true);
+    expect(isPluginStatus({ id: "db", name: "Db", state: "failed", failure: { reason: "locked", message: "x" } })).toBe(
+      true
+    );
   });
 
   test("rejects anything else", () => {
@@ -31,6 +38,8 @@ describe("plugin status", () => {
   test("labels every failure reason", () => {
     expect(failureLabel("timeout")).toBe("Startup timed out");
     expect(failureLabel("migration")).toBe("Migration failed");
+    expect(failureLabel("locked")).toBe("Another host is migrating it");
+    expect(failureLabel("pending")).toBe("Migration still running");
   });
 
   test("picks the action a toggle performs", () => {
@@ -56,9 +65,13 @@ describe("plugin status", () => {
   });
 
   test("tells the states that change by themselves", () => {
-    expect(isPluginTransient("enabling") && isPluginTransient("migrating") && isPluginTransient("waiting")).toBe(true);
-    expect(isPluginTransient("enabled")).toBe(false);
-    expect(isPluginTransient("failed")).toBe(false);
+    for (const state of ["enabling", "migrating", "waiting"] as const)
+      expect(isPluginTransient(status(state))).toBe(true);
+    expect(isPluginTransient(status("enabled"))).toBe(false);
+    expect(isPluginTransient(status("failed", { reason: "error", message: "boom" }))).toBe(false);
+    // The host retries these failures by itself.
+    expect(isPluginTransient(status("failed", { reason: "locked", message: "held" }))).toBe(true);
+    expect(isPluginTransient(status("failed", { reason: "pending", message: "slow" }))).toBe(true);
   });
 
   test("reads the plugin id of a dashboard path", () => {

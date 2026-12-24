@@ -5,6 +5,7 @@
   import {
     failureLabel,
     isPluginBusy,
+    isRetryableFailure,
     pluginActionFor,
     type PluginAction,
     type PluginStatus,
@@ -118,7 +119,8 @@
             </template>
             <p
               v-if="plugin.state === 'failed' && plugin.failure"
-              class="text-sm break-words text-error"
+              class="text-sm break-words"
+              :class="isRetryableFailure(plugin.failure.reason) ? 'text-toned' : 'text-error'"
               data-testid="plugin-failure"
             >
               <span class="font-medium">{{ failureLabel(plugin.failure.reason) }}:</span> {{ plugin.failure.message }}

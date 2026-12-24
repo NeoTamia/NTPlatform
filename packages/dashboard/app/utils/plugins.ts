@@ -14,8 +14,17 @@ export const pluginStates = [
 
 export type PluginState = (typeof pluginStates)[number];
 
-/** Why a plugin is `failed`. `migration` arrives with the plugin database work. */
-export const failureReasons = ["error", "timeout", "interrupted", "contract", "cycle", "migration"] as const;
+/** Why a plugin is `failed`. */
+export const failureReasons = [
+  "error",
+  "timeout",
+  "interrupted",
+  "contract",
+  "cycle",
+  "migration",
+  "locked",
+  "pending",
+] as const;
 
 export type FailureReason = (typeof failureReasons)[number];
 
@@ -76,11 +85,24 @@ export function failureLabel(reason: FailureReason): string {
       return "Dependency cycle";
     case "migration":
       return "Migration failed";
+    case "locked":
+      return "Another host is migrating it";
+    case "pending":
+      return "Migration still running";
   }
 }
 
-/** States that change without an action: the dashboard polls while a plugin is in one. */
-export function isPluginTransient(state: PluginState): boolean {
+/**
+ * Failures the host retries by itself (`enableAll`), like the core's: not an error to fix, so the
+ * dashboard shows them as a retry and keeps polling.
+ */
+export function isRetryableFailure(reason: FailureReason): boolean {
+  return reason === "interrupted" || reason === "locked" || reason === "pending";
+}
+
+/** Statuses that change without an action: the dashboard polls while a plugin is in one. */
+export function isPluginTransient({ state, failure }: PluginStatus): boolean {
+  if (state === "failed") return failure !== undefined && isRetryableFailure(failure.reason);
   return state === "enabling" || state === "migrating" || state === "waiting";
 }
 

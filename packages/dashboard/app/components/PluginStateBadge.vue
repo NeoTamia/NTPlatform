@@ -1,6 +1,6 @@
 <script setup lang="ts">
   import type { BadgeProps } from "@nuxt/ui";
-  import { isPluginBusy, type PluginStatus } from "../utils/plugins";
+  import { isPluginBusy, isRetryableFailure, type PluginStatus } from "../utils/plugins";
 
   const props = defineProps<{ plugin: PluginStatus }>();
 
@@ -13,7 +13,10 @@
       case "migrating":
         return { label: "Migrating", color: "info", icon: "i-lucide-loader-circle" };
       case "failed":
-        return { label: "Failed", color: "error" };
+        // The host retries these by itself: not an error for the admin to fix.
+        return props.plugin.failure !== undefined && isRetryableFailure(props.plugin.failure.reason)
+          ? { label: "Will retry", color: "neutral", icon: "i-lucide-rotate-cw" }
+          : { label: "Failed", color: "error" };
       case "waiting":
         return { label: "Waiting", color: "neutral", icon: "i-lucide-hourglass" };
       case "disabled":
