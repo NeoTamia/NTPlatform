@@ -159,3 +159,16 @@ test("shows an unavailable page for a disabled plugin's pages", async ({ page })
   await expect(page.getByTestId("plugin-unavailable")).toContainText("Hello is not enabled");
   await expect(page.getByText("Hello from the fixture plugin layer.")).toHaveCount(0);
 });
+
+test("shows the shell at once on a deep link while the list is slow", async ({ page }) => {
+  const { promise: answered, resolve: release } = Promise.withResolvers<void>();
+  await page.route(api, async route => {
+    await answered;
+    await json(route, [{ id: "hello", name: "Hello", state: "enabled" }]);
+  });
+  await page.goto("/plugins/hello");
+
+  await expect(page.getByRole("status", { name: "Loading the plugin" })).toBeVisible();
+  release();
+  await expect(page.getByText("Hello from the fixture plugin layer.")).toBeVisible();
+});

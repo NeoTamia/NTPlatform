@@ -23,15 +23,18 @@ export default defineConfig({
   },
   webServer: [
     {
-      command: `bun --bun run --cwd apps/web dev -- --host 127.0.0.1 --port ${webPort}`,
+      // The production build, with the fixture plugin layer: the dev server's cold start re-optimizes
+      // dependencies and can fail the first page load with "Failed to fetch dynamically imported module".
+      command: "bun --bun run --cwd apps/web build && bun apps/web/.output/server/index.mjs",
       env: {
         ...process.env,
-        NODE_ENV: "test",
+        HOST: "127.0.0.1",
         NTPLATFORM_PLUGINS_DIR: "tests/fixtures/plugins",
         NUXT_PUBLIC_API_BASE_URL: apiBaseURL,
+        PORT: String(webPort),
       },
       reuseExistingServer: false,
-      timeout: 90_000,
+      timeout: 180_000,
       url: webBaseURL,
     },
   ],

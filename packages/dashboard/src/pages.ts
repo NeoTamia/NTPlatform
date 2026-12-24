@@ -74,6 +74,16 @@ export const allowedAt = (path: string, owner: string | undefined): boolean => n
 
 const describeOwner = (owner: string | undefined) => (owner === undefined ? "the host" : `plugin "${owner}"`);
 
+/** Records that `owner` uses `key`, and throws when another owner already does. */
+const claim = (table: Map<string, string | undefined>, key: string, owner: string | undefined, kind: string) => {
+  if (table.has(key) && table.get(key) !== owner) {
+    throw new PluginLayerError(
+      `Both ${describeOwner(table.get(key))} and ${describeOwner(owner)} add the ${kind} ${key}`
+    );
+  }
+  table.set(key, owner);
+};
+
 /**
  * Throws when a page leaves or enters a plugin namespace it does not own, or when two owners
  * claim the same route name. Stamps the owner on every plugin page.
@@ -83,15 +93,6 @@ export function guardPluginPages(
   ownerOf: (file: string) => string | undefined = cachedOwnerOf()
 ): void {
   const names = new Map<string, string | undefined>();
-
-  const claim = (table: Map<string, string | undefined>, key: string, owner: string | undefined, kind: string) => {
-    if (table.has(key) && table.get(key) !== owner) {
-      throw new PluginLayerError(
-        `Both ${describeOwner(table.get(key))} and ${describeOwner(owner)} add the ${kind} ${key}`
-      );
-    }
-    table.set(key, owner);
-  };
 
   const visit = (page: GuardedPage, parent: string, inherited: string | undefined) => {
     const owner = page.file === undefined ? inherited : ownerOf(page.file);

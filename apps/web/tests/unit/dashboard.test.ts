@@ -277,7 +277,7 @@ describe("review follow-ups", () => {
     api(async () => list.promise);
     const wrapper = await mountRoute("/plugins/hello");
 
-    expect(wrapper.get("nav[aria-label=Dashboard]").exists()).toBe(true);
+    expect(wrapper.find("nav[aria-label=Dashboard]").exists()).toBe(true);
     expect(wrapper.get("[role=status]").attributes("aria-label")).toBe("Loading the plugin");
     list.resolve(plugins);
     await flushPromises();
@@ -385,5 +385,27 @@ describe("review follow-ups", () => {
 
     expect(wrapper.get("[data-testid=plugin-unavailable]").text()).toContain("You cannot see this plugin");
     expect(wrapper.find("a[href='/plugins/hello']").exists()).toBe(false);
+  });
+
+  test("shows failures the host retries as a retry, not an error", async () => {
+    api(async (_path, method) =>
+      method === "POST"
+        ? { id: "db", name: "Db", state: "failed", failure: { reason: "pending", message: "still migrating" } }
+        : [
+            { id: "audit", name: "Audit", state: "failed", failure: { reason: "locked", message: "host b holds it" } },
+            { id: "db", name: "Db", state: "disabled" },
+          ]
+    );
+    const wrapper = await mountRoute("/plugins");
+
+    expect(stateOf(wrapper, "audit")).toBe("Will retry");
+    const failure = wrapper.get("li[data-plugin=audit] [data-testid=plugin-failure]");
+    expect(failure.text()).toBe("Another host is migrating it: host b holds it");
+    expect(failure.classes()).not.toContain("text-error");
+
+    await button(wrapper, "Enable Db").trigger("click");
+    await flushPromises();
+    expect(toasts()).toContain("Db will be retried");
+    expect(toasts()).not.toContain("Db failed to start");
   });
 });
