@@ -158,8 +158,6 @@ export const makePluginManager = <HostServices = never>(
     /** One operation at a time, never cancelled halfway (see the module documentation). */
     const serialized = <A, E>(operation: Effect.Effect<A, E>) => lock.withPermits(1)(Effect.uninterruptible(operation));
 
-    // Membership, not `Context.getOption`, which also finds `Context.Reference` defaults.
-    const holds = (context: Context.Context<never>, key: string) => context.mapUnsafe.has(key);
     const provides = (entry: Entry, key: string) => entry.definition.provides.some(service => service.key === key);
     const providerOf = (key: string) => [...entries.values()].find(entry => provides(entry, key));
     const enabledProvider = (key: string) =>
@@ -430,6 +428,11 @@ export const makePluginManager = <HostServices = never>(
       ),
     };
   });
+
+/** Membership, not `Context.getOption`, which also finds `Context.Reference` defaults. */
+function holds(context: Context.Context<never>, key: string): boolean {
+  return context.mapUnsafe.has(key);
+}
 
 /** Message of an error and of its causes. */
 function describe(error: unknown): string {
