@@ -9,6 +9,8 @@
   const { ensureLoaded } = usePlugins();
   const navigation = useDashboardNavigation();
   const gate = usePluginGate();
+  // Transient states change on every page, plugin pages included: the layout owns the polling.
+  usePluginPolling();
   const title = computed(() => route.meta.title ?? appConfig.ntplatform.title);
 
   // The sidebar needs the statuses to list the enabled plugins, whatever the page.

@@ -9,6 +9,9 @@ export interface PluginsApi {
   run(id: string, action: PluginAction): Promise<PluginStatus>;
 }
 
+/** A request the API does not answer within this delay fails, instead of leaving the page waiting. */
+export const API_TIMEOUT_MS = 10_000;
+
 const pluginPath = (id: string) => `/api/v1/plugins/${encodeURIComponent(id)}`;
 
 // TODO(admin-api): once the admin API merges, build this client with an Eden treaty typed from the
@@ -21,6 +24,7 @@ export function usePluginsApi(): PluginsApi {
       return await $fetch<unknown>(path, {
         baseURL,
         method,
+        timeout: API_TIMEOUT_MS,
         headers: { accept: "application/json, application/problem+json" },
       });
     } catch (error) {

@@ -16,7 +16,6 @@
   const router = useRouter();
   const { can } = useAbility<AppAbility>();
   const { plugins, loaded, problem, refreshing, pending, load, ensureLoaded, run } = usePlugins();
-  usePluginPolling();
 
   const canRead = computed(() => can("read", "Plugin"));
   // The rights may arrive after the page mounts (an ability source that loads them, a sign-in).
@@ -27,6 +26,10 @@
     },
     { immediate: true }
   );
+  // The list may come from another page: coming back to this one shows fresh states.
+  onMounted(() => {
+    if (canRead.value && loaded.value) void load({ silent: true });
+  });
 
   // `subject()` tags its argument, so it gets a copy rather than the reactive row.
   const allowed = (plugin: PluginStatus, action: PluginAction) => can(action, subject("Plugin", { ...plugin }));
@@ -82,7 +85,8 @@
     />
 
     <div v-else-if="!loaded" class="flex flex-col gap-3" role="status" aria-label="Loading plugins">
-      <USkeleton v-for="index in 3" :key="index" class="h-20 w-full" />
+      <!-- Plain placeholders: USkeleton is a live region of its own, inside this status. -->
+      <div v-for="index in 3" :key="index" class="h-20 w-full animate-pulse rounded-md bg-elevated" />
     </div>
 
     <UEmpty

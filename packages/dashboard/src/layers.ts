@@ -6,7 +6,7 @@
 // (`@neotamia/ntplatform-sdk/manifest`) with a `dashboard` entry: the directory of a Nuxt layer,
 // relative to the package and inside it.
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { declaresPlugin, decodePluginPackageSync } from "@neotamia/ntplatform-sdk/manifest";
 
 export interface PluginLayerOptions {
@@ -58,13 +58,20 @@ export const isInside = (parent: string, child: string): boolean => {
   return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
 };
 
-/** The layer a package ships, or undefined when it does not declare a dashboard. */
-export function pluginLayerOf(packageDir: string): PluginLayer | undefined {
+interface PluginPackage {
+  readonly id: string;
+  readonly name: string;
+  /** Real path. */
+  readonly packageDir: string;
+  readonly dashboard?: string | undefined;
+}
+
+/** The plugin a package declares, or undefined when it declares none. */
+function readPluginPackage(packageDir: string): PluginPackage | undefined {
   const root = realpathSync(packageDir);
   const manifestPath = join(root, "package.json");
   const json = readJson(manifestPath);
   if (!declaresPlugin(json)) return undefined;
-
   let manifest: ReturnType<typeof decodePluginPackageSync>;
   try {
     manifest = decodePluginPackageSync(json);
@@ -74,22 +81,43 @@ export function pluginLayerOf(packageDir: string): PluginLayer | undefined {
     );
   }
   const { id, dashboard } = manifest.ntplatform;
-  if (dashboard === undefined) return undefined;
+  return { id, name: manifest.name ?? root, packageDir: root, dashboard };
+}
 
-  const name = manifest.name ?? root;
-  const target = resolve(root, dashboard);
+function layerOf({ id, name, packageDir, dashboard }: PluginPackage): PluginLayer | undefined {
+  if (dashboard === undefined) return undefined;
+  const target = resolve(packageDir, dashboard);
   if (!existsSync(target) || !statSync(target).isDirectory()) {
     throw new PluginLayerError(`${name} declares the dashboard ${dashboard}, which is not a directory`);
   }
-  // Resolve links before the check, so a link cannot point the layer outside the package.
+  // The schema refuses `..`, but not links: resolve them before checking the layer stays inside.
   const dir = realpathSync(target);
-  if (!isInside(root, dir)) {
+  if (!isInside(packageDir, dir)) {
     throw new PluginLayerError(`${name} declares the dashboard ${dashboard}, which is outside the package`);
   }
   if (!NUXT_CONFIGS.some(config => existsSync(join(dir, config)))) {
     throw new PluginLayerError(`${name} declares the dashboard ${dashboard}, which has no nuxt.config file`);
   }
-  return { id, packageDir: root, name, dir };
+  return { id, packageDir, name, dir };
+}
+
+/** The layer a package ships, or undefined when it is not a plugin or declares no dashboard. */
+export function pluginLayerOf(packageDir: string): PluginLayer | undefined {
+  const plugin = readPluginPackage(packageDir);
+  return plugin === undefined ? undefined : layerOf(plugin);
+}
+
+/**
+ * Where a dependency of `rootDir` is installed, following Node's lookup: `node_modules/<name>` in
+ * `rootDir`, then in each parent directory. This finds both an isolated install (linked in the
+ * workspace's own node_modules) and a hoisted one (in the repository root's).
+ */
+function findInstalled(rootDir: string, dependency: string): string | undefined {
+  for (let dir = rootDir; ; dir = dirname(dir)) {
+    const candidate = join(dir, "node_modules", dependency);
+    if (existsSync(join(candidate, "package.json"))) return realpathSync(candidate);
+    if (dirname(dir) === dir) return undefined;
+  }
 }
 
 function installedPackageDirs(rootDir: string): string[] {
@@ -97,26 +125,35 @@ function installedPackageDirs(rootDir: string): string[] {
   const json = readJson(manifestPath);
   const dependencies = isRecord(json) && isRecord(json.dependencies) ? Object.keys(json.dependencies) : [];
   return dependencies.map(dependency => {
-    // Every package manager links a direct dependency at node_modules/<name>, the isolated
-    // linker included.
-    const dir = join(rootDir, "node_modules", dependency);
-    if (!existsSync(dir))
+    const dir = findInstalled(rootDir, dependency);
+    if (dir === undefined) {
       throw new PluginLayerError(`${manifestPath} depends on ${dependency}, which is not installed`);
-    return realpathSync(dir);
+    }
+    return dir;
   });
+}
+
+/** Whether `path` is a directory, following links; a broken link is reported. */
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    throw new PluginLayerError(`${path} is a broken link or cannot be read`);
+  }
 }
 
 function localPackageDirs(pluginsDir: string): string[] {
   if (!existsSync(pluginsDir) || !statSync(pluginsDir).isDirectory()) {
     throw new PluginLayerError(`The plugins directory ${pluginsDir} does not exist`);
   }
-  return (
-    readdirSync(pluginsDir)
-      .map(entry => join(pluginsDir, entry))
-      // `statSync` follows links: a plugin linked into the directory counts like a copied one.
-      .filter(dir => statSync(dir).isDirectory() && existsSync(join(dir, "package.json")))
-      .map(dir => realpathSync(dir))
-  );
+  // `statSync` follows links: a plugin linked into the directory counts like a copied one. Scoped
+  // packages sit one level deeper, as in node_modules (`@scope/name`).
+  const entries = readdirSync(pluginsDir).flatMap(entry => {
+    const path = join(pluginsDir, entry);
+    if (!entry.startsWith("@") || !isDirectory(path) || existsSync(join(path, "package.json"))) return [path];
+    return readdirSync(path).map(name => join(path, name));
+  });
+  return entries.filter(dir => isDirectory(dir) && existsSync(join(dir, "package.json"))).map(dir => realpathSync(dir));
 }
 
 /** Code point order, the same on every machine (unlike `localeCompare`). */
@@ -128,19 +165,22 @@ export function discoverPluginLayers({ rootDir, pluginsDir }: PluginLayerOptions
     ...installedPackageDirs(rootDir),
     ...(pluginsDir ? localPackageDirs(resolve(rootDir, pluginsDir)) : []),
   ];
-  const layers = new Map<string, PluginLayer>();
+  // Every plugin counts for duplicate ids, back-end-only ones included.
+  const plugins = new Map<string, PluginPackage>();
   for (const dir of new Set(dirs)) {
-    const layer = pluginLayerOf(dir);
-    if (layer === undefined) continue;
-    const existing = layers.get(layer.id);
+    const plugin = readPluginPackage(dir);
+    if (plugin === undefined) continue;
+    const existing = plugins.get(plugin.id);
     if (existing !== undefined) {
       throw new PluginLayerError(
-        `Two packages declare the plugin "${layer.id}": ${existing.packageDir} and ${layer.packageDir}`
+        `Two packages declare the plugin "${plugin.id}": ${existing.packageDir} and ${plugin.packageDir}`
       );
     }
-    layers.set(layer.id, layer);
+    plugins.set(plugin.id, plugin);
   }
-  return [...layers.values()].toSorted((left, right) => byCodePoint(left.id, right.id));
+  return [...plugins.values()]
+    .flatMap(plugin => layerOf(plugin) ?? [])
+    .toSorted((left, right) => byCodePoint(left.id, right.id));
 }
 
 /** Layer directories for `extends`, after the dashboard layer so plugins cannot override it. */

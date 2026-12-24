@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { flushPromises, type VueWrapper } from "@vue/test-utils";
 import { mockNuxtImport, mountSuspended } from "@nuxt/test-utils/runtime";
 import { NuxtLayout, NuxtPage, UApp } from "#components";
-import { clearNuxtState, useNuxtApp, useToast } from "#imports";
+import { clearNuxtState, useNuxtApp, usePlugins, useRouter, useToast } from "#imports";
 import { defineComponent, h } from "vue";
 
 type Handler = (path: string, method: string) => Promise<unknown>;
@@ -252,6 +252,134 @@ describe("plugin layers", () => {
 
   test("hide plugin pages and entries without the read right", async () => {
     useNuxtApp().$ability.update([]);
+    api(async () => plugins);
+    const wrapper = await mountRoute("/plugins/hello");
+
+    expect(wrapper.get("[data-testid=plugin-unavailable]").text()).toContain("You cannot see this plugin");
+    expect(wrapper.find("a[href='/plugins/hello']").exists()).toBe(false);
+  });
+});
+
+describe("review follow-ups", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test("gives the admin client a timeout", async () => {
+    api(async () => plugins);
+    await mountRoute("/plugins");
+
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/plugins", expect.objectContaining({ timeout: 10_000 }));
+  });
+
+  test("renders the shell and a loading state on a deep link while the list is slow", async () => {
+    const list = deferred<unknown>();
+    api(async () => list.promise);
+    const wrapper = await mountRoute("/plugins/hello");
+
+    expect(wrapper.get("nav[aria-label=Dashboard]").exists()).toBe(true);
+    expect(wrapper.get("[role=status]").attributes("aria-label")).toBe("Loading the plugin");
+    list.resolve(plugins);
+    await flushPromises();
+    expect(wrapper.text()).toContain("Hello from the fixture plugin layer.");
+  });
+
+  test("stamps the plugin owner on its routes", () => {
+    const route = useRouter()
+      .getRoutes()
+      .find(candidate => candidate.path === "/plugins/hello");
+
+    expect(route?.meta.ntplatformPlugin).toBe("hello");
+  });
+
+  // Fake timers go in after mounting (a navigation under fake timers never settles); the next list
+  // then brings the transient state, so the poll is scheduled on the fake clock.
+  test("opens a plugin page once a poll sees the plugin enabled", async () => {
+    let state = "";
+    api(async () => (state === "" ? [] : [{ id: "hello", name: "Hello", state }]));
+    const wrapper = await mountRoute("/plugins/hello");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    state = "enabling";
+    await usePlugins().load();
+    await flushPromises();
+    expect(wrapper.get("[data-testid=plugin-unavailable]").text()).toContain("Hello is not enabled");
+
+    state = "enabled";
+    await vi.advanceTimersByTimeAsync(1000);
+    await flushPromises();
+    expect(wrapper.text()).toContain("Hello from the fixture plugin layer.");
+  });
+
+  test("stops polling once the layout is gone, even with a poll in flight", async () => {
+    let lists = 0;
+    const inFlight = deferred<unknown>();
+    api(async () => {
+      lists += 1;
+      if (lists === 1) return [];
+      return lists === 2 ? [{ id: "hello", name: "Hello", state: "enabling" }] : inFlight.promise;
+    });
+    const wrapper = await mountRoute("/plugins");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await usePlugins().load();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(lists).toBe(3);
+
+    wrapper.unmount();
+    mounted.splice(mounted.indexOf(wrapper), 1);
+    inFlight.resolve([{ id: "hello", name: "Hello", state: "enabling" }]);
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(lists).toBe(3);
+  });
+
+  test("stops polling when the read right goes", async () => {
+    let lists = 0;
+    api(async () => {
+      lists += 1;
+      return lists === 1 ? [] : [{ id: "hello", name: "Hello", state: "waiting", waitingFor: ["Db"] }];
+    });
+    await mountRoute("/plugins");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await usePlugins().load();
+    useNuxtApp().$ability.update([]);
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(lists).toBe(2);
+  });
+
+  test("reloads silently when coming back to the Plugins page", async () => {
+    api(async () => plugins);
+    const first = await mountRoute("/plugins");
+    first.unmount();
+    mounted.splice(mounted.indexOf(first), 1);
+    const calls = fetchMock.mock.calls.length;
+
+    await mountRoute("/plugins");
+    expect(fetchMock.mock.calls.length).toBe(calls + 1);
+  });
+
+  test("restores the row before reloading after a failed action", async () => {
+    let lists = 0;
+    const reload = deferred<unknown>();
+    api(async (_path, method) => {
+      if (method === "POST") return Promise.reject(forbidden);
+      lists += 1;
+      return lists === 1 ? [{ id: "hello", name: "Hello", state: "enabled" }] : reload.promise;
+    });
+    const wrapper = await mountRoute("/plugins");
+
+    await button(wrapper, "Disable Hello").trigger("click");
+    await flushPromises();
+    // The reload is still pending: the row must not offer "Enable" on a plugin still enabled.
+    expect(stateOf(wrapper, "hello")).toBe("Enabled");
+    expect(wrapper.find("button[aria-label='Enable Hello']").exists()).toBe(false);
+    reload.resolve([{ id: "hello", name: "Hello", state: "enabled" }]);
+    await flushPromises();
+  });
+
+  test("checks the read right on each plugin for its page and its entry", async () => {
+    useNuxtApp().$ability.update([{ action: "read", subject: "Plugin", conditions: { id: "other" } }]);
     api(async () => plugins);
     const wrapper = await mountRoute("/plugins/hello");
 

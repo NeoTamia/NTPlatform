@@ -28,8 +28,8 @@
 
 <template>
   <div v-if="gate.kind === 'loading'" role="status" aria-label="Loading the plugin" class="flex flex-col gap-3">
-    <USkeleton class="h-8 w-48" />
-    <USkeleton class="h-32 w-full" />
+    <div class="h-8 w-48 animate-pulse rounded-md bg-elevated" />
+    <div class="h-32 w-full animate-pulse rounded-md bg-elevated" />
   </div>
   <UEmpty
     v-else

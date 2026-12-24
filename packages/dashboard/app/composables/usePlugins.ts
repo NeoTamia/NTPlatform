@@ -121,12 +121,13 @@ export function usePlugins(): PluginsState {
       }
       await load();
     } catch (error) {
+      // Restore the row first, so its button never offers the opposite action meanwhile. The
+      // action may still have run on the server (its answer was lost): the reload shows that.
       settle();
+      replace(plugin);
       const found = toProblem(error);
       toastProblem(found.title, found);
-      // The action may have run on the server even though its answer was lost: trust a fresh
-      // list, and restore the row as it was only when the list cannot be loaded either.
-      if (!(await load({ silent: true }))) replace(plugin);
+      await load({ silent: true });
     }
   };
 

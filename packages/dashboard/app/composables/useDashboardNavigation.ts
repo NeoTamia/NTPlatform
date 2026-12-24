@@ -1,3 +1,4 @@
+import { subject } from "@casl/ability";
 import { useAbility } from "@casl/vue";
 import type { NavigationMenuItem } from "@nuxt/ui";
 import type { ComputedRef } from "vue";
@@ -18,14 +19,19 @@ export function useDashboardNavigation(): ComputedRef<NavigationMenuItem[][]> {
   const { plugins } = usePlugins();
 
   return computed(() => {
-    const enabled = new Set(plugins.value.filter(plugin => plugin.state === "enabled").map(plugin => plugin.id));
+    // Enabled plugins the user may read, checked on each plugin (`subject()` gets a copy).
+    const visible = new Set(
+      plugins.value
+        .filter(plugin => plugin.state === "enabled" && can("read", subject("Plugin", { ...plugin })))
+        .map(plugin => plugin.id)
+    );
     const entries = can("read", "Plugin")
       ? router
           .getRoutes()
           .flatMap((route): NavigationMenuItem[] => {
             const id = pluginIdOfPath(route.path);
             const entry = route.meta.navigation;
-            if (id === undefined || entry === undefined || route.path !== `/plugins/${id}` || !enabled.has(id))
+            if (id === undefined || entry === undefined || route.path !== `/plugins/${id}` || !visible.has(id))
               return [];
             return [{ label: entry.label, icon: entry.icon ?? "i-lucide-blocks", to: route.path }];
           })

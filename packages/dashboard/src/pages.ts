@@ -1,68 +1,116 @@
 // Build-time guard on the routes of plugin layers. Nuxt merges the pages of every layer, and a
 // higher-priority layer silently wins a collision: without this guard, a plugin could replace the
-// core pages or another plugin's pages. Each plugin may only add routes under /plugins/<its id>.
+// core pages or another plugin's pages. The /plugins/<id> namespace belongs to plugin <id>: its
+// pages must stay inside it, and no other page (host, core or other plugin) may enter it.
+//
+// It runs on `pages:resolved`, once `definePageMeta` has set `path`, `alias` and `name`. Values that
+// `definePageMeta` computes at runtime are checked again in the browser (app/plugins/route-guard.ts),
+// using the owner this guard stamps on each plugin page (`meta.ntplatformPlugin`).
 //
 // This guards against mistakes, not hostile code: a plugin layer runs in the dashboard like any
 // other code the host chose to install (see README.md, "Trust").
-import { dirname, join, resolve } from "node:path";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { declaresPlugin, decodePluginPackageSync } from "@neotamia/ntplatform-sdk/manifest";
-import { isInside, PluginLayerError } from "./layers";
+import { OWNER_META_KEY } from "../app/utils/routes";
+import { PluginLayerError } from "./layers";
 
-/** The parts of Nuxt's `NuxtPage` the guard reads. */
+/** The parts of Nuxt's `NuxtPage` the guard reads, and `meta`, where it stamps the owner. */
 export interface GuardedPage {
   readonly path: string;
+  readonly name?: string | undefined;
+  readonly alias?: string | readonly string[] | undefined;
   readonly file?: string | undefined;
+  meta?: Record<PropertyKey, unknown> | undefined;
   readonly children?: readonly GuardedPage[] | undefined;
 }
 
-/** Id of the plugin whose dashboard layer contains `file`, or undefined for host and core pages. */
-export function pluginOwnerOf(file: string): string | undefined {
+/**
+ * Id of the plugin whose package contains `file`, or undefined for host and core pages. Walks up to
+ * the nearest package.json that declares a plugin, so a nested package.json without one (the Nuxt
+ * layer starter creates one) or a directory the layer extends inside its package still counts.
+ */
+export function pluginOwnerOf(file: string, cache = new Map<string, string | undefined>()): string | undefined {
+  const visited: string[] = [];
+  let owner: string | undefined;
   for (let dir = dirname(file); ; dir = dirname(dir)) {
+    if (cache.has(dir)) {
+      owner = cache.get(dir);
+      break;
+    }
+    visited.push(dir);
     const manifestPath = join(dir, "package.json");
     if (existsSync(manifestPath)) {
       const json: unknown = JSON.parse(readFileSync(manifestPath, "utf8"));
-      if (!declaresPlugin(json)) return undefined;
-      const { id, dashboard } = decodePluginPackageSync(json).ntplatform;
-      if (dashboard === undefined) return undefined;
-      const layerDir = resolve(dir, dashboard);
-      return existsSync(layerDir) && isInside(realpathSync(layerDir), realpathSync(file)) ? id : undefined;
+      if (declaresPlugin(json)) {
+        owner = decodePluginPackageSync(json).ntplatform.id;
+        break;
+      }
     }
-    if (dirname(dir) === dir) return undefined;
+    if (dirname(dir) === dir) break;
   }
+  for (const dir of visited) cache.set(dir, owner);
+  return owner;
 }
 
-/** Route path of a page: Nuxt gives nested pages a path relative to their parent. */
+/** `pluginOwnerOf` with a cache shared by its calls. */
+export const cachedOwnerOf = (): ((file: string) => string | undefined) => {
+  const cache = new Map<string, string | undefined>();
+  return file => pluginOwnerOf(file, cache);
+};
+
+/** Route path of a page or alias: Nuxt makes nested paths relative to their parent. */
 const fullPath = (parent: string, child: string): string => {
   if (child.startsWith("/")) return child;
   if (child === "") return parent;
   return `${parent === "/" ? "" : parent}/${child}`;
 };
 
-/** Throws when a plugin page leaves /plugins/<id> or two owners claim the same route. */
+/** Plugin id of a path under /plugins/<id>, or undefined outside the plugin namespace. */
+const namespaceOf = (path: string): string | undefined => /^\/plugins\/([^/]+)/.exec(path)?.[1];
+
+/** Whether a page of `owner` (a plugin id, or undefined for the host) may live at `path`. */
+export const allowedAt = (path: string, owner: string | undefined): boolean => namespaceOf(path) === owner;
+
+const describeOwner = (owner: string | undefined) => (owner === undefined ? "the host" : `plugin "${owner}"`);
+
+/**
+ * Throws when a page leaves or enters a plugin namespace it does not own, or when two owners
+ * claim the same route name. Stamps the owner on every plugin page.
+ */
 export function guardPluginPages(
   pages: readonly GuardedPage[],
-  ownerOf: (file: string) => string | undefined = pluginOwnerOf
+  ownerOf: (file: string) => string | undefined = cachedOwnerOf()
 ): void {
-  const owners = new Map<string, string>();
-  const visit = (page: GuardedPage, parent: string) => {
+  const names = new Map<string, string | undefined>();
+
+  const claim = (table: Map<string, string | undefined>, key: string, owner: string | undefined, kind: string) => {
+    if (table.has(key) && table.get(key) !== owner) {
+      throw new PluginLayerError(
+        `Both ${describeOwner(table.get(key))} and ${describeOwner(owner)} add the ${kind} ${key}`
+      );
+    }
+    table.set(key, owner);
+  };
+
+  const visit = (page: GuardedPage, parent: string, inherited: string | undefined) => {
+    const owner = page.file === undefined ? inherited : ownerOf(page.file);
     const path = fullPath(parent, page.path);
-    if (page.file !== undefined) {
-      const owner = ownerOf(page.file);
-      if (owner !== undefined && path !== `/plugins/${owner}` && !path.startsWith(`/plugins/${owner}/`)) {
-        throw new PluginLayerError(`Plugin "${owner}" adds the page ${path}, outside /plugins/${owner}`);
-      }
-      // An index child shares its parent's path: that is nesting, not a collision.
-      if (page.path !== "") {
-        const label = owner === undefined ? "the host" : `plugin "${owner}"`;
-        const existing = owners.get(path);
-        if (existing !== undefined && existing !== label) {
-          throw new PluginLayerError(`Both ${existing} and ${label} add the page ${path}`);
-        }
-        owners.set(path, label);
+    const aliases = (typeof page.alias === "string" ? [page.alias] : (page.alias ?? [])).map(alias =>
+      fullPath(parent, alias)
+    );
+    for (const route of [path, ...aliases]) {
+      if (!allowedAt(route, owner)) {
+        const where =
+          owner === undefined ? "inside /plugins/<id>, which belongs to that plugin" : `outside /plugins/${owner}`;
+        throw new PluginLayerError(`${describeOwner(owner)} adds the route ${route}, ${where}`);
       }
     }
-    for (const child of page.children ?? []) visit(child, path);
+    // No path table is needed: each namespace has a single owner, so two owners cannot share a
+    // path. Names are global, though.
+    if (page.name !== undefined) claim(names, page.name, owner, "route name");
+    if (owner !== undefined) page.meta = { ...page.meta, [OWNER_META_KEY]: owner };
+    for (const child of page.children ?? []) visit(child, path, owner);
   };
-  for (const page of pages) visit(page, "");
+  for (const page of pages) visit(page, "", undefined);
 }

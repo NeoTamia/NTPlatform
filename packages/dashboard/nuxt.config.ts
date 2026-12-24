@@ -13,9 +13,9 @@ export default defineNuxtConfig({
   css: [local("./app/assets/css/main.css")],
   devtools: { enabled: false },
   hooks: {
-    // Each plugin layer may only add pages under /plugins/<its id>, and no layer may take a route
-    // another one already has.
-    "pages:extend": pages => guardPluginPages(pages),
+    // The /plugins/<id> namespace belongs to plugin <id> alone. Runs once `definePageMeta` has set
+    // each page's path, alias and name.
+    "pages:resolved": pages => guardPluginPages(pages),
   },
   // Icons never come from the Iconify API: the ones the sources use are bundled into the SPA, and
   // the host's Nitro server serves any other Lucide icon (a plugin's navigation icon, for example).

@@ -1,3 +1,5 @@
+import { useAbility } from "@casl/vue";
+import type { AppAbility } from "../utils/ability";
 import { isPluginTransient } from "../utils/plugins";
 
 export interface PollingOptions {
@@ -9,19 +11,24 @@ export interface PollingOptions {
 /**
  * Refreshes the plugin list while a plugin is `enabling`, `migrating` or `waiting`, since those
  * states change without any action. The delay backs off while nothing changes and starts over
- * when a state does. Polling pauses while the page is hidden and stops with the calling component.
+ * when a state does. Polling pauses while the page is hidden or the user may not read plugins, and
+ * stops for good with the calling component (the dashboard layout).
  */
 export function usePluginPolling({ initialDelay = 1000, maxDelay = 30_000 }: PollingOptions = {}): void {
   const { plugins, load } = usePlugins();
+  const { can } = useAbility<AppAbility>();
   // Changes whenever a transient plugin appears, goes or changes state.
   const transient = computed(() =>
-    plugins.value
-      .filter(plugin => isPluginTransient(plugin.state))
-      .map(plugin => `${plugin.id}:${plugin.state}`)
-      .join(",")
+    can("read", "Plugin")
+      ? plugins.value
+          .filter(plugin => isPluginTransient(plugin.state))
+          .map(plugin => `${plugin.id}:${plugin.state}`)
+          .join(",")
+      : ""
   );
   let timer: ReturnType<typeof setTimeout> | undefined;
   let delay = initialDelay;
+  let disposed = false;
 
   const stop = () => {
     if (timer !== undefined) clearTimeout(timer);
@@ -29,7 +36,8 @@ export function usePluginPolling({ initialDelay = 1000, maxDelay = 30_000 }: Pol
   };
   const schedule = () => {
     stop();
-    if (transient.value === "" || document.visibilityState === "hidden") return;
+    // A poll in flight when the component goes calls back here: `disposed` ends the loop.
+    if (disposed || transient.value === "" || document.visibilityState === "hidden") return;
     timer = setTimeout(async () => {
       timer = undefined;
       await load({ silent: true });
@@ -39,7 +47,7 @@ export function usePluginPolling({ initialDelay = 1000, maxDelay = 30_000 }: Pol
   };
   const onVisibilityChange = () => {
     if (document.visibilityState === "hidden") return stop();
-    if (transient.value === "") return;
+    if (disposed || transient.value === "") return;
     delay = initialDelay;
     void load({ silent: true }).then(schedule);
   };
@@ -54,6 +62,7 @@ export function usePluginPolling({ initialDelay = 1000, maxDelay = 30_000 }: Pol
   );
   onMounted(() => document.addEventListener("visibilitychange", onVisibilityChange));
   onScopeDispose(() => {
+    disposed = true;
     stop();
     document.removeEventListener("visibilitychange", onVisibilityChange);
   });

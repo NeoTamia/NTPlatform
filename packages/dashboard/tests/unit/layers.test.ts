@@ -153,6 +153,40 @@ describe("plugin layer discovery", () => {
     );
   });
 
+  test("finds a dependency hoisted to a parent node_modules", () => {
+    const hoisted = writePlugin(join(root, "node_modules", "plugin-hoisted"), "hoisted");
+    writeHost(["plugin-hoisted"]);
+
+    expect(pluginLayers({ rootDir: host() })).toEqual([join(hoisted, "dashboard")]);
+  });
+
+  test("reads scoped packages in the plugins directory", () => {
+    writeHost([]);
+    const scoped = writePlugin(join(root, "plugins", "@acme", "hello"), "hello");
+
+    expect(pluginLayers({ rootDir: host(), pluginsDir: "../plugins" })).toEqual([join(scoped, "dashboard")]);
+  });
+
+  test("reports a broken link in the plugins directory", () => {
+    writeHost([]);
+    mkdirSync(join(root, "plugins"));
+    symlinkSync(join(root, "gone"), join(root, "plugins", "dangling"));
+
+    expect(() => discoverPluginLayers({ rootDir: host(), pluginsDir: "../plugins" })).toThrow(
+      /plugins\/dangling is a broken link/
+    );
+  });
+
+  test("refuses a dashboard plugin whose id a back-end-only package already has", () => {
+    writeHost([]);
+    writePlugin(join(root, "plugins", "dashboard"), "hello");
+    writePackage(join(root, "plugins", "backend"), { name: "backend", ntplatform: { id: "hello", plugin: "./x.ts" } });
+
+    expect(() => discoverPluginLayers({ rootDir: host(), pluginsDir: "../plugins" })).toThrow(
+      'Two packages declare the plugin "hello"'
+    );
+  });
+
   test("rejects a dependency that is not installed", () => {
     writeHost(["missing"]);
 
