@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./database": "./src/database.ts",
     "./manifest": "./src/manifest.ts"
   },
   "scripts": {
@@ -14,11 +15,18 @@
     "typecheck": "bun check"
   },
   "peerDependencies": {
+    "drizzle-orm": "catalog:",
     "effect": "catalog:"
+  },
+  "peerDependenciesMeta": {
+    "drizzle-orm": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@neotamia/ntplatform-config": "workspace:*",
     "@types/bun": "catalog:",
+    "drizzle-orm": "catalog:",
     "effect": "catalog:",
     "typescript": "catalog:"
   }

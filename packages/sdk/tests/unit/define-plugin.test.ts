@@ -16,6 +16,12 @@ describe("definePlugin", () => {
     );
   });
 
+  test("rejects a migrations folder that is not absolute", () => {
+    expect(() => definePlugin({ id: "example", name: "Example", migrations: "./migrations" })).toThrow(
+      'Invalid migrations folder "./migrations" of plugin "example": use an absolute path'
+    );
+  });
+
   test("the compiler checks requires and provides", () => {
     const checks = [
       () =>

@@ -8,6 +8,7 @@
  *
  * @module
  */
+import { isAbsolute } from "node:path";
 import { Context, Effect, type Scope } from "effect";
 
 /** Structured logger given to each plugin, already tagged with the plugin id. */
@@ -47,6 +48,8 @@ export interface PluginDefinition {
   readonly name: string;
   readonly requires: readonly ServiceKey[];
   readonly provides: readonly ServiceKey[];
+  /** Absolute path of the folder drizzle-kit generates the plugin's migrations into. */
+  readonly migrations?: string;
   readonly enable: Effect.Effect<Context.Context<never> | void, unknown, unknown>;
 }
 
@@ -72,7 +75,9 @@ type EnableField<
  * Declares a plugin. The compiler checks that `enable` only uses the services listed in
  * `requires` and returns every service listed in `provides`.
  *
- * @throws Error when the id is not kebab-case.
+ * A plugin with `migrations` has them run by the host, in the `migrating` state, before each enable.
+ *
+ * @throws Error when the id is not kebab-case or `migrations` is not an absolute path.
  */
 export function definePlugin<
   const Requires extends readonly ServiceKey[] = [],
@@ -83,14 +88,20 @@ export function definePlugin<
     readonly name: string;
     readonly requires?: Requires;
     readonly provides?: Provides;
+    readonly migrations?: string;
   } & EnableField<Requires, Provides>
 ): PluginDefinition {
   if (!isPluginId(definition.id)) throw new Error(`Invalid plugin id "${definition.id}": use kebab-case`);
+  const { migrations } = definition;
+  if (migrations !== undefined && !isAbsolute(migrations)) {
+    throw new Error(`Invalid migrations folder "${migrations}" of plugin "${definition.id}": use an absolute path`);
+  }
   return {
     id: definition.id,
     name: definition.name,
     requires: definition.requires ?? [],
     provides: definition.provides ?? [],
+    ...(migrations === undefined ? {} : { migrations }),
     enable: definition.enable ?? Effect.void,
   };
 }

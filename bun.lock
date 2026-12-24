@@ -99,7 +99,10 @@
       "version": "0.0.0",
       "dependencies": {
         "@neotamia/ntplatform-contracts": "workspace:*",
+        "@neotamia/ntplatform-core": "workspace:*",
+        "@neotamia/ntplatform-sdk": "workspace:*",
         "drizzle-orm": "catalog:",
+        "effect": "catalog:",
         "postgres": "catalog:",
       },
       "devDependencies": {
@@ -115,12 +118,17 @@
       "devDependencies": {
         "@neotamia/ntplatform-config": "workspace:*",
         "@types/bun": "catalog:",
+        "drizzle-orm": "catalog:",
         "effect": "catalog:",
         "typescript": "catalog:",
       },
       "peerDependencies": {
+        "drizzle-orm": "catalog:",
         "effect": "catalog:",
       },
+      "optionalPeers": [
+        "drizzle-orm",
+      ],
     },
     "packages/test-utils": {
       "name": "@neotamia/ntplatform-test-utils",
