@@ -1,0 +1,24 @@
+{
+  "name": "@neotamia/ntplatform-core",
+  "version": "0.0.0",
+  "private": true,
+  "description": "NTPlatform host runtime: plugin registry and lifecycle.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test:coverage": "bun test --coverage tests/unit",
+    "test:unit": "bun test tests/unit",
+    "typecheck": "bun check"
+  },
+  "dependencies": {
+    "@neotamia/ntplatform-sdk": "workspace:*",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@neotamia/ntplatform-config": "workspace:*",
+    "@types/bun": "catalog:",
+    "typescript": "catalog:"
+  }
+}

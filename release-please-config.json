@@ -63,8 +63,16 @@
       "component": "contracts",
       "release-type": "node"
     },
+    "packages/core": {
+      "component": "core",
+      "release-type": "node"
+    },
     "packages/database": {
       "component": "database",
+      "release-type": "node"
+    },
+    "packages/sdk": {
+      "component": "sdk",
       "release-type": "node"
     }
   },
