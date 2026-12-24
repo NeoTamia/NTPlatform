@@ -12,17 +12,29 @@
  *
  * @module
  */
-import { Schema } from "effect";
-import { isPluginId } from "./index";
+import { Effect, Schema } from "effect";
+import { PLUGIN_ID_MAX_LENGTH, PLUGIN_ID_PATTERN } from "./index";
 
-const PluginId = Schema.String.check(Schema.makeFilter(isPluginId, { expected: "a kebab-case plugin id" }));
+const PluginId = Schema.String.check(Schema.isPattern(PLUGIN_ID_PATTERN), Schema.isMaxLength(PLUGIN_ID_MAX_LENGTH));
+
+/** Whether `path` is relative and cannot leave the package by itself (readers still resolve links). */
+const isPackagePath = (path: string): boolean =>
+  path.trim() === path &&
+  !path.includes("\\") &&
+  !path.startsWith("/") &&
+  !/^[a-z][a-z0-9+.-]*:/i.test(path) &&
+  !path.split("/").includes("..");
+
+const PackagePath = Schema.NonEmptyString.check(
+  Schema.makeFilter(isPackagePath, { expected: "a relative path inside the package" })
+);
 
 const Entries = Schema.Struct({
   id: PluginId,
   /** Module that default-exports the plugin definition (`definePlugin`). */
-  plugin: Schema.optionalKey(Schema.NonEmptyString),
+  plugin: Schema.optionalKey(PackagePath),
   /** Directory of the Nuxt layer that adds the plugin's dashboard pages. */
-  dashboard: Schema.optionalKey(Schema.NonEmptyString),
+  dashboard: Schema.optionalKey(PackagePath),
 });
 
 export const PluginManifest = Entries.check(
@@ -45,5 +57,24 @@ export type PluginPackage = typeof PluginPackage.Type;
 export const declaresPlugin = (json: unknown): boolean =>
   typeof json === "object" && json !== null && "ntplatform" in json;
 
-export const decodePluginPackage = Schema.decodeUnknownEffect(PluginPackage);
-export const decodePluginPackageSync = Schema.decodeUnknownSync(PluginPackage);
+// The rest of a `package.json` is free, but a typo in the `ntplatform` field must not pass
+// silently: it is decoded on its own, refusing unknown keys.
+const Outer = Schema.Struct({
+  name: Schema.optionalKey(Schema.String),
+  version: Schema.optionalKey(Schema.String),
+  ntplatform: Schema.Unknown,
+});
+const strict = { onExcessProperty: "error" } as const;
+
+export const decodePluginPackage = (input: unknown): Effect.Effect<PluginPackage, Schema.SchemaError> =>
+  Effect.gen(function* () {
+    const outer = yield* Schema.decodeUnknownEffect(Outer)(input);
+    const ntplatform = yield* Schema.decodeUnknownEffect(PluginManifest)(outer.ntplatform, strict);
+    return { ...outer, ntplatform };
+  });
+
+/** @throws SchemaError when the package does not declare a valid plugin. */
+export const decodePluginPackageSync = (input: unknown): PluginPackage => {
+  const outer = Schema.decodeUnknownSync(Outer)(input);
+  return { ...outer, ntplatform: Schema.decodeUnknownSync(PluginManifest)(outer.ntplatform, strict) };
+};

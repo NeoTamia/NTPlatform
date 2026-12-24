@@ -50,10 +50,14 @@ export interface PluginDefinition {
   readonly enable: Effect.Effect<Context.Context<never> | void, unknown, unknown>;
 }
 
-const PLUGIN_ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+/** A plugin id: kebab-case, starting with a letter. It is also a URL segment. */
+export const PLUGIN_ID_PATTERN = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 
-/** Whether `id` is a valid plugin id: kebab-case, starting with a letter. */
-export const isPluginId = (id: string): boolean => PLUGIN_ID.test(id);
+/** Longest plugin id accepted. */
+export const PLUGIN_ID_MAX_LENGTH = 64;
+
+/** Whether `id` is a valid plugin id: kebab-case, starting with a letter, at most 64 characters. */
+export const isPluginId = (id: string): boolean => id.length <= PLUGIN_ID_MAX_LENGTH && PLUGIN_ID_PATTERN.test(id);
 
 /** `enable` may be omitted only when the plugin provides nothing. */
 type EnableField<

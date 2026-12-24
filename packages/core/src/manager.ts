@@ -2,14 +2,17 @@
  * Plugin registry and lifecycle.
  *
  * Plugins can be registered, replaced and unregistered while the host runs. Enabling runs the
- * plugin's `enable` Effect in a scope of its own, with the host services and the provider services
- * it requires, and nothing else; disabling closes that scope, which releases everything the plugin
- * acquired in reverse order. A plugin whose required services are not available waits for them,
- * and starts as soon as they are.
+ * plugin's `enable` Effect in a scope of its own. The plugin sees the host runtime (the
+ * References of the fiber that made the manager: config, logger, tracer, clock), the host services
+ * and provider services it requires, and its own `Plugin` service; nothing from the caller.
+ * Disabling closes that scope, which releases everything the plugin acquired in reverse order. A
+ * plugin whose required services are not available waits for them, and starts as soon as they are.
  *
  * Lifecycle operations run one at a time and are never cancelled halfway. An interrupted caller
  * only stops waiting on the `enable` that is running, which the manager then cleans up on its own;
- * the plugins after it are left untouched. Releases always complete, bounded by `disableTimeout`.
+ * the plugins after it are left untouched. `replace` is not interruptible at all. Releases always
+ * complete, bounded by `disableTimeout`; a release that takes longer goes on in the background, and
+ * the manager waits for it (once, bounded again) before reusing the plugin or its providers.
  * Starting the plugins that wait for a provider happens inside the operation that enabled it, so
  * one operation may run several `enable`s in a row.
  *
@@ -81,13 +84,18 @@ export class ServiceConflict extends Data.TaggedError("ServiceConflict")<{
   }
 }
 
-/** The new version of a running plugin failed to enable; the previous version runs again. */
+/**
+ * The new version of a running plugin did not start (it failed, or it waits for services). The
+ * previous version was put back; `restored` tells whether it runs again.
+ */
 export class ReplaceFailed extends Data.TaggedError("ReplaceFailed")<{
   readonly id: string;
-  readonly failure: PluginFailure;
+  readonly reason: string;
+  readonly restored: boolean;
 }> {
   override get message(): string {
-    return `The new version of "${this.id}" failed to enable (${this.failure.message}); the previous version runs again`;
+    const previous = this.restored ? "the previous version runs again" : "the previous version did not restart either";
+    return `The new version of "${this.id}" did not start (${this.reason}); ${previous}`;
   }
 }
 
@@ -117,9 +125,10 @@ export interface PluginManagerShape {
   ) => Effect.Effect<PluginStatus, DuplicatePlugin | InvalidPlugin | ServiceConflict>;
   /**
    * Swaps the definition of a registered plugin (an upgrade), keeping whether it was disabled
-   * explicitly. The new definition is validated before anything stops. A running plugin is
-   * restarted with it; if the new version fails to enable, the previous one is restored and
-   * restarted, and the operation fails with `ReplaceFailed`.
+   * explicitly. The new definition is validated before anything stops, and may not drop a
+   * service another plugin requires. A running plugin is restarted with it; if the new version
+   * does not start, the previous one is put back and restarted, and the operation fails with
+   * `ReplaceFailed`. Never interruptible.
    */
   readonly replace: (
     id: string,
@@ -141,7 +150,10 @@ export interface PluginManagerShape {
   readonly enableAll: Effect.Effect<void>;
   /** Stops every plugin, dependents first, without recording it as an explicit disable. */
   readonly disableAll: Effect.Effect<void>;
-  /** `disableAll`, waits for background releases, then refuses any further operation. */
+  /**
+   * `disableAll`, waits for background releases, then refuses any further operation (they die).
+   * Closing again does nothing.
+   */
   readonly close: Effect.Effect<void>;
 }
 
@@ -165,8 +177,16 @@ interface Entry {
   suspendedBy?: string;
   scope?: Scope.Closeable;
   provided?: Context.Context<never>;
-  /** A release that outlived its timeout, or the cleanup of an abandoned `enable`. */
-  cleanup?: Fiber.Fiber<unknown, unknown>;
+}
+
+/** A release, or the cleanup of an abandoned `enable`, that may outlive the operation. */
+interface Cleanup {
+  readonly pluginId: string;
+  /** Service keys the plugin required: its providers wait for this cleanup before releasing. */
+  readonly requires: readonly string[];
+  readonly fiber: Fiber.Fiber<unknown, unknown>;
+  /** Waited for `disableTimeout` once already: later operations no longer wait for it. */
+  expired: boolean;
 }
 
 /** State shared by the steps of one lifecycle operation. */
@@ -177,6 +197,9 @@ interface Operation {
   interrupted: boolean;
 }
 
+/** For operations that must not be cut short by their caller. */
+const uninterrupted = (): Operation => ({ restore: effect => effect, interrupted: false });
+
 /** Keys a plugin may list in `requires` but that are never looked up as services. */
 const IMPLICIT_SERVICES: ReadonlySet<string> = new Set([Plugin.key, Scope.Scope.key]);
 
@@ -184,9 +207,13 @@ export const makePluginManager = <HostServices = never>(
   options: PluginManagerOptions<HostServices> = {}
 ): Effect.Effect<PluginManagerShape> =>
   Effect.gen(function* () {
-    // `Context` is contravariant: once stored, the host services are only looked up by key.
+    // `Context` is contravariant: once stored, these are only looked up by key.
     const hostServices: Context.Context<never> = options.services ?? Context.empty();
+    // The References of the fiber making the manager (config, logger, tracer, clock), minus what
+    // each plugin gets of its own.
+    const runtime: Context.Context<never> = Context.omit(Scope.Scope, Plugin)(yield* Effect.context<never>());
     const entries = new Map<string, Entry>();
+    const cleanups = new Set<Cleanup>();
     const lock = yield* Semaphore.make(1);
     const enableTimeout = Duration.fromInputUnsafe(options.enableTimeout ?? "10 seconds");
     const disableTimeout = Duration.fromInputUnsafe(options.disableTimeout ?? "10 seconds");
@@ -201,6 +228,10 @@ export const makePluginManager = <HostServices = never>(
         )
       );
 
+    /** Runs an effect with the host runtime only, never the caller's context. */
+    const inRuntime = <A, E>(effect: Effect.Effect<A, E>) =>
+      effect.pipe(Effect.updateContext((_caller: Context.Context<never>) => runtime));
+
     const provides = (entry: Entry, key: string) => entry.definition.provides.some(service => service.key === key);
     const providerOf = (key: string, except?: Entry) =>
       [...entries.values()].find(entry => entry !== except && provides(entry, key));
@@ -208,12 +239,11 @@ export const makePluginManager = <HostServices = never>(
       [...entries.values()].find(entry => entry.state === "enabled" && provides(entry, key));
     const requiredServices = (entry: Entry) =>
       entry.definition.requires.filter(({ key }) => !IMPLICIT_SERVICES.has(key));
+    const requiredKeys = (entry: Entry) => requiredServices(entry).map(({ key }) => key);
     const missingServices = (entry: Entry) =>
-      requiredServices(entry)
-        .map(({ key }) => key)
-        .filter(key => !holds(hostServices, key) && enabledProvider(key) === undefined);
+      requiredKeys(entry).filter(key => !holds(hostServices, key) && enabledProvider(key) === undefined);
     const dependentsOf = (provider: Entry) =>
-      [...entries.values()].filter(entry => requiredServices(entry).some(({ key }) => provides(provider, key)));
+      [...entries.values()].filter(entry => requiredKeys(entry).some(key => provides(provider, key)));
 
     const toStatus = (entry: Entry): PluginStatus => {
       const { definition, state, failure, suspendedBy } = entry;
@@ -251,11 +281,11 @@ export const makePluginManager = <HostServices = never>(
     };
 
     /**
-     * Only the services the plugin requires, then its own `Plugin` service last, so a provider can
-     * neither leak other services nor replace the plugin's identity.
+     * The host runtime, the services the plugin requires, then its own `Plugin` service last, so
+     * a provider can neither leak other services nor replace the plugin's identity.
      */
     const contextFor = (entry: Entry): Context.Context<Plugin> => {
-      let context: Context.Context<never> = Context.empty();
+      let context: Context.Context<never> = runtime;
       for (const service of requiredServices(entry)) {
         const source = holds(hostServices, service.key) ? hostServices : enabledProvider(service.key)?.provided;
         if (source) context = Context.merge(context, Context.pick(service)(source));
@@ -267,7 +297,7 @@ export const makePluginManager = <HostServices = never>(
     const cycleThrough = (entry: Entry): readonly string[] | undefined => {
       const explored = new Set<Entry>();
       const visit = (current: Entry, path: readonly string[]): readonly string[] | undefined => {
-        for (const { key } of requiredServices(current)) {
+        for (const key of requiredKeys(current)) {
           if (holds(hostServices, key)) continue;
           const provider = providerOf(key);
           if (!provider) continue;
@@ -289,7 +319,7 @@ export const makePluginManager = <HostServices = never>(
       const visit = (entry: Entry) => {
         if (visited.has(entry)) return;
         visited.add(entry);
-        for (const { key } of requiredServices(entry)) {
+        for (const key of requiredKeys(entry)) {
           const provider = providerOf(key);
           if (provider) visit(provider);
         }
@@ -299,27 +329,64 @@ export const makePluginManager = <HostServices = never>(
       return order;
     };
 
-    /** Waits, at most `disableTimeout`, for the background cleanup of an earlier activation. */
-    const awaitCleanup = (entry: Entry): Effect.Effect<void> =>
+    /** Starts a cleanup in the background, tracked until it ends (even if its plugin is forgotten). */
+    const startCleanup = (entry: Entry, effect: Effect.Effect<unknown, unknown>) =>
       Effect.gen(function* () {
-        const cleanup = entry.cleanup;
-        if (!cleanup) return;
-        const done = yield* Effect.timeoutOption(Fiber.await(cleanup), disableTimeout);
-        if (Option.isSome(done)) delete entry.cleanup;
-        else entry.log.warn("an earlier release of the plugin is still running");
+        const tracking: { cleanup?: Cleanup; done: boolean } = { done: false };
+        const fiber = yield* Effect.forkDetach(
+          inRuntime(effect).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                tracking.done = true;
+                if (tracking.cleanup) cleanups.delete(tracking.cleanup);
+              })
+            )
+          )
+        );
+        const cleanup: Cleanup = {
+          pluginId: entry.definition.id,
+          requires: requiredKeys(entry),
+          fiber,
+          expired: false,
+        };
+        if (!tracking.done) {
+          tracking.cleanup = cleanup;
+          cleanups.add(cleanup);
+        }
+        return cleanup;
       });
 
     /**
-     * Closes a plugin scope, waiting at most `disableTimeout`: a release that dies is logged, one
-     * that hangs goes on in the background, and the manager moves on either way. Never
-     * interruptible, so a shutdown driven by an interrupted fiber still waits for the releases.
+     * Waits for the cleanups that match, in parallel and at most `disableTimeout` in total. A
+     * cleanup that outlives that wait is marked expired and never waited for again.
+     */
+    const awaitCleanups = (match: (cleanup: Cleanup) => boolean, log: Logger) =>
+      Effect.gen(function* () {
+        const pending = [...cleanups].filter(cleanup => !cleanup.expired && match(cleanup));
+        if (pending.length === 0) return;
+        const done = yield* Effect.timeoutOption(
+          Effect.forEach(pending, cleanup => Fiber.await(cleanup.fiber), { concurrency: "unbounded", discard: true }),
+          disableTimeout
+        );
+        if (Option.isNone(done)) {
+          for (const cleanup of pending) cleanup.expired = true;
+          log.warn("an earlier release is still running in the background", {
+            plugins: [...new Set(pending.map(cleanup => cleanup.pluginId))],
+          });
+        }
+      });
+
+    /**
+     * Closes a plugin scope in the host runtime, waiting at most `disableTimeout`: a release that
+     * dies is logged, one that hangs goes on in the background, and the manager moves on either
+     * way. Never interruptible, so a shutdown driven by an interrupted fiber still waits.
      */
     const release = (entry: Entry, scope: Scope.Closeable, exit: Exit.Exit<unknown, unknown>) =>
       Effect.gen(function* () {
-        const closing = yield* Effect.forkDetach(Scope.close(scope, exit));
-        const outcome = yield* Effect.timeoutOption(Fiber.await(closing), disableTimeout);
+        const cleanup = yield* startCleanup(entry, Scope.close(scope, exit));
+        const outcome = yield* Effect.timeoutOption(Fiber.await(cleanup.fiber), disableTimeout);
         if (Option.isNone(outcome)) {
-          entry.cleanup = closing;
+          cleanup.expired = true;
           entry.log.error("plugin release still running in the background", {
             timeout: Duration.format(disableTimeout),
           });
@@ -331,6 +398,11 @@ export const makePluginManager = <HostServices = never>(
     const enableEntry = (entry: Entry, op: Operation): Effect.Effect<void> =>
       Effect.gen(function* () {
         if (op.interrupted || entry.state === "enabled") return;
+        // An interruption that arrived outside the waits stops here, before anything starts.
+        if (Exit.isFailure(yield* Effect.exit(op.restore(Effect.void)))) {
+          op.interrupted = true;
+          return;
+        }
         entry.wanted = true;
         if (missingServices(entry).length > 0) {
           const cycle = cycleThrough(entry);
@@ -342,18 +414,17 @@ export const makePluginManager = <HostServices = never>(
           return setState(entry, "waiting", suspendedBy === undefined ? {} : { suspendedBy });
         }
 
-        yield* awaitCleanup(entry);
+        yield* awaitCleanups(cleanup => cleanup.pluginId === entry.definition.id, entry.log);
         setState(entry, "enabling");
         const scope = yield* Scope.make();
         // `definePlugin` checked at compile time that `enable` only needs Scope, Plugin and the
         // services listed in `requires`; `contextFor` provides exactly those keys at runtime.
         const enable = entry.definition.enable as Effect.Effect<unknown, unknown, Scope.Scope | Plugin>;
-        // A fiber of its own, with only the plugin's context (not the caller's): the timeout and an
-        // interrupted caller stop waiting on it without waiting for it to stop.
+        // A fiber of its own, whose context replaces the caller's: the timeout and an interrupted
+        // caller stop waiting on it without waiting for it to stop.
         const running = yield* Effect.forkDetach(
           enable.pipe(
             Scope.provide(scope),
-            // Replaces the context: nothing of the caller reaches the plugin.
             Effect.updateContext((_caller: Context.Context<never>) => contextFor(entry))
           ),
           { uninterruptible: false }
@@ -362,9 +433,7 @@ export const makePluginManager = <HostServices = never>(
 
         if (Exit.isFailure(outcome) || Option.isNone(outcome.value)) {
           // Stop the plugin, then release what it acquired, in the background.
-          entry.cleanup = yield* Effect.forkDetach(
-            Effect.andThen(Fiber.interrupt(running), Scope.close(scope, Exit.void))
-          );
+          yield* startCleanup(entry, Effect.andThen(Fiber.interrupt(running), Scope.close(scope, Exit.void)));
           if (Exit.isFailure(outcome)) {
             op.interrupted = true;
             return fail(entry, "interrupted", "the caller was interrupted while enable was running");
@@ -427,12 +496,12 @@ export const makePluginManager = <HostServices = never>(
           if ("explicit" in cause || ("shutdown" in cause && entry.state === "waiting")) setState(entry, "disabled");
           return;
         }
-        const dependents = dependentsOf(entry);
-        for (const other of dependents) {
+        for (const other of dependentsOf(entry)) {
           if (other.state === "enabled") yield* disableEntry(other, { suspendedBy: entry.definition.id });
         }
-        // A dependent still releasing in the background may be using this provider.
-        yield* Effect.forEach(dependents, awaitCleanup, { discard: true });
+        // A dependent still releasing in the background may be using this provider, even one
+        // that was unregistered since.
+        yield* awaitCleanups(cleanup => cleanup.requires.some(key => provides(entry, key)), entry.log);
         const scope = entry.scope;
         delete entry.scope;
         delete entry.provided;
@@ -444,9 +513,10 @@ export const makePluginManager = <HostServices = never>(
 
     const disableEverything = Effect.suspend(() =>
       Effect.gen(function* () {
-        const reversed = ordered().toReversed();
-        yield* Effect.forEach(reversed, entry => disableEntry(entry, { shutdown: true }), { discard: true });
-        yield* Effect.forEach(reversed, awaitCleanup, { discard: true });
+        yield* Effect.forEach(ordered().toReversed(), entry => disableEntry(entry, { shutdown: true }), {
+          discard: true,
+        });
+        yield* awaitCleanups(() => true, logger("ntplatform"));
       })
     );
 
@@ -456,6 +526,11 @@ export const makePluginManager = <HostServices = never>(
       replacing?: Entry
     ): Effect.Effect<void, InvalidPlugin | ServiceConflict> =>
       Effect.gen(function* () {
+        // A discovered module may hand anything over, whatever the type says.
+        const candidate: unknown = definition;
+        if (typeof candidate !== "object" || candidate === null) {
+          return yield* new InvalidPlugin({ id: String(candidate), reason: "a plugin definition must be an object" });
+        }
         const id = typeof definition.id === "string" ? definition.id : String(definition.id);
         const invalid = (reason: string) => new InvalidPlugin({ id, reason });
         if (!isPluginId(id)) return yield* invalid("the id must be kebab-case");
@@ -476,6 +551,19 @@ export const makePluginManager = <HostServices = never>(
           const other = providerOf(key, replacing);
           if (other) return yield* new ServiceConflict({ service: key, providedBy: other.definition.id, plugin: id });
         }
+        if (replacing) {
+          for (const { key } of replacing.definition.provides) {
+            if (definition.provides.some(service => service.key === key)) continue;
+            const dependent = dependentsOf(replacing).find(
+              other => other !== replacing && requiredKeys(other).includes(key)
+            );
+            if (dependent) {
+              return yield* invalid(
+                `the new version no longer provides "${key}", which "${dependent.definition.id}" requires`
+              );
+            }
+          }
+        }
       });
 
     return {
@@ -484,24 +572,25 @@ export const makePluginManager = <HostServices = never>(
       register: definition =>
         serialized(() =>
           Effect.gen(function* () {
-            if (entries.has(definition.id)) return yield* new DuplicatePlugin({ id: definition.id });
             yield* validate(definition);
+            if (entries.has(definition.id)) return yield* new DuplicatePlugin({ id: definition.id });
             const entry: Entry = { definition, log: logger(definition.id), state: "registered", wanted: true };
             entries.set(definition.id, entry);
             return toStatus(entry);
           })
         ),
       replace: (id, definition) =>
-        serialized(op =>
+        serialized(() =>
           Effect.gen(function* () {
+            const op = uninterrupted();
             const entry = yield* find(id);
+            yield* validate(definition, entry);
             if (definition.id !== id) {
               return yield* new InvalidPlugin({
                 id: definition.id,
                 reason: `a replacement of "${id}" must keep its id`,
               });
             }
-            yield* validate(definition, entry);
             const previous = entry.definition;
             const wasRunning = entry.state === "enabled";
             const wasWaiting = entry.state === "waiting";
@@ -513,17 +602,25 @@ export const makePluginManager = <HostServices = never>(
             entry.wanted = wanted;
             if (!wasRunning) {
               // A waiting plugin keeps waiting, now for the services the new version requires.
-              if (wasWaiting && wanted) yield* enableEntry(entry, op);
+              if (wasWaiting && wanted) {
+                yield* enableEntry(entry, op);
+                yield* startWaiting(op);
+              }
               return toStatus(entry);
             }
             yield* enableEntry(entry, op);
-            if (entry.state === "failed" && !op.interrupted) {
-              const failure = entry.failure ?? { reason: "error", message: "unknown failure" };
+            if (entry.state !== "enabled") {
+              const reason =
+                entry.state === "waiting"
+                  ? `it waits for ${missingServices(entry)
+                      .map(key => `"${key}"`)
+                      .join(", ")}`
+                  : (entry.failure?.message ?? "it failed");
               entry.definition = previous;
               setState(entry, "registered");
               yield* enableEntry(entry, op);
               yield* startWaiting(op);
-              return yield* new ReplaceFailed({ id, failure });
+              return yield* new ReplaceFailed({ id, reason, restored: toStatus(entry).state === "enabled" });
             }
             yield* startWaiting(op);
             return toStatus(entry);
@@ -563,12 +660,18 @@ export const makePluginManager = <HostServices = never>(
         })
       ),
       disableAll: serialized(() => disableEverything),
-      close: serialized(() =>
-        Effect.andThen(
-          disableEverything,
-          Effect.sync(() => {
-            closed = true;
-          })
+      close: lock.withPermits(1)(
+        Effect.uninterruptible(
+          Effect.suspend(() =>
+            closed
+              ? Effect.void
+              : Effect.andThen(
+                  disableEverything,
+                  Effect.sync(() => {
+                    closed = true;
+                  })
+                )
+          )
         )
       ),
     };

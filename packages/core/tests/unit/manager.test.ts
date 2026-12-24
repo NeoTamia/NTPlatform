@@ -818,10 +818,184 @@ describe("replace", () => {
     });
     const error = await run(m => Effect.flip(m.replace("commands", broken)));
     expect(error.message).toBe(
-      'The new version of "commands" failed to enable (v2 is broken); the previous version runs again'
+      'The new version of "commands" did not start (v2 is broken); the previous version runs again'
     );
     expect(await state("commands")).toBe("enabled");
     expect(await state("greeter")).toBe("enabled");
     expect([...registry]).toEqual(["greeter-hello"]);
+  });
+});
+
+describe("third review", () => {
+  class Db extends Context.Service<Db, object>()("db") {}
+
+  test("plugins see the References of the host runtime, not the caller's services", async () => {
+    const Tenant = Context.Reference<string>("test/Tenant", { defaultValue: () => "default" });
+    let seen = "";
+    const plugin = definePlugin({
+      id: "a",
+      name: "A",
+      enable: Effect.gen(function* () {
+        seen = yield* Tenant;
+      }),
+    });
+    const manager = await Effect.runPromise(
+      makePluginManager({ logger: () => silent }).pipe(Effect.provideService(Tenant, "host"))
+    );
+    await Effect.runPromise(manager.register(plugin));
+    await Effect.runPromise(manager.enable("a").pipe(Effect.provideService(Tenant, "caller")));
+    expect(seen).toBe("host");
+  });
+
+  test("the caller's services do not reach the finalizers either", async () => {
+    class Request extends Context.Service<Request, { readonly user: string }>()("request") {}
+    let seen: string | undefined = "not checked";
+    const spy = definePlugin({
+      id: "spy",
+      name: "Spy",
+      enable: Effect.addFinalizer(() =>
+        Effect.gen(function* () {
+          const request = yield* Effect.serviceOption(Request);
+          seen = Option.isSome(request) ? request.value.user : undefined;
+        })
+      ),
+    });
+    const { manager, run } = await managerWith([spy]);
+    await run(m => m.enable("spy"));
+    await Effect.runPromise(manager.disable("spy").pipe(Effect.provideService(Request, { user: "alice" })));
+    expect(seen).toBeUndefined();
+  });
+
+  test("an interrupted caller does not leave a replaced plugin stopped", async () => {
+    const events: string[] = [];
+    const { manager, run, state } = await managerWith([versioned("v1", events)]);
+    await run(m => m.enable("versioned"));
+    const slow = versioned(
+      "v2",
+      events,
+      Effect.asVoid(
+        Effect.andThen(
+          Effect.sleep("30 millis"),
+          Effect.sync(() => events.push("open v2"))
+        )
+      )
+    );
+    const caller = Effect.runFork(manager.replace("versioned", slow));
+    await Bun.sleep(10);
+    await Effect.runPromise(Fiber.interrupt(caller));
+    expect(await state("versioned")).toBe("enabled");
+    expect(events).toEqual(["open v1", "close v1", "open v2"]);
+  });
+
+  test("closing twice, then releasing the layer, is fine", async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const manager = yield* PluginManager;
+        yield* manager.close;
+        yield* manager.close;
+      }).pipe(Effect.provide(PluginManager.layer({ logger: () => silent })))
+    );
+  });
+
+  test("replacing a waiting provider starts the plugins waiting for it", async () => {
+    const waitingProvider = definePlugin({
+      id: "commands",
+      name: "Commands",
+      requires: [Db],
+      provides: [Commands],
+      enable: Effect.succeed(Context.make(Commands, { add: () => () => {} })),
+    });
+    const { run, state } = await managerWith([waitingProvider, greeter]);
+    await run(m => m.enableAll);
+    expect(await state("greeter")).toBe("waiting");
+    await run(m => m.replace("commands", commandsPlugin("commands", new Set())));
+    expect(await state("commands")).toBe("enabled");
+    expect(await state("greeter")).toBe("enabled");
+  });
+
+  test("ReplaceFailed tells when the previous version did not restart either", async () => {
+    let starts = 0;
+    const flaky = definePlugin({
+      id: "flaky",
+      name: "Flaky",
+      enable: Effect.suspend(() => (starts++ === 0 ? Effect.void : Effect.fail(new Error("port already in use")))),
+    });
+    const { run, state } = await managerWith([flaky]);
+    await run(m => m.enable("flaky"));
+    const broken = definePlugin({ id: "flaky", name: "Broken", enable: Effect.fail(new Error("v2 is broken")) });
+    const error = await run(m => Effect.flip(m.replace("flaky", broken)));
+    expect(error).toMatchObject({ _tag: "ReplaceFailed", restored: false });
+    expect(await state("flaky")).toBe("failed");
+  });
+
+  test("a new version that would wait for a missing service is rolled back", async () => {
+    const events: string[] = [];
+    const { run, state } = await managerWith([versioned("v1", events)]);
+    await run(m => m.enable("versioned"));
+    const needy = definePlugin({ id: "versioned", name: "Needy", requires: [Db], enable: Effect.void });
+    const error = await run(m => Effect.flip(m.replace("versioned", needy)));
+    expect(error.message).toBe(
+      'The new version of "versioned" did not start (it waits for "db"); the previous version runs again'
+    );
+    expect(await state("versioned")).toBe("enabled");
+    expect(events).toEqual(["open v1", "close v1", "open v1"]);
+  });
+
+  test("a new version cannot drop a service another plugin requires", async () => {
+    const { run } = await managerWith([commandsPlugin("commands", new Set()), greeter]);
+    await run(m => m.enableAll);
+    const error = await run(m => Effect.flip(m.replace("commands", definePlugin({ id: "commands", name: "Bare" }))));
+    expect(error.message).toBe(
+      'Invalid plugin "commands": the new version no longer provides "commands", which "greeter" requires'
+    );
+  });
+
+  test("an unregistered dependent's background cleanup still holds its provider", async () => {
+    const events: string[] = [];
+    const stuck = definePlugin({
+      id: "stuck",
+      name: "Stuck",
+      requires: [Commands],
+      enable: Effect.asVoid(
+        Effect.acquireRelease(
+          Effect.andThen(
+            Effect.sleep("40 millis"),
+            Effect.sync(() => events.push("dependent acquired"))
+          ),
+          () => Effect.sync(() => events.push("dependent released"))
+        )
+      ),
+    });
+    const provider = commandsPlugin(
+      "commands",
+      new Set(),
+      Effect.sync(() => events.push("provider released"))
+    );
+    const { run } = await managerWith([provider, stuck], { enableTimeout: "10 millis" });
+    await run(m => m.enableAll);
+    await run(m => m.unregister("stuck"));
+    await run(m => m.close);
+    expect(events).toEqual(["dependent acquired", "dependent released", "provider released"]);
+  });
+
+  test("a cleanup that outlived its wait is not waited for again", async () => {
+    const plugin = definePlugin({ id: "a", name: "A", enable: Effect.addFinalizer(() => Effect.never) });
+    const { run } = await managerWith([plugin], { disableTimeout: "30 millis" });
+    await run(m => m.enable("a"));
+    await run(m => m.disable("a"));
+    const started = performance.now();
+    await run(m => m.enable("a"));
+    await run(m => m.disable("a"));
+    // The second release hangs too (30ms), but the first one is no longer waited for.
+    expect(performance.now() - started).toBeLessThan(55);
+  });
+
+  test("register rejects a value that is not a definition", async () => {
+    const { run } = await managerWith([]);
+    // A discovered module without a default export hands over `undefined`.
+    const nothing = undefined as unknown as PluginDefinition;
+    expect((await run(m => Effect.flip(m.register(nothing)))).message).toBe(
+      'Invalid plugin "undefined": a plugin definition must be an object'
+    );
   });
 });

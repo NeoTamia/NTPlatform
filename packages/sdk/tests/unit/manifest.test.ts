@@ -23,6 +23,25 @@ describe("plugin manifest", () => {
     }
   });
 
+  test("rejects paths that leave the package, and unknown keys", () => {
+    for (const plugin of [
+      "   ",
+      "/etc/passwd",
+      "../../../etc/passwd",
+      "./a/../../b.ts",
+      "https://evil.example/p.js",
+      "C:\\p.ts",
+    ]) {
+      expect(() => decodePluginPackageSync({ ntplatform: { id: "greeter", plugin } })).toThrow();
+    }
+    expect(() =>
+      decodePluginPackageSync({ ntplatform: { id: "greeter", plugin: "./p.ts", dashbord: "./d" } })
+    ).toThrow();
+    expect(
+      decodePluginPackageSync({ name: "x", scripts: {}, ntplatform: { id: "greeter", plugin: "./p.ts" } }).ntplatform.id
+    ).toBe("greeter");
+  });
+
   test("tells packages that declare a plugin from the others", () => {
     expect(declaresPlugin({ ntplatform: {} })).toBe(true);
     expect(declaresPlugin({ name: "lodash" })).toBe(false);
