@@ -484,7 +484,7 @@ describe("registration while running", () => {
     const { run } = await managerWith([]);
     const badId: PluginDefinition = { id: "../admin", name: "Bad", requires: [], provides: [], enable: Effect.void };
     expect((await run(m => Effect.flip(m.register(badId)))).message).toBe(
-      'Invalid plugin "../admin": the id must be kebab-case'
+      'Invalid plugin "../admin": the id must be a kebab-case string'
     );
     const impostor: PluginDefinition = {
       id: "impostor",
@@ -755,7 +755,7 @@ describe("second review", () => {
   });
 });
 
-const versioned = (version: string, events: string[], enable?: Effect.Effect<void>) =>
+const versioned = (version: string, events: string[], enable?: Effect.Effect<void, never, Scope.Scope>) =>
   definePlugin({
     id: "versioned",
     name: `Versioned ${version}`,
@@ -840,7 +840,7 @@ describe("third review", () => {
       }),
     });
     const manager = await Effect.runPromise(
-      makePluginManager({ logger: () => silent }).pipe(Effect.provideService(Tenant, "host"))
+      makePluginManager({ logger: () => silent, references: [Tenant] }).pipe(Effect.provideService(Tenant, "host"))
     );
     await Effect.runPromise(manager.register(plugin));
     await Effect.runPromise(manager.enable("a").pipe(Effect.provideService(Tenant, "caller")));
@@ -978,15 +978,19 @@ describe("third review", () => {
     expect(events).toEqual(["dependent acquired", "dependent released", "provider released"]);
   });
 
-  test("a cleanup that outlived its wait is not waited for again", async () => {
+  test("a release that outlived its timeout is waited for once more, then never again", async () => {
     const plugin = definePlugin({ id: "a", name: "A", enable: Effect.addFinalizer(() => Effect.never) });
     const { run } = await managerWith([plugin], { disableTimeout: "30 millis" });
     await run(m => m.enable("a"));
     await run(m => m.disable("a"));
-    const started = performance.now();
+    // The next enable waits for the hanging release once (30ms)...
+    let started = performance.now();
     await run(m => m.enable("a"));
+    expect(performance.now() - started).toBeGreaterThanOrEqual(25);
     await run(m => m.disable("a"));
-    // The second release hangs too (30ms), but the first one is no longer waited for.
+    // ...then only for the new hanging release, never again for the first one.
+    started = performance.now();
+    await run(m => m.enable("a"));
     expect(performance.now() - started).toBeLessThan(55);
   });
 
@@ -997,5 +1001,71 @@ describe("third review", () => {
     expect((await run(m => Effect.flip(m.register(nothing)))).message).toBe(
       'Invalid plugin "undefined": a plugin definition must be an object'
     );
+  });
+
+  test("host services around the manager do not reach plugins", async () => {
+    class Secret extends Context.Service<Secret, string>()("test/Secret") {}
+    let seen: string | undefined = "not checked";
+    const plugin = definePlugin({
+      id: "a",
+      name: "A",
+      enable: Effect.gen(function* () {
+        const secret = yield* Effect.serviceOption(Secret);
+        seen = Option.isSome(secret) ? secret.value : undefined;
+      }),
+    });
+    const manager = await Effect.runPromise(
+      makePluginManager({ logger: () => silent }).pipe(Effect.provideService(Secret, "s3cr3t"))
+    );
+    await Effect.runPromise(manager.register(plugin));
+    await Effect.runPromise(manager.enable("a"));
+    expect(seen).toBeUndefined();
+  });
+
+  test("the previous version does not restart while the new one is still stopping", async () => {
+    const events: string[] = [];
+    const { run } = await managerWith([versioned("v1", events)], {
+      enableTimeout: "20 millis",
+      disableTimeout: "20 millis",
+    });
+    await run(m => m.enable("versioned"));
+    const migrating = versioned(
+      "v2",
+      events,
+      Effect.asVoid(
+        Effect.acquireRelease(
+          Effect.andThen(
+            Effect.sleep("150 millis"),
+            Effect.sync(() => events.push("v2 started"))
+          ),
+          () => Effect.sync(() => events.push("close v2"))
+        )
+      )
+    );
+    const error = await run(m => Effect.flip(m.replace("versioned", migrating)));
+    expect(error).toMatchObject({ _tag: "ReplaceFailed", restored: false });
+    expect(events).toEqual(["open v1", "close v1"]);
+    await Bun.sleep(150);
+    expect(events).toEqual(["open v1", "close v1", "v2 started", "close v2"]);
+    expect((await run(m => m.enable("versioned"))).state).toBe("enabled");
+  });
+
+  test("register rejects an id that is not a string", async () => {
+    const { run } = await managerWith([]);
+    const messages = await Promise.all(
+      [undefined, null, ["abc"]].map(async id => {
+        // Hand-written, malformed on purpose.
+        const definition = {
+          id,
+          name: "x",
+          requires: [],
+          provides: [],
+          enable: Effect.void,
+        } as unknown as PluginDefinition;
+        return (await run(m => Effect.flip(m.register(definition)))).message;
+      })
+    );
+    for (const message of messages) expect(message).toContain("the id must be a kebab-case string");
+    expect(await run(m => m.list)).toEqual([]);
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { declaresPlugin, decodePluginPackageSync } from "@neotamia/ntplatform-sdk/manifest";
+import { declaresPlugin, decodePluginPackageSync, pluginManifestJsonSchema } from "@neotamia/ntplatform-sdk/manifest";
 
 describe("plugin manifest", () => {
   test("accepts a back-end entry, a dashboard entry, or both", () => {
@@ -31,6 +31,10 @@ describe("plugin manifest", () => {
       "./a/../../b.ts",
       "https://evil.example/p.js",
       "C:\\p.ts",
+      "%2e%2e/evil.js",
+      "a\u0000b",
+      "a\nb",
+      "p.ts?x=1#y",
     ]) {
       expect(() => decodePluginPackageSync({ ntplatform: { id: "greeter", plugin } })).toThrow();
     }
@@ -40,6 +44,12 @@ describe("plugin manifest", () => {
     expect(
       decodePluginPackageSync({ name: "x", scripts: {}, ntplatform: { id: "greeter", plugin: "./p.ts" } }).ntplatform.id
     ).toBe("greeter");
+  });
+
+  test("the JSON Schema keeps the id pattern and refuses unknown keys", () => {
+    const schema = JSON.stringify(pluginManifestJsonSchema());
+    expect(schema).toContain('"pattern"');
+    expect(schema).toContain('"additionalProperties":false');
   });
 
   test("tells packages that declare a plugin from the others", () => {

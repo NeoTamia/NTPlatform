@@ -3,7 +3,8 @@
  *
  * Plugins can be registered, replaced and unregistered while the host runs. Enabling runs the
  * plugin's `enable` Effect in a scope of its own. The plugin sees the host runtime (the
- * References of the fiber that made the manager: config, logger, tracer, clock), the host services
+ * References of the fiber that made the manager: config, logger, tracer, clock, plus the ones the
+ * host lists in `references`; never its services), the host services
  * and provider services it requires, and its own `Plugin` service; nothing from the caller.
  * Disabling closes that scope, which releases everything the plugin acquired in reverse order. A
  * plugin whose required services are not available waits for them, and starts as soon as they are.
@@ -22,7 +23,26 @@
  * @module
  */
 import { Plugin, isPluginId, type Logger, type PluginDefinition } from "@neotamia/ntplatform-sdk";
-import { Cause, Context, Data, Duration, Effect, Exit, Fiber, Layer, Option, Scope, Semaphore } from "effect";
+import {
+  Cause,
+  Clock,
+  ConfigProvider,
+  Console,
+  Context,
+  Data,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Logger as EffectLogger,
+  Option,
+  Random,
+  References,
+  Scope,
+  Semaphore,
+  Tracer,
+} from "effect";
 
 export type PluginState = "registered" | "enabling" | "enabled" | "waiting" | "disabled" | "failed";
 
@@ -114,6 +134,12 @@ export interface PluginManagerOptions<HostServices = never> {
    * in the background. Defaults to 10 seconds.
    */
   readonly disableTimeout?: Duration.Input;
+  /**
+   * Extra References of the host that plugins inherit, on top of the runtime ones (config
+   * provider, tracer, clock, console, random, loggers and log levels). They are read from the
+   * fiber that makes the manager, so provide them around it (with `Layer.provide`).
+   */
+  readonly references?: readonly Context.Key<never, unknown>[];
 }
 
 export interface PluginManagerShape {
@@ -197,6 +223,21 @@ interface Operation {
   interrupted: boolean;
 }
 
+/** References of the host runtime that every plugin inherits. */
+const RUNTIME_REFERENCES = [
+  ConfigProvider.ConfigProvider,
+  Tracer.Tracer,
+  Clock.Clock,
+  Console.Console,
+  Random.Random,
+  EffectLogger.CurrentLoggers,
+  References.MinimumLogLevel,
+  References.CurrentLogLevel,
+  References.UnhandledLogLevel,
+  References.TracerEnabled,
+  References.TracerTimingEnabled,
+] as const;
+
 /** For operations that must not be cut short by their caller. */
 const uninterrupted = (): Operation => ({ restore: effect => effect, interrupted: false });
 
@@ -209,9 +250,12 @@ export const makePluginManager = <HostServices = never>(
   Effect.gen(function* () {
     // `Context` is contravariant: once stored, these are only looked up by key.
     const hostServices: Context.Context<never> = options.services ?? Context.empty();
-    // The References of the fiber making the manager (config, logger, tracer, clock), minus what
-    // each plugin gets of its own.
-    const runtime: Context.Context<never> = Context.omit(Scope.Scope, Plugin)(yield* Effect.context<never>());
+    // Only the References of the fiber making the manager (config, logger, tracer, clock), never
+    // its services: a plugin reaches nothing it does not list in `requires`.
+    const runtime: Context.Context<never> = Context.pick(
+      ...RUNTIME_REFERENCES,
+      ...(options.references ?? [])
+    )(yield* Effect.context<never>());
     const entries = new Map<string, Entry>();
     const cleanups = new Set<Cleanup>();
     const lock = yield* Semaphore.make(1);
@@ -332,16 +376,11 @@ export const makePluginManager = <HostServices = never>(
     /** Starts a cleanup in the background, tracked until it ends (even if its plugin is forgotten). */
     const startCleanup = (entry: Entry, effect: Effect.Effect<unknown, unknown>) =>
       Effect.gen(function* () {
-        const tracking: { cleanup?: Cleanup; done: boolean } = { done: false };
+        // `forkDetach` never starts the fiber synchronously: the record is in the set before the
+        // cleanup can end and remove it.
+        const record: { cleanup?: Cleanup } = {};
         const fiber = yield* Effect.forkDetach(
-          inRuntime(effect).pipe(
-            Effect.ensuring(
-              Effect.sync(() => {
-                tracking.done = true;
-                if (tracking.cleanup) cleanups.delete(tracking.cleanup);
-              })
-            )
-          )
+          inRuntime(effect).pipe(Effect.ensuring(Effect.sync(() => record.cleanup && cleanups.delete(record.cleanup))))
         );
         const cleanup: Cleanup = {
           pluginId: entry.definition.id,
@@ -349,10 +388,8 @@ export const makePluginManager = <HostServices = never>(
           fiber,
           expired: false,
         };
-        if (!tracking.done) {
-          tracking.cleanup = cleanup;
-          cleanups.add(cleanup);
-        }
+        record.cleanup = cleanup;
+        cleanups.add(cleanup);
         return cleanup;
       });
 
@@ -386,7 +423,6 @@ export const makePluginManager = <HostServices = never>(
         const cleanup = yield* startCleanup(entry, Scope.close(scope, exit));
         const outcome = yield* Effect.timeoutOption(Fiber.await(cleanup.fiber), disableTimeout);
         if (Option.isNone(outcome)) {
-          cleanup.expired = true;
           entry.log.error("plugin release still running in the background", {
             timeout: Duration.format(disableTimeout),
           });
@@ -531,9 +567,11 @@ export const makePluginManager = <HostServices = never>(
         if (typeof candidate !== "object" || candidate === null) {
           return yield* new InvalidPlugin({ id: String(candidate), reason: "a plugin definition must be an object" });
         }
-        const id = typeof definition.id === "string" ? definition.id : String(definition.id);
+        const id = String(definition.id);
         const invalid = (reason: string) => new InvalidPlugin({ id, reason });
-        if (!isPluginId(id)) return yield* invalid("the id must be kebab-case");
+        if (typeof definition.id !== "string" || !isPluginId(definition.id)) {
+          return yield* invalid("the id must be a kebab-case string");
+        }
         if (typeof definition.name !== "string") return yield* invalid("the name must be a string");
         for (const field of ["requires", "provides"] as const) {
           const keys: unknown = definition[field];
@@ -594,7 +632,7 @@ export const makePluginManager = <HostServices = never>(
             const previous = entry.definition;
             const wasRunning = entry.state === "enabled";
             const wasWaiting = entry.state === "waiting";
-            const { wanted } = entry;
+            const { wanted, suspendedBy } = entry;
             yield* disableEntry(entry, { suspendedBy: id });
             entry.definition = definition;
             // A plugin does not wait for itself: its own suspension ends with the swap.
@@ -603,6 +641,7 @@ export const makePluginManager = <HostServices = never>(
             if (!wasRunning) {
               // A waiting plugin keeps waiting, now for the services the new version requires.
               if (wasWaiting && wanted) {
+                setState(entry, "waiting", suspendedBy === undefined ? {} : { suspendedBy });
                 yield* enableEntry(entry, op);
                 yield* startWaiting(op);
               }
@@ -616,7 +655,13 @@ export const makePluginManager = <HostServices = never>(
                       .map(key => `"${key}"`)
                       .join(", ")}`
                   : (entry.failure?.message ?? "it failed");
+              // The previous version only comes back once the new one has fully stopped.
+              yield* awaitCleanups(cleanup => cleanup.pluginId === id, entry.log);
               entry.definition = previous;
+              if ([...cleanups].some(cleanup => cleanup.pluginId === id)) {
+                fail(entry, "error", "the new version is still stopping; enable the plugin again once it has");
+                return yield* new ReplaceFailed({ id, reason, restored: false });
+              }
               setState(entry, "registered");
               yield* enableEntry(entry, op);
               yield* startWaiting(op);

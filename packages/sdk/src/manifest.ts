@@ -23,7 +23,10 @@ const isPackagePath = (path: string): boolean =>
   !path.includes("\\") &&
   !path.startsWith("/") &&
   !/^[a-z][a-z0-9+.-]*:/i.test(path) &&
-  !path.split("/").includes("..");
+  !path.split("/").includes("..") &&
+  // Readers may resolve paths as URLs: no encoded segments, queries, fragments or control characters.
+  !/[%?#]/.test(path) &&
+  ![...path].some(character => (character.codePointAt(0) ?? 0) < 0x20 || character === "\u007f");
 
 const PackagePath = Schema.NonEmptyString.check(
   Schema.makeFilter(isPackagePath, { expected: "a relative path inside the package" })
@@ -65,6 +68,10 @@ const Outer = Schema.Struct({
   ntplatform: Schema.Unknown,
 });
 const strict = { onExcessProperty: "error" } as const;
+
+/** The manifest schema as a JSON Schema, strict like the decoders. */
+export const pluginManifestJsonSchema = () =>
+  Schema.toJsonSchemaDocument(PluginManifest, { onExcessProperty: "error" });
 
 export const decodePluginPackage = (input: unknown): Effect.Effect<PluginPackage, Schema.SchemaError> =>
   Effect.gen(function* () {

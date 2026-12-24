@@ -51,7 +51,8 @@ export interface PluginDefinition {
 }
 
 /** A plugin id: kebab-case, starting with a letter. It is also a URL segment. */
-export const PLUGIN_ID_PATTERN = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+// The `u` flag lets Effect Schema carry the pattern into generated JSON Schemas.
+export const PLUGIN_ID_PATTERN = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/u;
 
 /** Longest plugin id accepted. */
 export const PLUGIN_ID_MAX_LENGTH = 64;
