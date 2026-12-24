@@ -1,16 +1,18 @@
-import tailwindcss from "@tailwindcss/vite";
+import { fileURLToPath } from "node:url";
+import { pluginLayers } from "@neotamia/ntplatform-dashboard/layers";
 
 export default defineNuxtConfig({
+  // The dashboard layer first, so it takes precedence over the plugin layers found among this app's
+  // dependencies (and in NTPLATFORM_PLUGINS_DIR when set). Rebuild the app after changing plugins.
+  extends: [
+    "@neotamia/ntplatform-dashboard",
+    ...pluginLayers({
+      rootDir: fileURLToPath(new URL(".", import.meta.url)),
+      pluginsDir: process.env.NTPLATFORM_PLUGINS_DIR,
+    }),
+  ],
   compatibilityDate: "2026-08-23",
-  css: ["~/assets/css/main.css"],
-  devtools: { enabled: false },
   nitro: { preset: "bun" },
-  runtimeConfig: {
-    apiBaseUrl: process.env.NUXT_API_BASE_URL ?? "http://localhost:8080",
-    public: {
-      apiBaseUrl: process.env.NUXT_PUBLIC_API_BASE_URL ?? "http://localhost:8080",
-    },
-  },
   routeRules: {
     "/**": {
       headers: {
@@ -22,8 +24,5 @@ export default defineNuxtConfig({
       },
     },
   },
-  // Type checking runs in `bun run typecheck` (bun check + @vue/content-mapper): Nuxt's built-in
-  // checker uses vue-tsc, which cannot run on TypeScript 7.
   typescript: { strict: true, typeCheck: false },
-  vite: { plugins: [tailwindcss()] },
 });

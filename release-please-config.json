@@ -67,6 +67,10 @@
       "component": "core",
       "release-type": "node"
     },
+    "packages/dashboard": {
+      "component": "dashboard",
+      "release-type": "node"
+    },
     "packages/database": {
       "component": "database",
       "release-type": "node"

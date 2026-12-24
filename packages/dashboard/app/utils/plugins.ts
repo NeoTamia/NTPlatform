@@ -1,0 +1,98 @@
+// Admin API contract for plugins (`/api/v1/plugins`). Kept free of Nuxt globals so it can be
+// unit tested on its own.
+
+/** `migrating` arrives with the plugin database work; the dashboard already shows it. */
+export const pluginStates = [
+  "registered",
+  "enabling",
+  "migrating",
+  "enabled",
+  "waiting",
+  "disabled",
+  "failed",
+] as const;
+
+export type PluginState = (typeof pluginStates)[number];
+
+/** Why a plugin is `failed`. `migration` arrives with the plugin database work. */
+export const failureReasons = ["error", "timeout", "interrupted", "contract", "cycle", "migration"] as const;
+
+export type FailureReason = (typeof failureReasons)[number];
+
+export interface PluginFailure {
+  readonly reason: FailureReason;
+  readonly message: string;
+}
+
+export interface PluginStatus {
+  readonly id: string;
+  readonly name: string;
+  readonly state: PluginState;
+  /** Set when the plugin is `failed`. */
+  readonly failure?: PluginFailure;
+  /** Set when the plugin is `waiting`: the required services that are not available yet. */
+  readonly waitingFor?: readonly string[];
+  /** Set when a `waiting` plugin was running until this provider was disabled or unregistered. */
+  readonly suspendedBy?: string;
+}
+
+export type PluginAction = "enable" | "disable";
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
+
+const isOneOf = <const T extends string>(values: readonly T[], value: unknown): value is T =>
+  values.some(candidate => candidate === value);
+
+const isFailure = (value: unknown): value is PluginFailure =>
+  isRecord(value) && isOneOf(failureReasons, value.reason) && typeof value.message === "string";
+
+const isStringList = (value: unknown): value is readonly string[] =>
+  Array.isArray(value) && value.every(entry => typeof entry === "string");
+
+export function isPluginStatus(value: unknown): value is PluginStatus {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    typeof value.name === "string" &&
+    isOneOf(pluginStates, value.state) &&
+    (value.failure === undefined || isFailure(value.failure)) &&
+    (value.waitingFor === undefined || isStringList(value.waitingFor)) &&
+    (value.suspendedBy === undefined || typeof value.suspendedBy === "string")
+  );
+}
+
+/** Short label for a failure reason; the failure message gives the detail. */
+export function failureLabel(reason: FailureReason): string {
+  switch (reason) {
+    case "error":
+      return "Startup error";
+    case "timeout":
+      return "Startup timed out";
+    case "interrupted":
+      return "Startup interrupted";
+    case "contract":
+      return "Missing provided services";
+    case "cycle":
+      return "Dependency cycle";
+    case "migration":
+      return "Migration failed";
+  }
+}
+
+/** True while the host is bringing the plugin up: no action can be taken on it. */
+export function isPluginBusy(state: PluginState): boolean {
+  return state === "enabling" || state === "migrating";
+}
+
+/**
+ * The action a toggle performs for a plugin in this state. A `waiting` plugin is already wanted:
+ * it starts by itself when its services arrive, so the only action left is to disable it.
+ */
+export function pluginActionFor(state: PluginState): PluginAction {
+  return state === "enabled" || state === "waiting" || isPluginBusy(state) ? "disable" : "enable";
+}
+
+/** What the dashboard shows before the API answers: the state an action is heading to. */
+export function optimisticStatus(plugin: PluginStatus, action: PluginAction): PluginStatus {
+  return { id: plugin.id, name: plugin.name, state: action === "enable" ? "enabling" : "disabled" };
+}

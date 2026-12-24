@@ -12,30 +12,21 @@
     "typecheck": "bun --bun nuxt prepare && bun check --runExternalCode"
   },
   "dependencies": {
-    "@lucide/vue": "catalog:",
-    "@neotamia/ntplatform-contracts": "workspace:*",
-    "class-variance-authority": "catalog:",
-    "clsx": "catalog:",
+    "@neotamia/ntplatform-dashboard": "workspace:*",
     "nuxt": "catalog:",
-    "reka-ui": "catalog:",
-    "tailwind-merge": "catalog:",
-    "typebox": "catalog:",
     "vue": "catalog:",
     "vue-router": "catalog:"
   },
   "devDependencies": {
     "@neotamia/ntplatform-config": "workspace:*",
-    "@neotamia/ntplatform-database": "workspace:*",
     "@neotamia/nook-run": "catalog:",
     "@nuxt/test-utils": "catalog:",
     "@playwright/test": "catalog:",
-    "@tailwindcss/vite": "catalog:",
     "@types/bun": "catalog:",
     "@typescript/native": "catalog:",
     "@vue/content-mapper": "catalog:",
     "@vue/test-utils": "catalog:",
     "happy-dom": "catalog:",
-    "tailwindcss": "catalog:",
     "typescript": "catalog:vue-compiler",
     "vitest": "catalog:"
   }

@@ -1,0 +1,36 @@
+{
+  "name": "@neotamia/ntplatform-dashboard",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Nuxt layer with the NTPlatform dashboard shell, the plugin admin pages and plugin layer discovery.",
+  "type": "module",
+  "exports": {
+    ".": "./nuxt.config.ts",
+    "./layers": "./src/layers.ts"
+  },
+  "scripts": {
+    "test:coverage": "bun test --coverage tests/unit",
+    "test:unit": "bun test tests/unit",
+    "typecheck": "bun --bun nuxt prepare && bun check --runExternalCode && bun check -p tsconfig.node.json"
+  },
+  "dependencies": {
+    "@casl/ability": "catalog:",
+    "@casl/vue": "catalog:",
+    "@iconify-json/lucide": "catalog:",
+    "@nuxt/ui": "catalog:",
+    "tailwindcss": "catalog:",
+    "vue": "catalog:",
+    "vue-router": "catalog:"
+  },
+  "peerDependencies": {
+    "nuxt": "catalog:"
+  },
+  "devDependencies": {
+    "@neotamia/ntplatform-config": "workspace:*",
+    "@types/bun": "catalog:",
+    "@typescript/native": "catalog:",
+    "@vue/content-mapper": "catalog:",
+    "nuxt": "catalog:",
+    "typescript": "catalog:vue-compiler"
+  }
+}
