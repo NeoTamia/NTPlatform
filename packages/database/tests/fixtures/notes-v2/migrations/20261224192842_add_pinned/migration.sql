@@ -1,0 +1,1 @@
+ALTER TABLE "plugin_notes"."entries" ADD COLUMN "pinned" boolean DEFAULT false NOT NULL;
