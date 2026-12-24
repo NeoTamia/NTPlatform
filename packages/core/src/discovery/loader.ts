@@ -153,7 +153,16 @@ interface Installed {
    * tell a change of its code from a write that leaves it as it was.
    */
   readonly files: ReadonlyMap<string, string>;
+  /**
+   * Modules of newer versions that failed to start and may still be stopping in the background:
+   * released with this version, once their release had time to finish.
+   */
+  readonly retired: readonly LoadedModule[];
 }
+
+/** Releases a version's modules and those of the versions it outlived. */
+const releaseAll = (entry: Installed): Effect.Effect<void> =>
+  Effect.forEach([entry.module, ...entry.retired], module => module.release, { discard: true });
 
 /** What the manifest tells about a package, before any of its code runs. */
 type Candidate = Omit<InstalledPackage, "name">;
@@ -263,7 +272,7 @@ export const makePluginLoader = (
         );
         return {
           definition,
-          installed: { package: { ...candidate, name: definition.name }, module, files: new Map(digests) },
+          installed: { package: { ...candidate, name: definition.name }, module, files: new Map(digests), retired: [] },
         };
       });
 
@@ -311,24 +320,23 @@ export const makePluginLoader = (
         const previous = yield* Effect.option(manager.status(id));
         // Validated before anything stops; on any failure the previous version keeps running.
         yield* manager.replace(id, loaded.definition).pipe(
-          Effect.tapError(error =>
-            Effect.andThen(
-              loaded.installed.module.release,
-              Effect.sync(() => {
-                // The manager still holds the previous definition, so its modules stay loaded. The
-                // reason is the plugin's own error: it goes to `failures`, not to the log.
-                if (error instanceof ReplaceFailed && !error.restored) {
-                  log.error("plugin upgrade failed and the previous version did not restart", {
-                    plugin: id,
-                    path: candidate.path,
-                  });
-                }
-              })
-            )
-          )
+          Effect.tapError(error => {
+            if (!(error instanceof ReplaceFailed) || error.restored) return loaded.installed.module.release;
+            // The manager holds the previous definition again, so its modules stay loaded. The new
+            // version may still be stopping: its modules stay until the next upgrade or uninstall,
+            // so that its release is not cut short. The reason is the plugin's own error: it goes
+            // to `failures`, not to the log.
+            return Effect.sync(() => {
+              installed.set(id, { ...current, retired: [...current.retired, loaded.installed.module] });
+              log.error("plugin upgrade failed and the previous version did not restart", {
+                plugin: id,
+                path: candidate.path,
+              });
+            });
+          })
         );
         installed.set(id, loaded.installed);
-        yield* current.module.release;
+        yield* releaseAll(current);
         failures.delete(candidate.path);
         // `replace` restarts only a running plugin; a failed one gets another chance with new code.
         if (Option.isSome(previous) && previous.value.state === "failed") yield* Effect.ignore(manager.enable(id));
@@ -342,7 +350,7 @@ export const makePluginLoader = (
         if (!current) return yield* new UnknownPlugin({ id });
         yield* Effect.ignore(manager.unregister(id));
         installed.delete(id);
-        yield* current.module.release;
+        yield* releaseAll(current);
         log.info("plugin uninstalled", { plugin: id, path: current.package.path });
       });
 

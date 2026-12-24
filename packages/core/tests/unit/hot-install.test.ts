@@ -170,6 +170,33 @@ describe("upgrade", () => {
     expect(events.at(-1)).toBe("greeter open hello");
   });
 
+  test("keeps the modules of a new version that is still stopping until the plugin is uninstalled", async () => {
+    await writeGreeter("hello");
+    const { events, run, state } = await setup({}, { disableTimeout: "50 millis" });
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    // The new version fails to start, and its release outlives the manager's disable timeout.
+    await writePackage(join(paths.plugins, "greeter"), {
+      "src/plugin.ts": `${ticker("stoppingTicks")}\n${greeterSource({
+        enable: `yield* Effect.addFinalizer(() => Effect.andThen(Effect.sleep("200 millis"), Effect.sync(() => probe.record("stopped"))));
+        yield* Effect.fail(new Error("no config"));`,
+      })}`,
+    });
+
+    expect(await run(loader => Effect.flip(loader.upgrade("greeter")))).toMatchObject({
+      _tag: "ReplaceFailed",
+      restored: false,
+    });
+    expect(await state("greeter")).toBe("failed");
+    // Its modules were not released under its running release.
+    expect(await stopped("stoppingTicks")).toBe(false);
+    await Bun.sleep(250);
+    expect(events).toContain("stopped");
+
+    await run(loader => loader.uninstall("greeter"));
+    expect(await stopped("stoppingTicks")).toBe(true);
+  });
+
   test("reports clearly an upgrade after which the previous version did not restart either", async () => {
     // The previous version fails on its second start, so the rollback cannot bring it back.
     await writePackage(join(paths.plugins, "once"), {

@@ -14,7 +14,7 @@ import {
 } from "@neotamia/ntplatform-core/discovery";
 import { BunPluginLoaderPorts } from "@neotamia/ntplatform-core/discovery/bun";
 import type { Logger } from "@neotamia/ntplatform-sdk";
-import { Context, Effect, Exit, Option, Scope } from "effect";
+import { Context, type Duration, Effect, Exit, Option, Scope } from "effect";
 
 /** Host service the fixture plugins report to. They declare the same key, as an external plugin would. */
 export class Probe extends Context.Service<Probe, { readonly record: (event: string) => void }>()("test/Probe") {}
@@ -155,7 +155,10 @@ export interface LogLine {
 }
 
 /** A manager and a loader on Bun's filesystem, with the probe as host service. */
-export async function setup(options: Partial<PluginLoaderOptions> = {}) {
+export async function setup(
+  options: Partial<PluginLoaderOptions> = {},
+  { disableTimeout = "1 second" }: { readonly disableTimeout?: Duration.Input } = {}
+) {
   const events: string[] = [];
   const logs: LogLine[] = [];
   const capture = (level: LogLine["level"]) => (message: string, data?: Readonly<Record<string, unknown>>) =>
@@ -166,7 +169,7 @@ export async function setup(options: Partial<PluginLoaderOptions> = {}) {
     makePluginManager({
       services: Context.make(Probe, { record: event => events.push(event) }),
       logger: () => silent,
-      disableTimeout: "1 second",
+      disableTimeout,
     })
   );
   const loader = await Effect.runPromise(
