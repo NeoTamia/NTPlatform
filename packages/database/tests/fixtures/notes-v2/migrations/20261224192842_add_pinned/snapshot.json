@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "6739353d-0230-436b-a884-71bf9b7cf8a4",
+  "prevIds": [
+    "78c0fef8-562a-4be2-a095-b0e952083aa4"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "plugin_notes",
+        "entries",
+        "pinned"
+      ],
+      "writes": [
+        "s|col|plugin_notes.entries.pinned",
+        "n|col|plugin_notes.entries.pinned",
+        "e|col|plugin_notes.entries.pinned"
+      ],
+      "reads": [
+        "n|tbl|plugin_notes.entries",
+        "n|sch|plugin_notes"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "plugin_notes",
+        "table": "entries",
+        "name": "pinned",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

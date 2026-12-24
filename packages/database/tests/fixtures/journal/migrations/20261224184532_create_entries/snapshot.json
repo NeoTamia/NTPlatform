@@ -1,0 +1,90 @@
+{
+  "type": "base",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "b4f1a5f6-2c37-4ea8-a515-e5dbe07dd535",
+  "prevIds": [
+    "00000000-0000-0000-0000-000000000000"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_schema",
+      "statementTarget": [
+        "schema",
+        "plugin_journal"
+      ],
+      "writes": [
+        "s|sch|plugin_journal",
+        "n|sch|plugin_journal",
+        "e|sch|plugin_journal"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "plugin_journal",
+        "entries"
+      ],
+      "writes": [
+        "s|tbl|plugin_journal.entries",
+        "n|tbl|plugin_journal.entries",
+        "e|tbl|plugin_journal.entries",
+        "n|rel|plugin_journal.entries",
+        "n|type|plugin_journal.entries",
+        "n|rel|plugin_journal.entries_pkey"
+      ],
+      "reads": [
+        "n|sch|plugin_journal"
+      ]
+    }
+  ],
+  "ddl": [
+    {
+      "name": "plugin_journal",
+      "entityType": "schemas"
+    },
+    {
+      "schema": "plugin_journal",
+      "name": "entries",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "plugin_journal",
+      "table": "entries",
+      "name": "id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "plugin_journal",
+      "table": "entries",
+      "name": "body",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "plugin_journal",
+      "table": "entries",
+      "name": "entries_pkey",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    }
+  ]
+}

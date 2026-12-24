@@ -22,7 +22,8 @@
  *
  * @module
  */
-import { Plugin, isPluginId, type Logger, type PluginDefinition } from "@neotamia/ntplatform-sdk";
+import { isAbsolute } from "node:path";
+import { Plugin, isPluginId, pluginSchemaName, type Logger, type PluginDefinition } from "@neotamia/ntplatform-sdk";
 import {
   Cause,
   Clock,
@@ -43,8 +44,9 @@ import {
   Semaphore,
   Tracer,
 } from "effect";
+import { MigrationLocked, PluginMigrator } from "./migrator";
 
-export type PluginState = "registered" | "enabling" | "enabled" | "waiting" | "disabled" | "failed";
+export type PluginState = "registered" | "migrating" | "enabling" | "enabled" | "waiting" | "disabled" | "failed";
 
 /** Why a plugin is `failed`. */
 export type FailureReason =
@@ -52,12 +54,24 @@ export type FailureReason =
   | "error"
   /** `enable` did not finish within `enableTimeout`. */
   | "timeout"
-  /** The caller was interrupted while `enable` was running. `enableAll` retries it. */
+  /** The caller was interrupted while `enable` or the migrations were running. `enableAll` retries it. */
   | "interrupted"
   /** `enable` did not return a `Context` with every service the plugin lists in `provides`. */
   | "contract"
   /** The plugin requires, directly or not, a service that only it can bring. */
-  | "cycle";
+  | "cycle"
+  /** The plugin's migrations failed, or the host has no migrator to run them. */
+  | "migration"
+  /** Another host was still migrating the plugin when the wait for it ran out. `enableAll` retries it. */
+  | "locked"
+  /**
+   * The migrations outlived `migrationTimeout`. They are never interrupted and go on in the
+   * background; `enableAll` retries the plugin, which then waits for them.
+   */
+  | "pending";
+
+/** Failures that a later `enableAll` retries, because they say nothing about the plugin itself. */
+const RETRYABLE: ReadonlySet<FailureReason> = new Set(["interrupted", "locked", "pending"]);
 
 export interface PluginFailure {
   readonly reason: FailureReason;
@@ -140,6 +154,13 @@ export interface PluginManagerOptions<HostServices = never> {
    * fiber that makes the manager, so provide them around it (with `Layer.provide`).
    */
   readonly references?: readonly Context.Key<never, unknown>[];
+  /**
+   * How long a plugin's migrations may run before the plugin fails as `pending`. Migrations are never
+   * interrupted once started: past the timeout they finish in the background, and the next enable
+   * of the plugin waits for them, at most `disableTimeout` (the migrator's own lock covers the
+   * rest). Defaults to 5 minutes.
+   */
+  readonly migrationTimeout?: Duration.Input;
 }
 
 export interface PluginManagerShape {
@@ -155,6 +176,12 @@ export interface PluginManagerShape {
    * service another plugin requires. A running plugin is restarted with it; if the new version
    * does not start, the previous one is put back and restarted, and the operation fails with
    * `ReplaceFailed`. Never interruptible.
+   *
+   * The new version's migrations run before its `enable`, and a failure in them rolls back too.
+   * Migrations that outlive `migrationTimeout` are waited for, once more as long: the new version
+   * goes on if they apply. Past that, the plugin stays on the new version, failed as `pending`.
+   * Migrations only go forward: after a rollback that follows migrations that succeeded, the
+   * previous version runs on the new schema, which must therefore stay compatible with it.
    */
   readonly replace: (
     id: string,
@@ -184,7 +211,10 @@ export interface PluginManagerShape {
 }
 
 export class PluginManager extends Context.Service<PluginManager, PluginManagerShape>()("ntplatform/PluginManager") {
-  /** The manager is closed (every plugin stopped) when the layer is released. */
+  /**
+   * The manager is closed (every plugin stopped) when the layer is released. Provide a
+   * {@link PluginMigrator} to this layer when plugins declare migrations.
+   */
   static layer<HostServices = never>(options: PluginManagerOptions<HostServices> = {}): Layer.Layer<PluginManager> {
     return Layer.effect(
       PluginManager,
@@ -213,6 +243,8 @@ interface Cleanup {
   readonly fiber: Fiber.Fiber<unknown, unknown>;
   /** Waited for `disableTimeout` once already: later operations no longer wait for it. */
   expired: boolean;
+  /** Set for migrations still running: `replace` waits for their outcome before deciding. */
+  readonly migration?: true;
 }
 
 /** State shared by the steps of one lifecycle operation. */
@@ -261,7 +293,9 @@ export const makePluginManager = <HostServices = never>(
     const lock = yield* Semaphore.make(1);
     const enableTimeout = Duration.fromInputUnsafe(options.enableTimeout ?? "10 seconds");
     const disableTimeout = Duration.fromInputUnsafe(options.disableTimeout ?? "10 seconds");
+    const migrationTimeout = Duration.fromInputUnsafe(options.migrationTimeout ?? "5 minutes");
     const logger = options.logger ?? consoleLogger;
+    const migrator = yield* Effect.serviceOption(PluginMigrator);
     let closed = false;
 
     /** One operation at a time, never cancelled halfway (see the module documentation). */
@@ -374,7 +408,7 @@ export const makePluginManager = <HostServices = never>(
     };
 
     /** Starts a cleanup in the background, tracked until it ends (even if its plugin is forgotten). */
-    const startCleanup = (entry: Entry, effect: Effect.Effect<unknown, unknown>) =>
+    const startCleanup = (entry: Entry, effect: Effect.Effect<unknown, unknown>, kind?: { readonly migration: true }) =>
       Effect.gen(function* () {
         // `forkDetach` never starts the fiber synchronously: the record is in the set before the
         // cleanup can end and remove it.
@@ -387,6 +421,7 @@ export const makePluginManager = <HostServices = never>(
           requires: requiredKeys(entry),
           fiber,
           expired: false,
+          ...kind,
         };
         record.cleanup = cleanup;
         cleanups.add(cleanup);
@@ -431,7 +466,97 @@ export const makePluginManager = <HostServices = never>(
         }
       });
 
-    const enableEntry = (entry: Entry, op: Operation): Effect.Effect<void> =>
+    /**
+     * Runs the plugin's migrations, if it declares any, in the `migrating` state and in the host
+     * runtime. They are tracked like a cleanup and never interrupted, so a migration is never cut
+     * halfway: the timeout and an interrupted caller only stop waiting, and the next activation of
+     * the plugin waits for them. Returns whether the plugin may be enabled.
+     */
+    const migrateEntry = (entry: Entry, op: Operation): Effect.Effect<boolean> =>
+      Effect.gen(function* () {
+        const folder = entry.definition.migrations;
+        if (folder === undefined) return true;
+        setState(entry, "migrating");
+        if (Option.isNone(migrator)) {
+          fail(entry, "migration", "declares migrations, but the host has no migrator");
+          return false;
+        }
+        const pluginId = entry.definition.id;
+        // Once nobody waits for the outcome any more, the fiber itself reports it.
+        const watch = { abandoned: false };
+        const migration = migrator.value.migrate({ pluginId, folder, timeout: migrationTimeout }).pipe(
+          Effect.onExit(exit =>
+            Effect.sync(() => {
+              if (!watch.abandoned) return;
+              if (Exit.isSuccess(exit)) entry.log.info("plugin migrations finished in the background");
+              else {
+                entry.log.error("plugin migrations failed in the background", {
+                  error: describe(Cause.squash(exit.cause)),
+                });
+              }
+            })
+          )
+        );
+        const running = yield* startCleanup(entry, Effect.uninterruptible(migration), { migration: true });
+        const outcome = yield* op
+          .restore(Effect.timeoutOption(Fiber.await(running.fiber), migrationTimeout))
+          .pipe(Effect.exit);
+        if (Exit.isFailure(outcome)) {
+          watch.abandoned = true;
+          op.interrupted = true;
+          fail(entry, "interrupted", "the caller was interrupted while the migrations were running");
+          return false;
+        }
+        if (Option.isNone(outcome.value)) {
+          watch.abandoned = true;
+          fail(entry, "pending", `migrations did not finish within ${Duration.format(migrationTimeout)}`);
+          return false;
+        }
+        return settleMigration(entry, outcome.value.value);
+      });
+
+    /** Records the outcome of a plugin's migrations. Returns whether the plugin may be enabled. */
+    const settleMigration = (entry: Entry, exit: Exit.Exit<unknown, unknown>): boolean => {
+      if (Exit.isSuccess(exit)) {
+        entry.log.info("plugin migrated");
+        return true;
+      }
+      const error = Cause.squash(exit.cause);
+      if (error instanceof MigrationLocked) {
+        fail(entry, "locked", `${error.message} after ${Duration.format(error.waited)}; enableAll retries it`);
+      } else {
+        fail(entry, "migration", describe(error));
+      }
+      return false;
+    };
+
+    /**
+     * After a `replace` whose new version outlived `migrationTimeout`: its migrations cannot be
+     * interrupted and will end, so wait for them (at most another `migrationTimeout`) and go on
+     * with the new version if they applied. Past that cap, returns true: the new version stays in
+     * place, failed as `pending`, since its migrations may still apply.
+     */
+    const settlePendingMigration = (entry: Entry, op: Operation): Effect.Effect<boolean> =>
+      Effect.gen(function* () {
+        if (entry.state !== "failed" || entry.failure?.reason !== "pending") return false;
+        const pending = [...cleanups].find(cleanup => cleanup.pluginId === entry.definition.id && cleanup.migration);
+        if (!pending) return false;
+        entry.log.info("waiting for the new version's migrations to finish");
+        const done = yield* Effect.timeoutOption(Fiber.await(pending.fiber), migrationTimeout);
+        if (Option.isNone(done)) {
+          const waited = Duration.format(Duration.sum(migrationTimeout, migrationTimeout));
+          fail(entry, "pending", `migrations of the new version did not finish within ${waited}`);
+          return true;
+        }
+        if (settleMigration(entry, done.value)) {
+          setState(entry, "registered");
+          yield* enableEntry(entry, op, { migrate: false });
+        }
+        return false;
+      });
+
+    /** `migrate: false` skips the migrations, for a version whose migrations already ran. */
+    const enableEntry = (entry: Entry, op: Operation, { migrate = true } = {}): Effect.Effect<void> =>
       Effect.gen(function* () {
         if (op.interrupted || entry.state === "enabled") return;
         // An interruption that arrived outside the waits stops here, before anything starts.
@@ -451,6 +576,7 @@ export const makePluginManager = <HostServices = never>(
         }
 
         yield* awaitCleanups(cleanup => cleanup.pluginId === entry.definition.id, entry.log);
+        if (migrate && !(yield* migrateEntry(entry, op))) return;
         setState(entry, "enabling");
         const scope = yield* Scope.make();
         // `definePlugin` checked at compile time that `enable` only needs Scope, Plugin and the
@@ -580,6 +706,15 @@ export const makePluginManager = <HostServices = never>(
           }
         }
         if (!Effect.isEffect(definition.enable)) return yield* invalid("enable must be an Effect");
+        const { migrations } = definition;
+        if (migrations !== undefined && (typeof migrations !== "string" || !isAbsolute(migrations))) {
+          return yield* invalid("migrations must be an absolute path");
+        }
+        if (migrations !== undefined) {
+          // Its schema is named after its id: refuse now an id that does not fit, not at enable.
+          const tooLong = yield* Effect.exit(Effect.try(() => pluginSchemaName(id)));
+          if (Exit.isFailure(tooLong)) return yield* invalid("the id is too long for the plugin's database schema");
+        }
         for (const service of definition.provides) {
           const { key } = service;
           if (IMPLICIT_SERVICES.has(key)) return yield* invalid(`"${key}" is reserved to the host`);
@@ -648,6 +783,12 @@ export const makePluginManager = <HostServices = never>(
               return toStatus(entry);
             }
             yield* enableEntry(entry, op);
+            if (yield* settlePendingMigration(entry, op)) {
+              // The old code must not run while the new schema may still be changing.
+              yield* startWaiting(op);
+              const reason = entry.failure?.message ?? "its migrations are still running";
+              return yield* new ReplaceFailed({ id, reason, restored: false });
+            }
             if (entry.state !== "enabled") {
               const reason =
                 entry.state === "waiting"
@@ -663,7 +804,8 @@ export const makePluginManager = <HostServices = never>(
                 return yield* new ReplaceFailed({ id, reason, restored: false });
               }
               setState(entry, "registered");
-              yield* enableEntry(entry, op);
+              // The previous version's migrations ran when it was enabled.
+              yield* enableEntry(entry, op, { migrate: false });
               yield* startWaiting(op);
               return yield* new ReplaceFailed({ id, reason, restored: toStatus(entry).state === "enabled" });
             }
@@ -698,7 +840,8 @@ export const makePluginManager = <HostServices = never>(
       enableAll: serialized(op =>
         Effect.gen(function* () {
           const candidates = ordered().filter(
-            entry => entry.wanted && (entry.state !== "failed" || entry.failure?.reason === "interrupted")
+            entry =>
+              entry.wanted && (entry.state !== "failed" || (entry.failure && RETRYABLE.has(entry.failure.reason)))
           );
           yield* Effect.forEach(candidates, entry => enableEntry(entry, op), { discard: true });
           yield* startWaiting(op);
