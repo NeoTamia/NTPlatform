@@ -147,11 +147,54 @@ describe("upgrade", () => {
     expect(events.at(-1)).toBe("listener heard fixed");
   });
 
-  test("a provider that no longer provides a service leaves its dependents waiting", async () => {
-    const { run, state } = await running({ listener: true });
+  test("refuses a version that drops a service another plugin requires", async () => {
+    const { events, run, state } = await running({ listener: true });
     await writeGreeter("solo", { provides: false });
-    await run(loader => loader.upgrade("greeter"));
-    expect(await state("listener")).toBe("waiting");
+    expect(await run(loader => Effect.flip(loader.upgrade("greeter")))).toMatchObject({ _tag: "InvalidPlugin" });
+    expect(await state("greeter")).toBe("enabled");
+    expect(await state("listener")).toBe("enabled");
+    expect(events).toEqual(["greeter open hello", "listener heard hello"]);
+  });
+
+  test("rolls back a version that would wait for a missing service", async () => {
+    const { events, run, state } = await running();
+    await writeFile(
+      greeterFile("plugin.ts"),
+      greeterSource().replace("requires: [Probe]", 'requires: [Probe, Context.Service()("test/Missing")]')
+    );
+    expect(await run(loader => Effect.flip(loader.upgrade("greeter")))).toMatchObject({
+      _tag: "ReplaceFailed",
+      restored: true,
+    });
+    expect(await state("greeter")).toBe("enabled");
+    expect(events.at(-1)).toBe("greeter open hello");
+  });
+
+  test("reports clearly an upgrade after which the previous version did not restart either", async () => {
+    // The previous version fails on its second start, so the rollback cannot bring it back.
+    await writePackage(join(paths.plugins, "once"), {
+      "package.json": manifest("once"),
+      "src/plugin.ts": recorder("once", {
+        prelude: "let starts = 0;",
+        body: 'if (++starts > 1) yield* Effect.fail(new Error("only once"));',
+      }),
+    });
+    const { logs, run, state } = await setup();
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    await writePackage(join(paths.plugins, "once"), {
+      "src/plugin.ts": recorder("once", { body: 'yield* Effect.fail(new Error("broken"));' }),
+    });
+
+    const error = await run(loader => Effect.flip(loader.upgrade("once")));
+    expect(error).toMatchObject({ _tag: "ReplaceFailed", restored: false });
+    expect(await state("once")).toBe("failed");
+    expect(logs).toContainEqual({
+      level: "error",
+      message: "plugin upgrade failed and the previous version did not restart",
+      data: { plugin: "once", path: join(paths.plugins, "once") },
+    });
+    expect((await run(loader => loader.failures))[0]?.error.message).toContain("did not restart either");
   });
 
   test("refuses a package whose manifest now declares another id", async () => {

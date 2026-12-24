@@ -75,12 +75,13 @@ describe("discovery", () => {
       "package.json": manifest("impostor"),
       "src/plugin.ts": recorder("someone-else"),
     });
-    await writePackage(join(plugins, "escapes"), {
-      "package.json": JSON.stringify({
-        name: "escapes",
-        ntplatform: { id: "escapes", plugin: "../good/src/plugin.ts" },
-      }),
+    await writePackage(join(plugins, "climbs"), {
+      "package.json": JSON.stringify({ name: "climbs", ntplatform: { id: "climbs", plugin: "../good/src/plugin.ts" } }),
     });
+    // The manifest schema cannot see a symbolic link that leads out of the package.
+    await writePackage(join(plugins, "escapes"), { "package.json": manifest("escapes") });
+    await mkdir(join(plugins, "escapes", "src"));
+    await symlink(join(plugins, "good", "src", "plugin.ts"), join(plugins, "escapes", "src", "plugin.ts"));
     // `"plugin": "."` would import the directory, which `main` sends outside the package.
     await writePackage(join(paths.tmp, "elsewhere"), { "evil.ts": `Reflect.set(globalThis, "${marker}", true);` });
     await writePackage(join(plugins, "dot"), {
@@ -100,14 +101,15 @@ describe("discovery", () => {
     );
     expect(failures).toMatchObject({
       "bad-export": { name: "InvalidPluginExport", message: expect.stringContaining("is not a plugin definition") },
-      "bad-manifest": { name: "InvalidManifest", message: expect.stringContaining("kebab-case plugin id") },
+      "bad-manifest": { name: "InvalidManifest", message: expect.stringContaining('at ["id"]') },
+      climbs: { name: "InvalidManifest", message: expect.stringContaining("a relative path inside the package") },
       throws: { name: "ImportFailed" },
       impostor: { name: "InvalidPluginExport", message: expect.stringContaining('exports plugin "someone-else"') },
       escapes: { name: "InvalidManifest", message: expect.stringContaining("outside the package") },
       dot: { name: "InvalidManifest", message: expect.stringContaining("must be a file") },
       stray: { name: "InvalidManifest", message: expect.stringContaining("package.json is missing") },
     });
-    expect(report.failed).toHaveLength(7);
+    expect(report.failed).toHaveLength(8);
     expect(Reflect.get(globalThis, marker)).toBeUndefined();
     expect(await state("good")).toBe("registered");
   });

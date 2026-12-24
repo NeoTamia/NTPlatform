@@ -41,7 +41,7 @@ import {
   type InvalidPlugin,
   PluginManager,
   type PluginStatus,
-  type ReplaceFailed,
+  ReplaceFailed,
   type ServiceConflict,
   UnknownPlugin,
 } from "../manager";
@@ -310,7 +310,23 @@ export const makePluginLoader = (
         const loaded = yield* load(candidate);
         const previous = yield* Effect.option(manager.status(id));
         // Validated before anything stops; on any failure the previous version keeps running.
-        yield* manager.replace(id, loaded.definition).pipe(Effect.tapError(() => loaded.installed.module.release));
+        yield* manager.replace(id, loaded.definition).pipe(
+          Effect.tapError(error =>
+            Effect.andThen(
+              loaded.installed.module.release,
+              Effect.sync(() => {
+                // The manager still holds the previous definition, so its modules stay loaded. The
+                // reason is the plugin's own error: it goes to `failures`, not to the log.
+                if (error instanceof ReplaceFailed && !error.restored) {
+                  log.error("plugin upgrade failed and the previous version did not restart", {
+                    plugin: id,
+                    path: candidate.path,
+                  });
+                }
+              })
+            )
+          )
+        );
         installed.set(id, loaded.installed);
         yield* current.module.release;
         failures.delete(candidate.path);
