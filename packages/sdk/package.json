@@ -5,7 +5,8 @@
   "description": "Public API that every NTPlatform plugin builds against.",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./manifest": "./src/manifest.ts"
   },
   "scripts": {
     "test:coverage": "bun test --coverage tests/unit",
