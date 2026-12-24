@@ -4,13 +4,18 @@
  *
  * @module
  */
-import { Context, Data, type Effect } from "effect";
+import { Context, Data, type Duration, type Effect } from "effect";
 
 /** What the migrator needs to know about a plugin. */
 export interface PluginMigrations {
   readonly pluginId: string;
   /** Absolute path of the folder drizzle-kit generated the plugin's migrations into. */
   readonly folder: string;
+  /**
+   * How long the manager waits for this run (its `migrationTimeout`). A migrator that waits for
+   * another host's run of the same plugin gives up well within it, with {@link MigrationLocked}.
+   */
+  readonly timeout: Duration.Duration;
 }
 
 export class MigrationFailed extends Data.TaggedError("MigrationFailed")<{
@@ -22,12 +27,22 @@ export class MigrationFailed extends Data.TaggedError("MigrationFailed")<{
   }
 }
 
+/** Another run of the same plugin's migrations (on another host) held them longer than the wait. */
+export class MigrationLocked extends Data.TaggedError("MigrationLocked")<{
+  readonly pluginId: string;
+  readonly waited: Duration.Duration;
+}> {
+  override get message(): string {
+    return "another host was still migrating the plugin";
+  }
+}
+
 export interface PluginMigratorShape {
   /**
    * Applies the migrations of the folder the database does not have yet. Running it again, or from
    * several hosts at once, applies each migration once.
    */
-  readonly migrate: (plugin: PluginMigrations) => Effect.Effect<void, MigrationFailed>;
+  readonly migrate: (plugin: PluginMigrations) => Effect.Effect<void, MigrationFailed | MigrationLocked>;
 }
 
 /**

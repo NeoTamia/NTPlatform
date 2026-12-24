@@ -1,13 +1,20 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { PLUGIN_MIGRATIONS_SCHEMA, makePluginDatabase, pluginMigratorLayer, runPluginMigrations } from "@/plugins";
-import { makePluginManager, type PluginManagerShape } from "@neotamia/ntplatform-core";
+import { LockWaitTimeout } from "@/migrations";
+import {
+  PLUGIN_MIGRATIONS_SCHEMA,
+  makePluginDatabase,
+  pluginMigrationLock,
+  pluginMigratorLayer,
+  runPluginMigrations,
+} from "@/plugins";
+import { makePluginManager, type PluginManagerOptions, type PluginManagerShape } from "@neotamia/ntplatform-core";
 import { testDatabaseUrl } from "@neotamia/ntplatform-database/test-support";
-import type { Logger, PluginDefinition } from "@neotamia/ntplatform-sdk";
-import { PluginDatabase, type PluginDb } from "@neotamia/ntplatform-sdk/database";
+import { definePlugin, type Logger, type PluginDefinition } from "@neotamia/ntplatform-sdk";
+import { PluginDatabase, connectPluginDatabase, type PluginDb } from "@neotamia/ntplatform-sdk/database";
 import { sql } from "drizzle-orm";
 import { Context, Effect } from "effect";
 import postgres from "postgres";
-import { brokenPlugin, databasePlugin, migrationsOf, notesV2 } from "../fixtures/plugins";
+import { brokenPlugin, databasePlugin, migrationsOf, notesV2, slowPlugin } from "../fixtures/plugins";
 import * as journal from "../fixtures/journal/schema";
 import * as notes from "../fixtures/notes/schema";
 
@@ -22,18 +29,27 @@ beforeAll(() => {
 });
 
 beforeEach(async () => {
-  const schemas = ["plugin_notes", "plugin_journal", "plugin_broken", PLUGIN_MIGRATIONS_SCHEMA];
-  await client.unsafe(`drop schema if exists ${schemas.map(schema => `"${schema}"`).join(", ")} cascade`);
+  await dropPluginSchemas();
 });
+
+/** Back to a database where no plugin ever migrated. */
+async function dropPluginSchemas() {
+  const schemas = ["plugin_notes", "plugin_journal", "plugin_broken", "plugin_slow", PLUGIN_MIGRATIONS_SCHEMA];
+  await client.unsafe(`drop schema if exists ${schemas.map(schema => `"${schema}"`).join(", ")} cascade`);
+}
 
 afterAll(async () => {
   await client.end();
 });
 
 /** A manager backed by the test database, with the given plugins registered. */
-async function managerWith(plugins: readonly PluginDefinition[]): Promise<PluginManagerShape> {
+async function managerWith(
+  plugins: readonly PluginDefinition[],
+  options: PluginManagerOptions = {}
+): Promise<PluginManagerShape> {
   const manager = await Effect.runPromise(
     makePluginManager({
+      ...options,
       logger: () => silent,
       services: Context.make(PluginDatabase, makePluginDatabase(databaseUrl)),
     }).pipe(Effect.provide(pluginMigratorLayer(databaseUrl)))
@@ -95,7 +111,7 @@ describe("plugin migrations", () => {
     expect(await tablesOf("plugin_notes")).toEqual(["entries"]);
   });
 
-  test("a broken migration leaves the plugin failed and the database untouched", async () => {
+  test("a broken migration leaves the plugin failed, and rolls back what it created", async () => {
     const manager = await managerWith([brokenPlugin]);
     expect(await Effect.runPromise(manager.enable("broken"))).toEqual({
       id: "broken",
@@ -103,8 +119,78 @@ describe("plugin migrations", () => {
       state: "failed",
       failure: { reason: "migration", message: 'migrations failed: type "no_such_type" does not exist' },
     });
-    // The pending migrations run in one transaction: the schema it created was rolled back.
+    // The pending migrations run in one transaction: the schema it created was rolled back. Its
+    // empty migrations table stays, as Drizzle creates it before that transaction.
     expect(await schemaExists("plugin_broken")).toBe(false);
+    expect(await appliedMigrations("plugin_broken")).toEqual([]);
+  });
+
+  test("two plugins run their first migrations in parallel on a fresh database", async () => {
+    for (let attempt = 0; attempt < 10; attempt++) {
+      // oxlint-disable-next-line no-await-in-loop -- each attempt starts from a fresh database.
+      await dropPluginSchemas();
+      // oxlint-disable-next-line no-await-in-loop -- the two runs of one attempt are the parallel part.
+      await Promise.all([
+        runPluginMigrations(databaseUrl, { pluginId: "notes", folder: migrationsOf("notes") }),
+        runPluginMigrations(databaseUrl, { pluginId: "journal", folder: migrationsOf("journal") }),
+      ]);
+    }
+    expect(await tablesOf(PLUGIN_MIGRATIONS_SCHEMA)).toEqual(["plugin_journal", "plugin_notes"]);
+  });
+
+  test("migrations that outlive the timeout finish, and a later enable starts the plugin", async () => {
+    const manager = await managerWith([slowPlugin], { migrationTimeout: "100 millis" });
+    expect(await Effect.runPromise(manager.enable("slow"))).toMatchObject({
+      state: "failed",
+      failure: { reason: "pending" },
+    });
+    // The next enable waits for the run still going on, then finds nothing left to apply.
+    expect(await Effect.runPromise(manager.enable("slow"))).toMatchObject({ state: "enabled" });
+    expect(await appliedMigrations("plugin_slow")).toHaveLength(1);
+    expect(await tablesOf("plugin_slow")).toEqual(["entries"]);
+    await Effect.runPromise(manager.close);
+  });
+
+  test("a host blocked past the lock wait fails as locked, and enableAll retries it", async () => {
+    // Another host holds the lock of the notes migrations.
+    const other = await client.reserve();
+    const [classId, objectId] = pluginMigrationLock("notes");
+    await other`select pg_advisory_lock(${classId}, ${objectId})`;
+    try {
+      const run = runPluginMigrations(databaseUrl, {
+        pluginId: "notes",
+        folder: migrationsOf("notes"),
+        timeout: "200 millis",
+      });
+      await expect(run).rejects.toBeInstanceOf(LockWaitTimeout);
+
+      const manager = await managerWith([databasePlugin("notes")], { migrationTimeout: "200 millis" });
+      expect(await Effect.runPromise(manager.enable("notes"))).toMatchObject({
+        state: "failed",
+        failure: { reason: "locked" },
+      });
+      await other`select pg_advisory_unlock(${classId}, ${objectId})`;
+      await Effect.runPromise(manager.enableAll);
+      expect(await Effect.runPromise(manager.status("notes"))).toMatchObject({ state: "enabled" });
+      await Effect.runPromise(manager.close);
+    } finally {
+      await other`select pg_advisory_unlock_all()`;
+      other.release();
+    }
+  });
+
+  test("a migration fails when the connection holding its lock is lost", async () => {
+    const run = runPluginMigrations(databaseUrl, {
+      pluginId: "notes",
+      folder: migrationsOf("notes"),
+      // Drops the session between the lock and the migrations. Once postgres.js has seen it close,
+      // the next query reconnects silently, on a session that does not hold the lock.
+      onLocked: async pid => {
+        await client`select pg_terminate_backend(${pid})`;
+        await Bun.sleep(100);
+      },
+    });
+    await expect(run).rejects.toThrow("the connection holding the migration lock was lost");
   });
 });
 
@@ -135,6 +221,33 @@ describe("plugin upgrades", () => {
 });
 
 describe("plugin database", () => {
+  test("two connects from one plugin share its pool, whose search_path is only its schema", async () => {
+    const connected: PluginDb[] = [];
+    const plugin = definePlugin({
+      id: "notes",
+      name: "Notes",
+      migrations: migrationsOf("notes"),
+      requires: [PluginDatabase],
+      enable: Effect.gen(function* () {
+        connected.push(yield* connectPluginDatabase, yield* connectPluginDatabase);
+      }),
+    });
+    const manager = await managerWith([plugin]);
+    await Effect.runPromise(manager.enable("notes"));
+    const [first, second] = connected;
+    if (!first || !second) throw new Error("the plugin did not connect");
+    expect(second).toBe(first);
+    expect(await first.execute(sql`show search_path`)).toEqual([{ search_path: "plugin_notes" }]);
+
+    // The pool closes with the plugin, once, and the next enable opens a new one.
+    await Effect.runPromise(manager.disable("notes"));
+    await expect(first.execute(sql`select 1`)).rejects.toThrow();
+    await Effect.runPromise(manager.enable("notes"));
+    expect(connected[2]).not.toBe(first);
+    expect(await connected[2]?.execute(sql`select 1 as one`)).toEqual([{ one: 1 }]);
+    await Effect.runPromise(manager.close);
+  });
+
   test("a plugin reads and writes through its own schema only", async () => {
     let notesDb: PluginDb | undefined;
     let journalDb: PluginDb | undefined;

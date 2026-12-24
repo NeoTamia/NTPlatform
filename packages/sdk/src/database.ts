@@ -7,6 +7,11 @@
  * At runtime the plugin requires {@link PluginDatabase} and opens its connection with
  * {@link connectPluginDatabase}.
  *
+ * The connection's `search_path` holds only the plugin's schema. Types and functions of extensions
+ * installed in `public` (`citext`, `vector`, `pg_trgm`, ...) are therefore not found by their bare
+ * name, in queries or in migrations: qualify them (`public.citext`), or install the extension in
+ * the plugin's schema from one of its migrations.
+ *
  * @example
  * ```ts
  * export const schema = pluginSchema("notes");
@@ -29,17 +34,20 @@
 import type { PgAsyncDatabase, PgQueryResultHKT, PgSchema } from "drizzle-orm/pg-core";
 import { pgSchema } from "drizzle-orm/pg-core";
 import { Context, Effect, type Scope } from "effect";
-import { Plugin } from "./index";
+import { pluginSchemaName, type Plugin } from "./index";
+
+export { pluginSchemaName };
 
 /** Drizzle instance of a plugin. Its unqualified names resolve in the plugin's schema only. */
 export type PluginDb = PgAsyncDatabase<PgQueryResultHKT>;
 
 export interface PluginDatabaseShape {
   /**
-   * Opens the database connection of a plugin. The connection is closed when the scope closes, that
-   * is when the plugin is disabled.
+   * The database of the calling plugin, the one its {@link Plugin} service names: a plugin cannot
+   * ask for another plugin's schema. Every call within the plugin's scope shares one connection
+   * pool, closed when the scope closes, that is when the plugin is disabled.
    */
-  readonly connect: (pluginId: string) => Effect.Effect<PluginDb, never, Scope.Scope>;
+  readonly connect: Effect.Effect<PluginDb, never, Plugin | Scope.Scope>;
 }
 
 /** Host service that gives plugins their database. Plugins list it in `requires`. */
@@ -50,28 +58,10 @@ export class PluginDatabase extends Context.Service<PluginDatabase, PluginDataba
 /** The calling plugin's database, open until the plugin is disabled. */
 export const connectPluginDatabase: Effect.Effect<PluginDb, never, PluginDatabase | Plugin | Scope.Scope> = Effect.gen(
   function* () {
-    const { id } = yield* Plugin;
     const database = yield* PluginDatabase;
-    return yield* database.connect(id);
+    return yield* database.connect;
   }
 );
-
-/** Longest Postgres identifier, in bytes; longer names are truncated, not rejected. */
-const MAX_IDENTIFIER_LENGTH = 63;
-
-/**
- * Postgres schema of a plugin: `plugin_` followed by its id with `_` for `-`. Plugin ids hold no
- * `_`, so two plugins never share a schema.
- *
- * @throws Error when the name would be longer than a Postgres identifier.
- */
-export function pluginSchemaName(pluginId: string): string {
-  const name = `plugin_${pluginId.replaceAll("-", "_")}`;
-  if (name.length > MAX_IDENTIFIER_LENGTH) {
-    throw new Error(`Plugin id "${pluginId}" is too long for a database schema name`);
-  }
-  return name;
-}
 
 /**
  * The plugin's Postgres schema, to declare its tables, enums and views in. Export it from the file

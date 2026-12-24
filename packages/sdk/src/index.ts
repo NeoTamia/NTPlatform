@@ -63,6 +63,25 @@ export const PLUGIN_ID_MAX_LENGTH = 64;
 /** Whether `id` is a valid plugin id: kebab-case, starting with a letter, at most 64 characters. */
 export const isPluginId = (id: string): boolean => id.length <= PLUGIN_ID_MAX_LENGTH && PLUGIN_ID_PATTERN.test(id);
 
+/** Longest Postgres identifier, in bytes: longer names are silently truncated, not rejected. */
+const MAX_IDENTIFIER_BYTES = 63;
+
+/**
+ * Postgres schema of a plugin: `plugin_` followed by its id with `_` for `-`. Plugin ids hold no
+ * `_`, so two plugins never share a schema. A plugin with migrations needs an id short enough for
+ * this name to fit in a Postgres identifier.
+ *
+ * @throws Error when the id is not a plugin id, or the name is longer than a Postgres identifier.
+ */
+export function pluginSchemaName(pluginId: string): string {
+  if (!isPluginId(pluginId)) throw new Error(`Invalid plugin id "${pluginId}": use kebab-case`);
+  const name = `plugin_${pluginId.replaceAll("-", "_")}`;
+  if (new TextEncoder().encode(name).length > MAX_IDENTIFIER_BYTES) {
+    throw new Error(`Plugin id "${pluginId}" is too long for a database schema name (${MAX_IDENTIFIER_BYTES} bytes)`);
+  }
+  return name;
+}
+
 /** `enable` may be omitted only when the plugin provides nothing. */
 type EnableField<
   Requires extends readonly ServiceKey[],
@@ -77,7 +96,8 @@ type EnableField<
  *
  * A plugin with `migrations` has them run by the host, in the `migrating` state, before each enable.
  *
- * @throws Error when the id is not kebab-case or `migrations` is not an absolute path.
+ * @throws Error when the id is not kebab-case, or `migrations` is not an absolute path or comes
+ * with an id too long for a schema name.
  */
 export function definePlugin<
   const Requires extends readonly ServiceKey[] = [],
@@ -96,6 +116,8 @@ export function definePlugin<
   if (migrations !== undefined && !isAbsolute(migrations)) {
     throw new Error(`Invalid migrations folder "${migrations}" of plugin "${definition.id}": use an absolute path`);
   }
+  // A plugin with migrations owns a schema named after its id: check the name fits now.
+  if (migrations !== undefined) pluginSchemaName(definition.id);
   return {
     id: definition.id,
     name: definition.name,
