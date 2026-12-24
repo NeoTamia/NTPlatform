@@ -100,17 +100,32 @@ describe("plugin layer discovery", () => {
     );
   });
 
-  test("refuses a dashboard outside the package, directly or through a link", () => {
+  test("refuses a dashboard path the manifest schema rejects, with the package path", () => {
+    writeHost([]);
+    for (const ntplatform of [
+      { id: "escape", dashboard: "../../outside" },
+      { id: "absolute", dashboard: "/etc" },
+      { id: "typo", dashbord: "./dashboard" },
+      { id: "query", dashboard: "./dashboard?raw" },
+      { id: "encoded", dashboard: "./%2e%2e/outside" },
+      { id: "x".repeat(65), dashboard: "./dashboard" },
+    ]) {
+      rmSync(join(root, "plugins"), { force: true, recursive: true });
+      writePackage(join(root, "plugins", "bad"), { name: "bad", ntplatform }, ["dashboard/nuxt.config.ts"]);
+      expect(() => discoverPluginLayers({ rootDir: host(), pluginsDir: "../plugins" })).toThrow(
+        /plugins\/bad\/package\.json has an invalid "ntplatform" field/
+      );
+    }
+  });
+
+  test("refuses a dashboard that a link points outside the package", () => {
+    // The schema cannot see links: the real path is checked after it.
     writeHost([]);
     mkdirSync(join(root, "outside"));
     writeFileSync(join(root, "outside", "nuxt.config.ts"), "export default {};\n");
-    writePlugin(join(root, "plugins", "escape"), "escape", { dashboard: "../../outside" }, []);
-
-    expect(() => discoverPluginLayers({ rootDir: host(), pluginsDir: "../plugins" })).toThrow("outside the package");
-
-    rmSync(join(root, "plugins", "escape"), { recursive: true });
     writePlugin(join(root, "plugins", "link"), "link", {}, []);
     symlinkSync(join(root, "outside"), join(root, "plugins", "link", "dashboard"));
+
     expect(() => discoverPluginLayers({ rootDir: host(), pluginsDir: "../plugins" })).toThrow("outside the package");
   });
 
