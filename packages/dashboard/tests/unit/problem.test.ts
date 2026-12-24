@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ApiProblem, parseProblem, toProblem } from "../../app/utils/problem";
+import { ApiProblem, describeProblem, parseProblem, toProblem } from "../../app/utils/problem";
 
 describe("problem documents", () => {
   test("reads an RFC 9457 problem document", () => {
@@ -22,6 +22,27 @@ describe("problem documents", () => {
       title: "Plugin failed",
       status: 503,
     });
+  });
+
+  test("keeps the title and detail of a problem without the code extension", () => {
+    expect(parseProblem({ type: "out-of-credit", title: "Out of credit", detail: "Balance is 30." }, 403)).toEqual({
+      type: "out-of-credit",
+      code: "OUT_OF_CREDIT",
+      title: "Out of credit",
+      status: 403,
+      detail: "Balance is 30.",
+    });
+    expect(parseProblem({ type: "https://example.com/probs/x", title: "Gateway down" }, 502)).toMatchObject({
+      code: "HTTP_ERROR",
+      title: "Gateway down",
+    });
+  });
+
+  test("describes a problem with its detail and request id", () => {
+    const problem = { type: "forbidden", code: "FORBIDDEN", title: "Forbidden", status: 403 };
+    expect(describeProblem({ ...problem, detail: "No.", requestId: "7f1c" })).toBe("No. · Request ID: 7f1c");
+    expect(describeProblem({ ...problem, requestId: "7f1c" })).toBe("Request ID: 7f1c");
+    expect(describeProblem(problem)).toBeUndefined();
   });
 
   test("falls back to a generic problem for other bodies", () => {

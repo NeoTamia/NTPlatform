@@ -1,18 +1,15 @@
 import type { AbilitySource } from "../utils/ability";
 
-/** Navigation entry a plugin layer adds to the sidebar, under `ntplatform.plugins.<plugin id>`. */
+/** Sidebar entry a plugin declares on its /plugins/<id> page, with `definePageMeta`. */
 export interface PluginNavigationEntry {
   readonly label: string;
   /** Iconify name, for example `i-lucide-puzzle`. */
   readonly icon?: string;
-  /** Defaults to `/plugins/<plugin id>`. */
-  readonly to?: string;
 }
 
 export interface NTPlatformAppConfig {
-  /** Product name shown in the sidebar. */
+  /** Product name shown in the sidebar and the window title. */
   readonly title: string;
-  readonly plugins: Readonly<Record<string, PluginNavigationEntry>>;
 }
 
 declare module "nuxt/schema" {
@@ -28,9 +25,11 @@ declare module "#app" {
   interface PageMeta {
     /** Title shown in the dashboard header. */
     title?: string;
+    /** On a plugin's /plugins/<id> page: its sidebar entry, shown while the plugin is enabled. */
+    navigation?: PluginNavigationEntry;
   }
   interface RuntimeNuxtHooks {
-    /** Lets a layer replace where the CASL rules come from by setting `context.source`. */
+    /** Lets the host replace where the CASL rules come from by setting `context.source`. */
     "ntplatform:ability-source": (context: { source: AbilitySource }) => void | Promise<void>;
   }
 }

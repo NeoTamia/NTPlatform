@@ -1,32 +1,30 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { discoverPluginLayers, PluginLayerError, pluginLayers } from "../../src/layers";
 
 let root: string;
 
-const writePackage = (dir: string, manifest: object, files: readonly string[] = []) => {
+const writePackage = (dir: string, manifest: object | string, files: readonly string[] = []) => {
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "package.json"), JSON.stringify(manifest));
+  writeFileSync(join(dir, "package.json"), typeof manifest === "string" ? manifest : JSON.stringify(manifest));
   for (const file of files) {
     mkdirSync(join(dir, file, ".."), { recursive: true });
     writeFileSync(join(dir, file), "export default {};\n");
   }
 };
 
-// A plugin package that ships a dashboard layer, stored outside the host and linked into its
-// node_modules like Bun's isolated linker does.
-const installPlugin = (name: string, manifest: object = {}, files = ["dashboard/nuxt.config.ts"]) => {
-  const store = join(root, "store", name);
-  writePackage(
-    store,
-    { name, ntplatform: {}, exports: { "./dashboard": "./dashboard/nuxt.config.ts" }, ...manifest },
-    files
-  );
+/** A plugin package with a dashboard layer, outside the host. */
+const writePlugin = (dir: string, id: string, ntplatform: object = {}, files = ["dashboard/nuxt.config.ts"]) => {
+  writePackage(dir, { name: `plugin-${id}`, ntplatform: { id, dashboard: "./dashboard", ...ntplatform } }, files);
+  return realpathSync(dir);
+};
+
+/** Links a package into the host's node_modules, like Bun's isolated linker does. */
+const install = (name: string, dir: string) => {
   mkdirSync(join(root, "host", "node_modules", name, ".."), { recursive: true });
-  symlinkSync(store, join(root, "host", "node_modules", name));
-  return store;
+  symlinkSync(dir, join(root, "host", "node_modules", name));
 };
 
 const writeHost = (dependencies: readonly string[]) =>
@@ -34,6 +32,8 @@ const writeHost = (dependencies: readonly string[]) =>
     name: "host",
     dependencies: Object.fromEntries(dependencies.map(name => [name, "1.0.0"])),
   });
+
+const host = () => join(root, "host");
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "ntplatform-layers-"));
@@ -44,54 +44,109 @@ afterEach(() => {
 });
 
 describe("plugin layer discovery", () => {
-  test("finds the dashboard layers of the installed plugins, sorted by name", () => {
-    const zeta = installPlugin("@acme/zeta");
-    const alpha = installPlugin("alpha", { exports: { "./dashboard": { import: "./dashboard/nuxt.config.ts" } } });
-    writeHost(["@acme/zeta", "alpha"]);
+  test("finds the dashboard layers of the installed plugins, sorted by id", () => {
+    const zeta = writePlugin(join(root, "store", "zeta"), "zeta");
+    const alpha = writePlugin(join(root, "store", "alpha"), "alpha");
+    install("@acme/zeta", zeta);
+    install("plugin-alpha", alpha);
+    writeHost(["@acme/zeta", "plugin-alpha"]);
 
-    expect(discoverPluginLayers({ rootDir: join(root, "host") })).toEqual([
-      { name: "@acme/zeta", dir: join(zeta, "dashboard") },
-      { name: "alpha", dir: join(alpha, "dashboard") },
+    expect(discoverPluginLayers({ rootDir: host() })).toEqual([
+      { id: "alpha", name: "plugin-alpha", packageDir: alpha, dir: join(alpha, "dashboard") },
+      { id: "zeta", name: "plugin-zeta", packageDir: zeta, dir: join(zeta, "dashboard") },
     ]);
   });
 
   test("skips dependencies that are not plugins or have no dashboard", () => {
-    installPlugin("not-a-plugin", { ntplatform: undefined });
-    installPlugin("backend-only", { exports: { ".": "./src/index.ts" } }, []);
-    writeHost(["not-a-plugin", "backend-only"]);
+    writePackage(join(root, "store", "lodash"), { name: "lodash" });
+    writePackage(join(root, "store", "backend"), { name: "backend", ntplatform: { id: "backend", plugin: "./x.ts" } });
+    install("lodash", join(root, "store", "lodash"));
+    install("backend", join(root, "store", "backend"));
+    writeHost(["lodash", "backend"]);
 
-    expect(pluginLayers({ rootDir: join(root, "host") })).toEqual([]);
+    expect(pluginLayers({ rootDir: host() })).toEqual([]);
   });
 
-  test("adds the packages of a plugins directory", () => {
+  test("adds the packages of a plugins directory, linked ones included", () => {
     writeHost([]);
-    const local = join(root, "plugins", "local");
-    writePackage(local, { name: "local", ntplatform: {}, exports: { "./dashboard": "./ui/nuxt.config.ts" } }, [
-      "ui/nuxt.config.ts",
-    ]);
-    mkdirSync(join(root, "plugins", "not-a-package"));
+    const local = writePlugin(join(root, "plugins", "local"), "local");
+    const linked = writePlugin(join(root, "elsewhere", "linked"), "linked");
+    symlinkSync(linked, join(root, "plugins", "linked"));
+    // Not a plugin, and not even a valid package: skipped.
+    writePackage(join(root, "plugins", "notes"), { description: "no name" });
+    mkdirSync(join(root, "plugins", "empty"));
 
-    expect(pluginLayers({ rootDir: join(root, "host"), pluginsDir: "../plugins" })).toEqual([join(local, "ui")]);
+    expect(pluginLayers({ rootDir: host(), pluginsDir: "../plugins" })).toEqual([
+      join(linked, "dashboard"),
+      join(local, "dashboard"),
+    ]);
   });
 
-  test("rejects a dashboard export that points at a missing file", () => {
-    installPlugin("broken", {}, []);
-    writeHost(["broken"]);
+  test("counts a package once when it is both a dependency and in the plugins directory", () => {
+    const hello = writePlugin(join(root, "plugins", "hello"), "hello");
+    install("plugin-hello", hello);
+    writeHost(["plugin-hello"]);
 
-    expect(() => discoverPluginLayers({ rootDir: join(root, "host") })).toThrow(PluginLayerError);
+    expect(pluginLayers({ rootDir: host(), pluginsDir: "../plugins" })).toEqual([join(hello, "dashboard")]);
+  });
+
+  test("refuses two packages with the same plugin id", () => {
+    writeHost([]);
+    writePlugin(join(root, "plugins", "one"), "hello");
+    writePlugin(join(root, "plugins", "two"), "hello");
+
+    expect(() => discoverPluginLayers({ rootDir: host(), pluginsDir: "../plugins" })).toThrow(
+      'Two packages declare the plugin "hello"'
+    );
+  });
+
+  test("refuses a dashboard outside the package, directly or through a link", () => {
+    writeHost([]);
+    mkdirSync(join(root, "outside"));
+    writeFileSync(join(root, "outside", "nuxt.config.ts"), "export default {};\n");
+    writePlugin(join(root, "plugins", "escape"), "escape", { dashboard: "../../outside" }, []);
+
+    expect(() => discoverPluginLayers({ rootDir: host(), pluginsDir: "../plugins" })).toThrow("outside the package");
+
+    rmSync(join(root, "plugins", "escape"), { recursive: true });
+    writePlugin(join(root, "plugins", "link"), "link", {}, []);
+    symlinkSync(join(root, "outside"), join(root, "plugins", "link", "dashboard"));
+    expect(() => discoverPluginLayers({ rootDir: host(), pluginsDir: "../plugins" })).toThrow("outside the package");
+  });
+
+  test("refuses a dashboard that is missing or has no nuxt.config", () => {
+    writeHost([]);
+    writePlugin(join(root, "plugins", "missing"), "missing", {}, []);
+    expect(() => discoverPluginLayers({ rootDir: host(), pluginsDir: "../plugins" })).toThrow("not a directory");
+
+    rmSync(join(root, "plugins", "missing"), { recursive: true });
+    writePlugin(join(root, "plugins", "bare"), "bare", {}, ["dashboard/app/app.vue"]);
+    expect(() => discoverPluginLayers({ rootDir: host(), pluginsDir: "../plugins" })).toThrow("no nuxt.config");
+  });
+
+  test("reports an invalid manifest or invalid JSON with its path", () => {
+    writeHost([]);
+    writePackage(join(root, "plugins", "bad"), { name: "bad", ntplatform: {} });
+    expect(() => discoverPluginLayers({ rootDir: host(), pluginsDir: "../plugins" })).toThrow(
+      /plugins\/bad\/package\.json has an invalid "ntplatform" field/
+    );
+
+    rmSync(join(root, "plugins", "bad"), { recursive: true });
+    writePackage(join(root, "plugins", "broken"), "{ not json");
+    expect(() => discoverPluginLayers({ rootDir: host(), pluginsDir: "../plugins" })).toThrow(
+      /plugins\/broken\/package\.json is not valid JSON/
+    );
   });
 
   test("rejects a dependency that is not installed", () => {
     writeHost(["missing"]);
 
-    expect(() => discoverPluginLayers({ rootDir: join(root, "host") })).toThrow("missing, which is not installed");
+    expect(() => discoverPluginLayers({ rootDir: host() })).toThrow("missing, which is not installed");
   });
 
   test("rejects a missing plugins directory", () => {
     writeHost([]);
 
-    expect(() => discoverPluginLayers({ rootDir: join(root, "host"), pluginsDir: "nowhere" })).toThrow(
-      "does not exist"
-    );
+    expect(() => discoverPluginLayers({ rootDir: host(), pluginsDir: "nowhere" })).toThrow(PluginLayerError);
   });
 });

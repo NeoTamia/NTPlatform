@@ -34,6 +34,8 @@ EXPOSE 8080
 CMD ["bun", "dist/index.js"]
 
 FROM workspace AS web-build
+# Generates the dashboard layer's .nuxt/tsconfig.json, which Vite reads for the layer's files.
+RUN bun --filter @neotamia/ntplatform-dashboard build
 WORKDIR /app/apps/web
 RUN bun --bun run build
 

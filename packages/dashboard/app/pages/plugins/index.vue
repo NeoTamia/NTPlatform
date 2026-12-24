@@ -9,31 +9,58 @@
     type PluginAction,
     type PluginStatus,
   } from "../../utils/plugins";
+  import { describeProblem } from "../../utils/problem";
 
   definePageMeta({ title: "Plugins" });
 
-  const appConfig = useAppConfig();
+  const router = useRouter();
   const { can } = useAbility<AppAbility>();
-  const { plugins, loading, problem, pending, load, run } = usePlugins();
+  const { plugins, loaded, problem, refreshing, pending, load, ensureLoaded, run } = usePlugins();
+  usePluginPolling();
 
   const canRead = computed(() => can("read", "Plugin"));
+  // The rights may arrive after the page mounts (an ability source that loads them, a sign-in).
+  watch(
+    canRead,
+    allowed => {
+      if (allowed) void ensureLoaded();
+    },
+    { immediate: true }
+  );
+
   // `subject()` tags its argument, so it gets a copy rather than the reactive row.
   const allowed = (plugin: PluginStatus, action: PluginAction) => can(action, subject("Plugin", { ...plugin }));
+  const actionOf = (plugin: PluginStatus) => pluginActionFor(plugin.state);
+  const deniedOf = (plugin: PluginStatus) => !allowed(plugin, actionOf(plugin));
   const pageOf = (plugin: PluginStatus) => {
-    const entry = appConfig.ntplatform.plugins[plugin.id];
-    return entry === undefined ? undefined : (entry.to ?? `/plugins/${plugin.id}`);
+    const path = `/plugins/${plugin.id}`;
+    return router.getRoutes().some(route => route.path === path) ? path : undefined;
   };
 
-  onMounted(() => {
-    if (canRead.value) void load();
-  });
+  // The button stays focusable when denied (`aria-disabled`), so its tooltip can explain why.
+  const act = (plugin: PluginStatus) => {
+    if (deniedOf(plugin)) return;
+    void run(plugin, actionOf(plugin));
+  };
 </script>
 
 <template>
   <div class="mx-auto flex w-full max-w-4xl flex-col gap-4">
-    <p class="text-sm text-muted">
-      Enable or disable the plugins installed on this host. Changes apply without a restart.
-    </p>
+    <div class="flex items-start justify-between gap-3">
+      <p class="text-sm text-muted">
+        Enable or disable the plugins installed on this host. Changes apply without a restart.
+      </p>
+      <UButton
+        v-if="canRead && loaded"
+        color="neutral"
+        variant="ghost"
+        icon="i-lucide-refresh-cw"
+        :loading="refreshing"
+        @click="load()"
+      >
+        Refresh
+      </UButton>
+    </div>
 
     <UAlert
       v-if="!canRead"
@@ -44,25 +71,25 @@
       description="Ask an administrator for access."
     />
 
-    <div v-else-if="loading" class="flex flex-col gap-3" aria-busy="true" aria-label="Loading plugins">
-      <USkeleton v-for="index in 3" :key="index" class="h-20 w-full" />
-    </div>
-
     <UAlert
-      v-else-if="problem"
+      v-else-if="!loaded && problem"
       color="error"
       variant="subtle"
       icon="i-lucide-circle-alert"
       :title="problem.title"
-      :description="problem.detail"
+      :description="describeProblem(problem)"
       :actions="[{ label: 'Retry', color: 'neutral', variant: 'outline', onClick: () => load() }]"
     />
+
+    <div v-else-if="!loaded" class="flex flex-col gap-3" role="status" aria-label="Loading plugins">
+      <USkeleton v-for="index in 3" :key="index" class="h-20 w-full" />
+    </div>
 
     <UEmpty
       v-else-if="plugins.length === 0"
       icon="i-lucide-puzzle"
       title="No plugin installed"
-      description="Add a plugin package to the host, then reload this page."
+      description="Add a plugin package to the host, then rebuild the dashboard."
     />
 
     <ul v-else class="flex flex-col gap-3" aria-label="Plugins">
@@ -76,7 +103,9 @@
             <p class="font-mono text-xs text-muted">{{ plugin.id }}</p>
             <template v-if="plugin.state === 'waiting'">
               <p v-if="plugin.waitingFor?.length" class="text-sm text-toned" data-testid="plugin-waiting">
-                Waiting for <span class="font-mono">{{ plugin.waitingFor.join(", ") }}</span
+                Waiting for
+                <template v-for="(service, index) in plugin.waitingFor" :key="service"
+                  >{{ index === 0 ? "" : ", " }}<span class="font-mono">{{ service }}</span></template
                 >. It starts by itself when they are available.
               </p>
               <p v-if="plugin.suspendedBy" class="text-sm text-toned">
@@ -102,16 +131,17 @@
             >
               Open
             </UButton>
-            <UTooltip :disabled="allowed(plugin, pluginActionFor(plugin.state))" text="You are not allowed to do this">
+            <UTooltip :disabled="!deniedOf(plugin)" text="You are not allowed to do this">
               <UButton
-                :aria-label="`${pluginActionFor(plugin.state) === 'enable' ? 'Enable' : 'Disable'} ${plugin.name}`"
-                :color="pluginActionFor(plugin.state) === 'enable' ? 'primary' : 'neutral'"
-                :variant="pluginActionFor(plugin.state) === 'enable' ? 'solid' : 'outline'"
-                :loading="pending.has(plugin.id) || isPluginBusy(plugin.state)"
-                :disabled="!allowed(plugin, pluginActionFor(plugin.state)) || isPluginBusy(plugin.state)"
-                @click="run(plugin, pluginActionFor(plugin.state))"
+                :aria-label="`${actionOf(plugin) === 'enable' ? 'Enable' : 'Disable'} ${plugin.name}`"
+                :aria-disabled="deniedOf(plugin) ? 'true' : undefined"
+                :class="deniedOf(plugin) ? 'cursor-not-allowed opacity-75' : undefined"
+                :color="actionOf(plugin) === 'enable' ? 'primary' : 'neutral'"
+                :variant="actionOf(plugin) === 'enable' ? 'solid' : 'outline'"
+                :loading="pending.includes(plugin.id) || isPluginBusy(plugin.state)"
+                @click="act(plugin)"
               >
-                {{ pluginActionFor(plugin.state) === "enable" ? "Enable" : "Disable" }}
+                {{ actionOf(plugin) === "enable" ? "Enable" : "Disable" }}
               </UButton>
             </UTooltip>
           </div>

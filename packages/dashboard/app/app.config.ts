@@ -4,7 +4,5 @@ export default defineAppConfig({
   },
   ntplatform: {
     title: "NTPlatform",
-    // Plugin layers add their navigation entry here, keyed by plugin id (see README.md).
-    plugins: {},
   },
 });

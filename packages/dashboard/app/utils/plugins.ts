@@ -79,6 +79,16 @@ export function failureLabel(reason: FailureReason): string {
   }
 }
 
+/** States that change without an action: the dashboard polls while a plugin is in one. */
+export function isPluginTransient(state: PluginState): boolean {
+  return state === "enabling" || state === "migrating" || state === "waiting";
+}
+
+/** Plugin id of a dashboard path under /plugins/<id>, or undefined for the core pages. */
+export function pluginIdOfPath(path: string): string | undefined {
+  return /^\/plugins\/([^/]+)/.exec(path)?.[1];
+}
+
 /** True while the host is bringing the plugin up: no action can be taken on it. */
 export function isPluginBusy(state: PluginState): boolean {
   return state === "enabling" || state === "migrating";
@@ -95,4 +105,11 @@ export function pluginActionFor(state: PluginState): PluginAction {
 /** What the dashboard shows before the API answers: the state an action is heading to. */
 export function optimisticStatus(plugin: PluginStatus, action: PluginAction): PluginStatus {
   return { id: plugin.id, name: plugin.name, state: action === "enable" ? "enabling" : "disabled" };
+}
+
+/** Window title: the page's title then the product's, or the product's alone. */
+export function windowTitle(pageTitle: string | undefined, appTitle: string): string {
+  return pageTitle === undefined || pageTitle === "" || pageTitle === appTitle
+    ? appTitle
+    : `${pageTitle} - ${appTitle}`;
 }

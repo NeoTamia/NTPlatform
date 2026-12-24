@@ -1,10 +1,29 @@
 <script setup lang="ts">
+  import { useAbility } from "@casl/vue";
+  import type { AppAbility } from "../utils/ability";
+  import { windowTitle } from "../utils/plugins";
+
   const appConfig = useAppConfig();
   const route = useRoute();
+  const { can } = useAbility<AppAbility>();
+  const { ensureLoaded } = usePlugins();
   const navigation = useDashboardNavigation();
+  const gate = usePluginGate();
   const title = computed(() => route.meta.title ?? appConfig.ntplatform.title);
 
-  useHead({ title, titleTemplate: value => (value ? `${value} - ${appConfig.ntplatform.title}` : null) });
+  // The sidebar needs the statuses to list the enabled plugins, whatever the page.
+  watch(
+    () => can("read", "Plugin"),
+    allowed => {
+      if (allowed) void ensureLoaded();
+    },
+    { immediate: true }
+  );
+
+  useHead({
+    title: () => route.meta.title,
+    titleTemplate: value => windowTitle(value ?? undefined, appConfig.ntplatform.title),
+  });
 </script>
 
 <template>
@@ -18,16 +37,13 @@
       </template>
 
       <template #default="{ collapsed }">
-        <nav aria-label="Dashboard">
-          <UNavigationMenu
-            v-for="(group, index) in navigation"
-            :key="index"
-            :collapsed="collapsed"
-            :items="group"
-            orientation="vertical"
-            tooltip
-          />
-        </nav>
+        <UNavigationMenu
+          :collapsed="collapsed"
+          :items="navigation"
+          orientation="vertical"
+          tooltip
+          aria-label="Dashboard"
+        />
       </template>
 
       <template #footer="{ collapsed }">
@@ -45,7 +61,8 @@
       </template>
 
       <template #body>
-        <slot />
+        <slot v-if="gate.kind === 'open'" />
+        <PluginUnavailable v-else :gate="gate" />
       </template>
     </UDashboardPanel>
   </UDashboardGroup>

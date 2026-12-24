@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import { guardPluginPages } from "./src/pages";
 
 // Nuxt layer: a host app extends it to get the dashboard shell and the plugin admin pages. Paths
 // resolve against this file because `~` points at the host's source directory, not the layer's.
@@ -11,6 +12,11 @@ export default defineNuxtConfig({
   modules: ["@nuxt/ui"],
   css: [local("./app/assets/css/main.css")],
   devtools: { enabled: false },
+  hooks: {
+    // Each plugin layer may only add pages under /plugins/<its id>, and no layer may take a route
+    // another one already has.
+    "pages:extend": pages => guardPluginPages(pages),
+  },
   // Icons never come from the Iconify API: the ones the sources use are bundled into the SPA, and
   // the host's Nitro server serves any other Lucide icon (a plugin's navigation icon, for example).
   icon: {

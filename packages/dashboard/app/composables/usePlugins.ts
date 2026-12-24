@@ -1,58 +1,103 @@
 import type { Ref } from "vue";
 import { failureLabel, optimisticStatus, type PluginAction, type PluginStatus } from "../utils/plugins";
-import { toProblem, type ProblemDocument } from "../utils/problem";
+import { describeProblem, toProblem, type ProblemDocument } from "../utils/problem";
+
+export interface LoadOptions {
+  /** Do not report a failed refresh: the caller reports its own failure, or it is a poll. */
+  readonly silent?: boolean;
+}
 
 export interface PluginsState {
   readonly plugins: Readonly<Ref<readonly PluginStatus[]>>;
-  /** True until the first list arrives. */
-  readonly loading: Readonly<Ref<boolean>>;
-  /** Why the list could not be loaded. */
+  /** True once a list has arrived. */
+  readonly loaded: Readonly<Ref<boolean>>;
+  /** Why the first list could not be loaded. Later failures keep the list and show a toast. */
   readonly problem: Readonly<Ref<ProblemDocument | undefined>>;
+  /** True while a list request is in flight. */
+  readonly refreshing: Readonly<Ref<boolean>>;
   /** Ids with an action in flight. */
-  readonly pending: Readonly<Ref<ReadonlySet<string>>>;
-  load(): Promise<void>;
+  readonly pending: Readonly<Ref<readonly string[]>>;
+  /** Fetches the list; resolves with whether it succeeded. Only the latest call updates the state. */
+  load(options?: LoadOptions): Promise<boolean>;
+  /** Loads the list unless it is loaded or loading. */
+  ensureLoaded(): Promise<void>;
   run(plugin: PluginStatus, action: PluginAction): Promise<void>;
 }
 
+// The in-flight first load, shared by the layout, the pages and the route middleware.
+let firstLoad: Promise<boolean> | undefined;
+
 /**
- * Plugin list with optimistic actions: the row moves to the state the action is heading to at
- * once, takes the API's answer when it arrives, and rolls back with an error toast on a problem.
+ * Plugin statuses shared by the whole dashboard (`useState`, so `clearNuxtState` resets them).
+ * Actions are optimistic: the row moves to the state the action is heading to at once, then takes
+ * the API's answer. After an action, success or not, the list is reloaded, because an action also
+ * starts or stops the plugins waiting for that plugin's services.
  */
 export function usePlugins(): PluginsState {
   const api = usePluginsApi();
   const toast = useToast();
-  const plugins = ref<readonly PluginStatus[]>([]);
-  const loading = ref(true);
-  const problem = ref<ProblemDocument>();
-  const pending = ref<ReadonlySet<string>>(new Set());
+  const plugins = useState<readonly PluginStatus[]>("ntplatform:plugins", () => []);
+  const loaded = useState("ntplatform:plugins:loaded", () => false);
+  const problem = useState<ProblemDocument | undefined>("ntplatform:plugins:problem", () => undefined);
+  const refreshing = useState("ntplatform:plugins:refreshing", () => false);
+  const pending = useState<readonly string[]>("ntplatform:plugins:pending", () => []);
+  // Numbers the list requests: a response that is not the latest one is stale and ignored.
+  const sequence = useState("ntplatform:plugins:sequence", () => 0);
+
+  const toastProblem = (title: string, found: ProblemDocument) => {
+    const description = describeProblem(found);
+    toast.add({
+      color: "error",
+      icon: "i-lucide-circle-alert",
+      title,
+      ...(description === undefined ? {} : { description }),
+    });
+  };
 
   const replace = (next: PluginStatus) => {
     plugins.value = plugins.value.map(plugin => (plugin.id === next.id ? next : plugin));
   };
-  const setPending = (id: string, inFlight: boolean) => {
-    const ids = new Set(pending.value);
-    if (inFlight) ids.add(id);
-    else ids.delete(id);
-    pending.value = ids;
-  };
 
-  const load = async () => {
+  const load = async ({ silent = false }: LoadOptions = {}): Promise<boolean> => {
+    sequence.value += 1;
+    const request = sequence.value;
+    refreshing.value = true;
     try {
-      plugins.value = await api.list();
+      const list = await api.list();
+      if (request !== sequence.value) return true;
+      // A row with an action in flight keeps its optimistic state until the action answers.
+      const current = new Map(plugins.value.map(plugin => [plugin.id, plugin]));
+      plugins.value = list.map(plugin =>
+        pending.value.includes(plugin.id) ? (current.get(plugin.id) ?? plugin) : plugin
+      );
+      loaded.value = true;
       problem.value = undefined;
+      return true;
     } catch (error) {
-      problem.value = toProblem(error);
+      if (request !== sequence.value) return false;
+      const found = toProblem(error);
+      if (!loaded.value) problem.value = found;
+      else if (!silent) toastProblem("Could not refresh the plugins", found);
+      return false;
     } finally {
-      loading.value = false;
+      if (request === sequence.value) refreshing.value = false;
     }
   };
 
+  const ensureLoaded = async () => {
+    if (loaded.value) return;
+    firstLoad ??= load().finally(() => (firstLoad = undefined));
+    await firstLoad;
+  };
+
   const run = async (plugin: PluginStatus, action: PluginAction) => {
-    if (pending.value.has(plugin.id)) return;
-    setPending(plugin.id, true);
+    if (pending.value.includes(plugin.id)) return;
+    pending.value = [...pending.value, plugin.id];
     replace(optimisticStatus(plugin, action));
+    const settle = () => (pending.value = pending.value.filter(id => id !== plugin.id));
     try {
       const next = await api.run(plugin.id, action);
+      settle();
       replace(next);
       if (next.state === "failed") {
         toast.add({
@@ -74,21 +119,16 @@ export function usePlugins(): PluginsState {
             : { description: next.waitingFor.join(", ") }),
         });
       }
-      // Enabling or disabling a provider starts or stops the plugins waiting for its services.
       await load();
     } catch (error) {
-      replace(plugin);
-      const { title, detail } = toProblem(error);
-      toast.add({
-        color: "error",
-        icon: "i-lucide-circle-alert",
-        title,
-        ...(detail === undefined ? {} : { description: detail }),
-      });
-    } finally {
-      setPending(plugin.id, false);
+      settle();
+      const found = toProblem(error);
+      toastProblem(found.title, found);
+      // The action may have run on the server even though its answer was lost: trust a fresh
+      // list, and restore the row as it was only when the list cannot be loaded either.
+      if (!(await load({ silent: true }))) replace(plugin);
     }
   };
 
-  return { plugins, loading, problem, pending, load, run };
+  return { plugins, loaded, problem, refreshing, pending, load, ensureLoaded, run };
 }

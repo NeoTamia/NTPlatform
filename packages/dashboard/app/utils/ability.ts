@@ -21,3 +21,13 @@ export type AbilitySource = () => AppRule[] | Promise<AppRule[]>;
  * TODO(auth): load the signed-in user's rules from the API instead.
  */
 export const placeholderAbilitySource: AbilitySource = () => [{ action: "manage", subject: "all" }];
+
+/** Reads a source's rules. A source that fails grants nothing rather than breaking the start. */
+export async function loadAbilityRules(source: AbilitySource): Promise<AppRule[]> {
+  try {
+    return await source();
+  } catch (error) {
+    console.error("ntplatform: the ability source failed, no rights are granted", error);
+    return [];
+  }
+}

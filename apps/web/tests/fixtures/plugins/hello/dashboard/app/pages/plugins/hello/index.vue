@@ -1,5 +1,5 @@
 <script setup lang="ts">
-  definePageMeta({ title: "Hello" });
+  definePageMeta({ title: "Hello", navigation: { label: "Hello", icon: "i-lucide-hand" } });
 </script>
 
 <template>

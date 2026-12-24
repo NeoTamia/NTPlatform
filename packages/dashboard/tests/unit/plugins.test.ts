@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { failureLabel, isPluginStatus, optimisticStatus, pluginActionFor } from "../../app/utils/plugins";
+import {
+  failureLabel,
+  isPluginStatus,
+  isPluginTransient,
+  optimisticStatus,
+  pluginActionFor,
+  pluginIdOfPath,
+  windowTitle,
+} from "../../app/utils/plugins";
 
 describe("plugin status", () => {
   test("accepts the admin API's status shape", () => {
@@ -45,5 +53,24 @@ describe("plugin status", () => {
     expect(optimisticStatus({ id: "hello", name: "Hello", state: "enabled" }, "disable")).toMatchObject({
       state: "disabled",
     });
+  });
+
+  test("tells the states that change by themselves", () => {
+    expect(isPluginTransient("enabling") && isPluginTransient("migrating") && isPluginTransient("waiting")).toBe(true);
+    expect(isPluginTransient("enabled")).toBe(false);
+    expect(isPluginTransient("failed")).toBe(false);
+  });
+
+  test("reads the plugin id of a dashboard path", () => {
+    expect(pluginIdOfPath("/plugins/hello")).toBe("hello");
+    expect(pluginIdOfPath("/plugins/hello/settings")).toBe("hello");
+    expect(pluginIdOfPath("/plugins")).toBeUndefined();
+    expect(pluginIdOfPath("/")).toBeUndefined();
+  });
+
+  test("titles the window without repeating the product name", () => {
+    expect(windowTitle("Plugins", "NTPlatform")).toBe("Plugins - NTPlatform");
+    expect(windowTitle(undefined, "NTPlatform")).toBe("NTPlatform");
+    expect(windowTitle("NTPlatform", "NTPlatform")).toBe("NTPlatform");
   });
 });

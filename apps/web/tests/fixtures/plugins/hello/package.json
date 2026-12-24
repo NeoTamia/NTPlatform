@@ -4,8 +4,8 @@
   "private": true,
   "description": "Fixture plugin that ships a dashboard layer, used by the web app's tests.",
   "type": "module",
-  "exports": {
-    "./dashboard": "./dashboard/nuxt.config.ts"
-  },
-  "ntplatform": {}
+  "ntplatform": {
+    "id": "hello",
+    "dashboard": "./dashboard"
+  }
 }

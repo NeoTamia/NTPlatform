@@ -1,6 +1,6 @@
 import { createMongoAbility } from "@casl/ability";
 import { abilitiesPlugin } from "@casl/vue";
-import { placeholderAbilitySource, type AppAbility } from "../utils/ability";
+import { loadAbilityRules, placeholderAbilitySource, type AppAbility } from "../utils/ability";
 
 export default defineNuxtPlugin({
   name: "ntplatform:ability",
@@ -10,7 +10,7 @@ export default defineNuxtPlugin({
   async setup(nuxtApp) {
     const context = { source: placeholderAbilitySource };
     await nuxtApp.callHook("ntplatform:ability-source", context);
-    const ability = createMongoAbility<AppAbility>(await context.source());
+    const ability = createMongoAbility<AppAbility>(await loadAbilityRules(context.source));
     // Components read it with `useAbility<AppAbility>()`; `ability.update(rules)` re-renders them.
     nuxtApp.vueApp.use(abilitiesPlugin, ability);
     return { provide: { ability } };
