@@ -33,6 +33,23 @@ const isDirectory = (path: string): Promise<boolean> =>
     () => false
   );
 
+/** Files below `directory`, skipping `node_modules` and hidden directories. */
+async function walk(directory: string): Promise<string[]> {
+  const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
+  const nested = await Promise.all(
+    entries.map(async entry => {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) {
+        return entry.name === "node_modules" || entry.name.startsWith(".") ? [] : walk(path);
+      }
+      // A symbolic link is listed by its target, which is what an import reads.
+      const real = await realpath(path).catch(() => undefined);
+      return real === undefined ? [] : [real];
+    })
+  );
+  return nested.flat();
+}
+
 export const BunPluginFiles: Layer.Layer<PluginFiles> = Layer.succeed(PluginFiles, {
   realPath: path => Effect.promise(() => realpath(path).then(Option.some, () => Option.none<string>())),
   isFile: path =>
@@ -42,13 +59,26 @@ export const BunPluginFiles: Layer.Layer<PluginFiles> = Layer.succeed(PluginFile
         () => false
       )
     ),
-  fingerprint: path =>
+  isDirectory: path => Effect.promise(() => isDirectory(path)),
+  identity: path =>
     Effect.promise(() =>
-      readFile(path).then(
-        contents => Option.some(Bun.hash(contents).toString(36)),
+      stat(path).then(
+        stats => Option.some(`${stats.dev}:${stats.ino}`),
         () => Option.none<string>()
       )
     ),
+  fingerprint: path =>
+    Effect.promise(async () => {
+      try {
+        // The time first: a write that lands between the two reads then looks newer, not older.
+        const { mtimeMs } = await stat(path);
+        const contents = await readFile(path);
+        return Option.some({ digest: Bun.hash(contents).toString(36), modifiedAt: mtimeMs });
+      } catch {
+        return Option.none();
+      }
+    }),
+  listFiles: directory => Effect.promise(() => realpath(directory).then(walk, () => [])),
   readDirectory: path =>
     Effect.tryPromise({ try: () => readdir(path), catch: cause => new FileSystemError({ path, cause }) }),
   readJson: path =>
@@ -103,16 +133,22 @@ export const BunModuleImporter: Layer.Layer<ModuleImporter> = Layer.succeed(Modu
     Effect.gen(function* () {
       const graph = new Bun.ModuleGraph({ onError: onUncaught });
       const release = Effect.sync(() => graph.dispose());
+      // Imported first, the helper is the graph's main module: `import.meta.main` stays false in
+      // the plugin's modules, as it is for any module a host imports.
+      const helper = yield* Effect.promise(
+        // The helper's namespace is typed by what it exports above.
+        (): Promise<{ readonly loadedFiles: () => string[] }> => graph.import(LOADED_FILES)
+      );
+      const loaded = (): string[] => helper.loadedFiles().filter(file => !file.startsWith("data:"));
       const namespace = yield* Effect.tryPromise({
         try: (): Promise<unknown> => graph.import(path),
-        catch: cause => new ImportFailed({ path, cause }),
-      }).pipe(Effect.tapError(() => release));
-      const files = yield* Effect.promise(async () => {
-        // The helper's own namespace is typed by what it exports above.
-        const helper: { readonly loadedFiles: () => string[] } = await graph.import(LOADED_FILES);
-        return helper.loadedFiles().filter(file => !file.startsWith("data:"));
-      });
-      return { namespace, files, release };
+        catch: cause => new ImportFailed({ path, cause, files: loaded() }),
+      }).pipe(
+        Effect.tapError(() => release),
+        // A pending import stays pending once its graph is disposed; the caller moves on.
+        Effect.onInterrupt(() => release)
+      );
+      return { namespace, files: Effect.sync(loaded), release };
     }),
 });
 

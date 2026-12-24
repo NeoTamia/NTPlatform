@@ -9,10 +9,12 @@ import { basename, dirname, join } from "node:path";
 import { PluginManager, makePluginManager, type PluginManagerShape } from "@neotamia/ntplatform-core";
 import {
   makePluginLoader,
+  PluginFiles,
+  type PluginFilesShape,
   type PluginLoaderOptions,
   type PluginLoaderShape,
 } from "@neotamia/ntplatform-core/discovery";
-import { BunPluginLoaderPorts } from "@neotamia/ntplatform-core/discovery/bun";
+import { BunModuleImporter, BunPluginFiles } from "@neotamia/ntplatform-core/discovery/bun";
 import type { Logger } from "@neotamia/ntplatform-sdk";
 import { Context, type Duration, Effect, Exit, Option, Scope } from "effect";
 
@@ -154,10 +156,26 @@ export interface LogLine {
   readonly data?: Readonly<Record<string, unknown>>;
 }
 
+const bunFiles: PluginFilesShape = Effect.runSync(
+  Effect.provide(
+    Effect.gen(function* () {
+      return yield* PluginFiles;
+    }),
+    BunPluginFiles
+  )
+);
+
 /** A manager and a loader on Bun's filesystem, with the probe as host service. */
 export async function setup(
   options: Partial<PluginLoaderOptions> = {},
-  { disableTimeout = "1 second" }: { readonly disableTimeout?: Duration.Input } = {}
+  {
+    disableTimeout = "1 second",
+    files: wrapFiles = shape => shape,
+  }: {
+    readonly disableTimeout?: Duration.Input;
+    /** Wraps the Bun filesystem port, to observe what the loader asks of it. */
+    readonly files?: (files: PluginFilesShape) => PluginFilesShape;
+  } = {}
 ) {
   const events: string[] = [];
   const logs: LogLine[] = [];
@@ -178,8 +196,14 @@ export async function setup(
       allow: { paths: [paths.tmp] },
       logger,
       watchDebounce: "30 millis",
+      watchRecheck: "50 millis",
+      releaseDelay: 0,
       ...options,
-    }).pipe(Effect.provideService(PluginManager, manager), Effect.provide(BunPluginLoaderPorts))
+    }).pipe(
+      Effect.provideService(PluginManager, manager),
+      Effect.provideService(PluginFiles, wrapFiles(bunFiles)),
+      Effect.provide(BunModuleImporter)
+    )
   );
   const run = <A, E>(operation: (loader: PluginLoaderShape, manager: PluginManagerShape) => Effect.Effect<A, E>) =>
     Effect.runPromise(operation(loader, manager));

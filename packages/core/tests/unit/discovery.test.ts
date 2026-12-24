@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { mkdir, symlink } from "node:fs/promises";
+import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { FileSystemError } from "@neotamia/ntplatform-core/discovery";
+import { Effect } from "effect";
 import {
   manifest,
   paths,
@@ -130,6 +132,30 @@ describe("discovery", () => {
     expect(line?.data).toMatchObject({ error: "ImportFailed", cause: "TypeError" });
     expect(JSON.stringify(logs)).not.toContain("secret detail");
   });
+});
+
+test("files at the root and a scope that cannot be read do not stop the discovery", async () => {
+  const { plugins } = paths;
+  await pluginPackage(join(plugins, "good"));
+  await pluginPackage(join(plugins, "@open", "scoped"));
+  await mkdir(join(plugins, "@locked"));
+  await writeFile(join(plugins, "README.md"), "# Plugins");
+  await writeFile(join(plugins, "@notes.txt"), "notes");
+  const locked = join(plugins, "@locked");
+  const { run } = await setup(
+    {},
+    {
+      // A scope the host may not read, whoever runs the tests.
+      files: bun => ({
+        ...bun,
+        readDirectory: path =>
+          path === locked ? Effect.fail(new FileSystemError({ path, cause: "EACCES" })) : bun.readDirectory(path),
+      }),
+    }
+  );
+  const report = await run(loader => loader.discover);
+  expect(report.installed.map(status => status.id).toSorted()).toEqual(["good", "scoped"]);
+  expect(report.failed.map(({ path, error }) => [path, error.name])).toEqual([[locked, "FileSystemError"]]);
 });
 
 describe("allowlist", () => {

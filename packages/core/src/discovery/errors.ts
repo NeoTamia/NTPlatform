@@ -23,13 +23,22 @@ export class NotAllowed extends Data.TaggedError("NotAllowed")<{ readonly id: st
   }
 }
 
-/** Importing the plugin module threw. */
+/** Importing the plugin module threw, or did not finish in time (`cause` is an `ImportTimeout`). */
 export class ImportFailed extends Data.TaggedError("ImportFailed")<{
   readonly path: string;
   readonly cause: unknown;
+  /** Files the import read before it failed, to know when a retry is worth it. */
+  readonly files?: readonly string[];
 }> {
   override get message(): string {
     return `Cannot import the plugin module "${this.path}"`;
+  }
+}
+
+/** The cause of an `ImportFailed` whose import did not finish within the loader's `loadTimeout`. */
+export class ImportTimeout extends Data.TaggedError("ImportTimeout")<{ readonly milliseconds: number }> {
+  override get message(): string {
+    return `the import did not finish within ${this.milliseconds} ms`;
   }
 }
 

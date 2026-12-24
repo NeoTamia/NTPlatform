@@ -17,15 +17,34 @@ export interface WatchListener {
   readonly onClose: (error?: FileSystemError) => void;
 }
 
+/** What a file holds, and when it was last written. */
+export interface Fingerprint {
+  readonly digest: string;
+  /** Last modification, in milliseconds since the epoch. */
+  readonly modifiedAt: number;
+}
+
 export interface PluginFilesShape {
   /** Real path of a file or directory (symbolic links resolved), or none when it does not exist. */
   readonly realPath: (path: string) => Effect.Effect<Option.Option<string>>;
   /** Whether the path is a regular file (after resolving symbolic links). */
   readonly isFile: (path: string) => Effect.Effect<boolean>;
-  /** A digest of a file's contents, or none when it cannot be read. */
-  readonly fingerprint: (path: string) => Effect.Effect<Option.Option<string>>;
+  /** Whether the path is a directory (after resolving symbolic links). */
+  readonly isDirectory: (path: string) => Effect.Effect<boolean>;
+  /**
+   * What identifies the directory or file itself (device and inode), or none when it does not
+   * exist: it changes when the path is removed and created again, or another one is renamed onto it.
+   */
+  readonly identity: (path: string) => Effect.Effect<Option.Option<string>>;
+  /** A digest of a file's contents and its modification time, or none when it cannot be read. */
+  readonly fingerprint: (path: string) => Effect.Effect<Option.Option<Fingerprint>>;
   /** Names of the entries of a directory. */
   readonly readDirectory: (path: string) => Effect.Effect<readonly string[], FileSystemError>;
+  /**
+   * Real paths of the files below a directory, except in `node_modules` and hidden directories.
+   * Empty when the directory cannot be read.
+   */
+  readonly listFiles: (directory: string) => Effect.Effect<readonly string[]>;
   /** Contents of a JSON file, parsed but not validated. */
   readonly readJson: (path: string) => Effect.Effect<unknown, FileSystemError>;
   /**
@@ -43,8 +62,11 @@ export class PluginFiles extends Context.Service<PluginFiles, PluginFilesShape>(
 export interface LoadedModule {
   /** The module's namespace. */
   readonly namespace: unknown;
-  /** Real paths of the files the module and its imports were read from. */
-  readonly files: readonly string[];
+  /**
+   * Real paths of the files the module and its imports were read from so far: modules it imports
+   * later (an `import()` in `enable`) are listed once they are loaded. Empty once released.
+   */
+  readonly files: Effect.Effect<readonly string[]>;
   /**
    * Drops the module and its imports, and closes what their code opened (timers, servers,
    * sockets). Call it once the plugin it defines no longer runs. Idempotent.
@@ -55,7 +77,8 @@ export interface LoadedModule {
 export interface ModuleImporterShape {
   /**
    * Imports a module by its absolute path, with fresh copies of its imports. `onUncaught` gets the
-   * errors that the module's code throws or rejects outside of a call from the host.
+   * errors that the module's code throws or rejects outside of a call from the host. Interrupting
+   * the import releases what it loaded.
    */
   readonly load: (path: string, onUncaught: (error: unknown) => void) => Effect.Effect<LoadedModule, ImportFailed>;
 }
