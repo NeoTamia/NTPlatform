@@ -1,0 +1,227 @@
+import { describe, expect, test } from "bun:test";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { Effect, Fiber } from "effect";
+import {
+  greeterSource,
+  manifest,
+  paths,
+  pluginPackage,
+  recorder,
+  setup,
+  stopped,
+  ticker,
+  ticks,
+  useTemporaryDirectory,
+  writeGreeter,
+  writeListener,
+  writePackage,
+} from "./support/plugins";
+
+useTemporaryDirectory();
+
+/** A loader with the greeter (and the listener, if asked) discovered and enabled. */
+async function running({ listener = false } = {}) {
+  await writeGreeter("hello");
+  if (listener) await writeListener();
+  const harness = await setup();
+  await harness.run(loader => loader.discover);
+  await harness.run((_, manager) => manager.enableAll);
+  return harness;
+}
+
+const greeterFile = (file: string) => join(paths.plugins, "greeter", "src", file);
+
+describe("install and uninstall", () => {
+  test("installs and enables a package, then releases its resources and its modules", async () => {
+    const path = await pluginPackage(join(paths.tmp, "dropped", "hot"), "hot", { prelude: ticker("hotTicks") });
+    const { events, run, state } = await setup();
+
+    expect(await run(loader => loader.install(path))).toMatchObject({ id: "hot", state: "enabled" });
+    expect(events).toEqual(["hot open"]);
+    expect(await stopped("hotTicks")).toBe(false);
+
+    await run(loader => loader.uninstall("hot"));
+    expect(events).toEqual(["hot open", "hot close"]);
+    expect(await state("hot")).toBe("absent");
+    expect(await run(loader => loader.packages)).toEqual([]);
+    // Releasing the modules closed the timer their top-level code started.
+    expect(ticks("hotTicks")).toBeGreaterThan(0);
+    expect(await stopped("hotTicks")).toBe(true);
+  });
+
+  test("refuses to install a plugin twice", async () => {
+    const path = await pluginPackage(join(paths.tmp, "dropped", "twice"));
+    const { run } = await setup();
+    await run(loader => loader.install(path));
+    expect(await run(loader => Effect.flip(loader.install(path)))).toMatchObject({ _tag: "DuplicatePlugin" });
+  });
+
+  test("an error thrown later by a plugin module goes to the logger, not to the process", async () => {
+    const path = await pluginPackage(join(paths.tmp, "dropped", "late"), "late", {
+      prelude: `setTimeout(() => { throw new Error("late"); }, 5);`,
+    });
+    const { logs, run } = await setup();
+    await run(loader => loader.install(path));
+    await Bun.sleep(30);
+    expect(logs).toContainEqual({
+      level: "error",
+      message: "plugin module error",
+      data: { plugin: "late", error: "Error" },
+    });
+  });
+});
+
+describe("upgrade", () => {
+  test("loads the new code, relative imports included, and its dependents follow", async () => {
+    const { events, run, state } = await running({ listener: true });
+    expect(events).toEqual(["greeter open hello", "listener heard hello"]);
+
+    await writeGreeter("bonjour");
+    expect(await run(loader => loader.upgrade("greeter"))).toMatchObject({ id: "greeter", state: "enabled" });
+    expect(events.slice(2)).toEqual(["greeter close hello", "greeter open bonjour", "listener heard bonjour"]);
+    expect(await state("listener")).toBe("enabled");
+  });
+
+  test("keeps an explicit disable, and a shutdown is not one", async () => {
+    await pluginPackage(join(paths.plugins, "quiet"));
+    await pluginPackage(join(paths.plugins, "busy"));
+    const { run, state } = await setup();
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    await run((_, manager) => manager.disable("quiet"));
+    await run((_, manager) => manager.disableAll);
+
+    await run(loader => loader.upgrade("quiet"));
+    await run(loader => loader.upgrade("busy"));
+    await run((_, manager) => manager.enableAll);
+    expect(await state("quiet")).toBe("disabled");
+    expect(await state("busy")).toBe("enabled");
+  });
+
+  test("gives a failed plugin another chance", async () => {
+    await writePackage(join(paths.plugins, "flaky"), {
+      "package.json": manifest("flaky"),
+      "src/plugin.ts": recorder("flaky", { body: `yield* Effect.fail(new Error("not configured"));` }),
+    });
+    const { events, run, state } = await setup();
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    expect(await state("flaky")).toBe("failed");
+
+    await pluginPackage(join(paths.plugins, "flaky"));
+    expect(await run(loader => loader.upgrade("flaky"))).toMatchObject({ state: "enabled" });
+    expect(events).toEqual(["flaky open", "flaky close", "flaky open"]);
+  });
+
+  test("code that cannot be loaded leaves the previous version running", async () => {
+    const { events, run, state } = await running();
+    await writeFile(greeterFile("plugin.ts"), "export default {};");
+    expect(await run(loader => Effect.flip(loader.upgrade("greeter")))).toMatchObject({ _tag: "InvalidPluginExport" });
+    expect(await state("greeter")).toBe("enabled");
+    expect(events).toEqual(["greeter open hello"]);
+  });
+
+  test("a version rejected at registration does not stop the previous one", async () => {
+    const { events, run, state } = await running();
+    // The new version claims a service that the host reserves for itself.
+    await writeFile(
+      greeterFile("plugin.ts"),
+      greeterSource().replace("provides: [Greeter]", "provides: [Greeter, Probe]")
+    );
+    expect(await run(loader => Effect.flip(loader.upgrade("greeter")))).toMatchObject({ _tag: "ServiceConflict" });
+    expect(await state("greeter")).toBe("enabled");
+    expect(events).toEqual(["greeter open hello"]);
+  });
+
+  test("a version that fails to enable is rolled back to the previous one", async () => {
+    const { events, run, state } = await running({ listener: true });
+    await writeGreeter("broken", { enable: `yield* Effect.fail(new Error("no config"));` });
+    expect(await run(loader => Effect.flip(loader.upgrade("greeter")))).toMatchObject({ _tag: "ReplaceFailed" });
+    expect(await state("greeter")).toBe("enabled");
+    expect(await state("listener")).toBe("enabled");
+    expect(events.at(-1)).toBe("listener heard hello");
+
+    await writeGreeter("fixed");
+    await run(loader => loader.upgrade("greeter"));
+    expect(events.at(-1)).toBe("listener heard fixed");
+  });
+
+  test("a provider that no longer provides a service leaves its dependents waiting", async () => {
+    const { run, state } = await running({ listener: true });
+    await writeGreeter("solo", { provides: false });
+    await run(loader => loader.upgrade("greeter"));
+    expect(await state("listener")).toBe("waiting");
+  });
+
+  test("refuses a package whose manifest now declares another id", async () => {
+    const { run, state } = await running();
+    await writeFile(join(paths.plugins, "greeter", "package.json"), manifest("renamed"));
+    const error = await run(loader => Effect.flip(loader.upgrade("greeter")));
+    expect(error).toMatchObject({
+      _tag: "InvalidManifest",
+      reason: expect.stringContaining('now declares plugin "renamed"'),
+    });
+    expect(await state("greeter")).toBe("enabled");
+  });
+
+  test.each([
+    ["a dependency throws at load", `throw new Error("not yet"); export const greeting = "x";`],
+    ["a relative import is missing", undefined],
+    ["an imported binding is missing", `export const other = "x";`],
+  ])("recovers once the file is fixed when %s", async (_, broken) => {
+    const { events, run } = await running();
+    if (broken === undefined)
+      await writeFile(greeterFile("plugin.ts"), greeterSource().replace("./greeting", "./missing"));
+    else await writeFile(greeterFile("greeting.ts"), broken);
+    expect(await run(loader => Effect.flip(loader.upgrade("greeter")))).toMatchObject({ _tag: "ImportFailed" });
+    expect(await run(loader => Effect.flip(loader.upgrade("greeter")))).toMatchObject({ _tag: "ImportFailed" });
+
+    await writeGreeter("fixed");
+    expect(await run(loader => loader.upgrade("greeter"))).toMatchObject({ state: "enabled" });
+    expect(events.at(-1)).toBe("greeter open fixed");
+  });
+
+  test("an install that failed to import succeeds once the package is fixed", async () => {
+    const path = join(paths.tmp, "dropped", "later");
+    await writePackage(path, { "package.json": manifest("later"), "src/plugin.ts": `import "./missing";` });
+    const { run } = await setup();
+    expect(await run(loader => Effect.flip(loader.install(path)))).toMatchObject({ _tag: "ImportFailed" });
+    await pluginPackage(path);
+    expect(await run(loader => loader.install(path))).toMatchObject({ state: "enabled" });
+    expect(await run(loader => loader.failures)).toEqual([]);
+  });
+});
+
+describe("interruption", () => {
+  test("an interrupted upgrade still completes, and its modules are released later", async () => {
+    const { loader, run, state } = await running();
+    await writePackage(join(paths.plugins, "greeter"), {
+      "src/plugin.ts": `${ticker("slowTicks")}\n${greeterSource({ enable: `yield* Effect.sleep("60 millis");` })}`,
+    });
+    const upgrading = Effect.runFork(loader.upgrade("greeter"));
+    await Bun.sleep(20);
+    await Effect.runPromise(Fiber.interrupt(upgrading));
+    expect(await state("greeter")).toBe("enabled");
+    expect((await run(l => l.packages)).map(plugin => plugin.id)).toEqual(["greeter"]);
+
+    await run(l => l.uninstall("greeter"));
+    expect(await state("greeter")).toBe("absent");
+    expect(await stopped("slowTicks")).toBe(true);
+  });
+
+  test("an interrupted uninstall still completes", async () => {
+    await pluginPackage(join(paths.plugins, "slow"), "slow", {
+      body: `yield* Effect.addFinalizer(() => Effect.sleep("60 millis"));`,
+    });
+    const { loader, run, state } = await setup();
+    await run(l => l.discover);
+    await run((_, manager) => manager.enableAll);
+
+    const uninstalling = Effect.runFork(loader.uninstall("slow"));
+    await Bun.sleep(20);
+    await Effect.runPromise(Fiber.interrupt(uninstalling));
+    expect(await state("slow")).toBe("absent");
+    expect(await run(l => l.packages)).toEqual([]);
+  });
+});

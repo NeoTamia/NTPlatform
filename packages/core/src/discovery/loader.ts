@@ -2,40 +2,59 @@
  * Plugin discovery and hot install.
  *
  * A plugin package declares itself in its `package.json`
- * (`"ntplatform": { "id": "greeter", "plugin": "./src/plugin.ts" }`) and its module default-exports
- * a `definePlugin(...)` definition. The loader finds such packages in a plugins directory and among
- * the host's dependencies, imports them and registers them in the {@link PluginManager}. It can
- * install, upgrade and uninstall packages while the host runs, and watch the plugins directory to
- * do so on its own.
+ * (`"ntplatform": { "id": "greeter", "plugin": "./src/plugin.ts" }`, see
+ * `@neotamia/ntplatform-sdk/manifest`) and its module default-exports a `definePlugin(...)`
+ * definition. The loader finds such packages in a plugins directory and among the host's
+ * dependencies, loads them and registers them in the {@link PluginManager}. It can install,
+ * upgrade and uninstall packages while the host runs, and watch the plugins directory to do so on
+ * its own. A package that only declares a `dashboard` is not the loader's business: it is skipped.
  *
  * Trust: importing a module runs its code with the host's privileges. Only packages on the
  * allowlist are imported; the allowlist is checked against the manifest before any code runs.
  *
- * Limits of reloading (see `bun.ts`): an upgrade drops the package's own modules from the module
- * cache and imports them again. Modules outside the package directory (`effect`, the SDK, the
- * package's dependencies installed elsewhere) stay cached and shared. Old module instances are
- * freed only once nothing references them: timers, listeners or globals a plugin sets outside its
- * scope keep them, and their code, alive. Top-level code runs again on each upgrade, and
- * module-level state starts over. The manager matches services by key string, so a dependent keeps
- * working with a reloaded provider as long as the service's shape does not change. The watcher
- * does not see changes made through a symbolic link to a directory outside the plugins directory.
+ * Reloading: each load of a package gets fresh copies of its modules (see the `ModuleImporter`
+ * port), released once the version they define no longer runs. Top-level code runs again on each
+ * load, and module-level state starts over. The manager matches services by key string, so a
+ * dependent keeps working with a reloaded provider as long as the service's shape does not change.
  *
  * @module
  */
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import type { Logger, PluginDefinition } from "@neotamia/ntplatform-sdk";
-import { Cause, Context, Duration, Effect, Layer, Option, Queue, Result, Schema, type Scope, Semaphore } from "effect";
+import { declaresPlugin, decodePluginPackage } from "@neotamia/ntplatform-sdk/manifest";
+import {
+  Cause,
+  Clock,
+  Context,
+  Duration,
+  Effect,
+  Layer,
+  Option,
+  Queue,
+  Result,
+  Schema,
+  type Scope,
+  Semaphore,
+} from "effect";
 import {
   DuplicatePlugin,
   type InvalidPlugin,
   PluginManager,
   type PluginStatus,
+  type ReplaceFailed,
   type ServiceConflict,
   UnknownPlugin,
 } from "../manager";
-import { type FileSystemError, InvalidManifest, InvalidPluginExport, type LoadError, NotAllowed } from "./errors";
-import { ModuleImporter, PluginFiles } from "./ports";
-import { declaresPlugin, decodeDefinition, decodeManifest } from "./schema";
+import {
+  type FileSystemError,
+  ImportFailed,
+  InvalidManifest,
+  InvalidPluginExport,
+  type LoadError,
+  NotAllowed,
+} from "./errors";
+import { type LoadedModule, ModuleImporter, PluginFiles } from "./ports";
+import { decodeDefinition } from "./schema";
 
 /**
  * Plugins the host trusts. A package is loaded when its declared id is listed in `ids`, or when its
@@ -59,10 +78,12 @@ export interface PluginLoaderOptions {
   readonly logger?: Logger;
   /** Quiet period the watcher waits for before it applies changes. Defaults to 200 ms. */
   readonly watchDebounce?: Duration.Input;
+  /** Longest the watcher holds changes back while they keep coming. Defaults to 2 seconds. */
+  readonly watchMaxWait?: Duration.Input;
 }
 
 /** A plugin package the loader installed. */
-export interface PluginPackage {
+export interface InstalledPackage {
   readonly id: string;
   readonly name: string;
   readonly version?: string;
@@ -74,10 +95,13 @@ export interface PluginPackage {
   readonly module: string;
 }
 
+export type InstallError = LoadError | DuplicatePlugin | InvalidPlugin | ServiceConflict;
+export type UpgradeError = LoadError | UnknownPlugin | InvalidPlugin | ServiceConflict | ReplaceFailed;
+
 export interface LoadFailure {
   /** Package directory, or the source that could not be read. */
   readonly path: string;
-  readonly error: LoadError | DuplicatePlugin | InvalidPlugin | ServiceConflict | FileSystemError;
+  readonly error: InstallError | UpgradeError | FileSystemError;
 }
 
 export interface DiscoveryReport {
@@ -89,27 +113,26 @@ export interface DiscoveryReport {
 
 export interface PluginLoaderShape {
   /**
-   * Loads and registers every plugin of the configured sources. It does not enable them: run the
-   * manager's `enableAll` next, which enables providers before the plugins that require them.
+   * Loads and registers every plugin of the configured sources that is not installed yet. It does
+   * not enable them: run the manager's `enableAll` next.
    */
   readonly discover: Effect.Effect<DiscoveryReport>;
   /** Loads the plugin package at `path`, registers it and enables it. */
-  readonly install: (
-    path: string
-  ) => Effect.Effect<PluginStatus, LoadError | DuplicatePlugin | InvalidPlugin | ServiceConflict>;
+  readonly install: (path: string) => Effect.Effect<PluginStatus, InstallError>;
   /**
-   * Loads the code of an installed plugin again and swaps it in, in the state the plugin was in.
-   * When the new code cannot be loaded or registered, the previous version stays.
+   * Loads the code of an installed plugin again and swaps it in with the manager's `replace`. When
+   * the new code cannot be loaded, registered or enabled, the previous version keeps running.
    */
-  readonly upgrade: (
-    id: string
-  ) => Effect.Effect<PluginStatus, LoadError | UnknownPlugin | InvalidPlugin | ServiceConflict>;
-  /** Disables an installed plugin, unregisters it and drops its modules. Its files stay on disk. */
+  readonly upgrade: (id: string) => Effect.Effect<PluginStatus, UpgradeError>;
+  /** Disables an installed plugin, unregisters it and releases its modules. Its files stay on disk. */
   readonly uninstall: (id: string) => Effect.Effect<void, UnknownPlugin>;
-  readonly packages: Effect.Effect<readonly PluginPackage[]>;
+  readonly packages: Effect.Effect<readonly InstalledPackage[]>;
+  /** The last failure of each package path that failed and has not loaded since. */
+  readonly failures: Effect.Effect<readonly LoadFailure[]>;
   /**
-   * Watches the plugins directory until the scope closes: a new package is installed, a changed
-   * one upgraded, a removed one uninstalled. Does nothing without a `directory`.
+   * Watches the plugins directory until the scope closes: a new package is installed, a package
+   * whose loaded files changed is upgraded, a removed one uninstalled. Does nothing without a
+   * `directory`.
    */
   readonly watch: Effect.Effect<void, FileSystemError, Scope.Scope>;
 }
@@ -123,12 +146,17 @@ export class PluginLoader extends Context.Service<PluginLoader, PluginLoaderShap
 }
 
 interface Installed {
-  readonly package: PluginPackage;
-  readonly definition: PluginDefinition;
+  readonly package: InstalledPackage;
+  readonly module: LoadedModule;
+  /**
+   * Digest of each file this version was read from (real paths, its `package.json` included), to
+   * tell a change of its code from a write that leaves it as it was.
+   */
+  readonly files: ReadonlyMap<string, string>;
 }
 
 /** What the manifest tells about a package, before any of its code runs. */
-type Candidate = Omit<PluginPackage, "name">;
+type Candidate = Omit<InstalledPackage, "name">;
 
 const HostManifest = Schema.Struct({
   dependencies: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
@@ -143,16 +171,32 @@ export const makePluginLoader = (
     const modules = yield* ModuleImporter;
     const log = options.logger ?? consoleLogger;
     const installed = new Map<string, Installed>();
+    const failures = new Map<string, LoadFailure>();
     const lock = yield* Semaphore.make(1);
-    const serialized = lock.withPermits(1);
-    const debounce = Duration.fromInputUnsafe(options.watchDebounce ?? "200 millis");
+    // Like the manager's operations: an interrupted caller must not leave a plugin half swapped.
+    const serialized = <A, E>(operation: Effect.Effect<A, E>) => lock.withPermits(1)(Effect.uninterruptible(operation));
+    const debounce = Duration.toMillis(Duration.fromInputUnsafe(options.watchDebounce ?? "200 millis"));
+    const maxWait = Duration.toMillis(Duration.fromInputUnsafe(options.watchMaxWait ?? "2 seconds"));
     const allowedIds = new Set(options.allow.ids ?? []);
     // Real paths, so that a symbolic link cannot move a package into an allowed directory.
     const allowedRoots = yield* Effect.forEach(options.allow.paths ?? [], path =>
       files.realPath(resolve(path)).pipe(Effect.map(Option.getOrElse(() => resolve(path))))
     );
 
-    /** Reads and checks a package's manifest. None when the package declares no plugin. */
+    // Only the loader's own messages are logged, and the class of an import's cause: the cause
+    // itself may carry anything, so it is kept in `failures` for the caller to show.
+    const report = (failure: LoadFailure) => {
+      const { path, error } = failure;
+      failures.set(path, failure);
+      log.warn("plugin not loaded", {
+        path,
+        error: error.name,
+        reason: error.message,
+        ...(error instanceof ImportFailed ? { cause: errorName(error.cause) } : {}),
+      });
+    };
+
+    /** Reads and checks a package's manifest. None when the package declares no back-end plugin. */
     const readCandidate = (path: string): Effect.Effect<Option.Option<Candidate>, InvalidManifest | NotAllowed> =>
       Effect.gen(function* () {
         const invalid = (reason: string) => new InvalidManifest({ path, reason });
@@ -162,11 +206,16 @@ export const makePluginLoader = (
           .readJson(join(root.value, "package.json"))
           .pipe(Effect.mapError(() => invalid("package.json is missing or is not valid JSON")));
         if (!declaresPlugin(json)) return Option.none();
-        const manifest = yield* decodeManifest(json).pipe(Effect.mapError(error => invalid(error.message)));
-        const { id } = manifest.ntplatform;
-        const module = yield* files.realPath(resolve(root.value, manifest.ntplatform.plugin));
+        const manifest = yield* decodePluginPackage(json).pipe(Effect.mapError(error => invalid(error.message)));
+        const { id, plugin } = manifest.ntplatform;
+        // A dashboard-only package: the dashboard build reads it, not the loader.
+        if (plugin === undefined) return Option.none();
+        const declared = resolve(root.value, plugin);
+        const module = yield* files.realPath(declared);
         if (Option.isNone(module)) return yield* invalid("ntplatform.plugin does not exist");
         if (!isWithin(module.value, root.value)) return yield* invalid("ntplatform.plugin points outside the package");
+        // A directory would be resolved through its own `main` or `index`, which can lead outside.
+        if (!(yield* files.isFile(module.value))) return yield* invalid("ntplatform.plugin must be a file");
         if (!allowedIds.has(id) && !allowedRoots.some(allowed => isWithin(root.value, allowed))) {
           return yield* new NotAllowed({ id, path });
         }
@@ -179,117 +228,105 @@ export const makePluginLoader = (
         });
       });
 
+    const requireCandidate = (path: string) =>
+      readCandidate(path).pipe(
+        Effect.flatMap(found =>
+          Option.isSome(found)
+            ? Effect.succeed(found.value)
+            : Effect.fail(new InvalidManifest({ path, reason: "package.json declares no ntplatform.plugin" }))
+        )
+      );
+
     /** Runs the package's code, from disk, and checks what it exports. */
-    const importDefinition = (candidate: Candidate): Effect.Effect<PluginDefinition, LoadError> =>
+    const load = (
+      candidate: Candidate
+    ): Effect.Effect<{ readonly definition: PluginDefinition; readonly installed: Installed }, LoadError> =>
       Effect.gen(function* () {
+        const module = yield* modules.load(candidate.module, error =>
+          log.error("plugin module error", { plugin: candidate.id, error: errorName(error) })
+        );
         const invalid = (reason: string) => new InvalidPluginExport({ path: candidate.module, reason });
-        yield* modules.evict(candidate.root);
-        const namespace = yield* modules.load(candidate.module);
+        const namespace = module.namespace;
         const exported =
           typeof namespace === "object" && namespace !== null && "default" in namespace ? namespace.default : undefined;
         const definition = yield* decodeDefinition(exported).pipe(
-          Effect.mapError(error => invalid(`the default export is not a plugin definition: ${error.message}`))
+          Effect.mapError(error => invalid(`the default export is not a plugin definition: ${error.message}`)),
+          Effect.filterOrFail(
+            ({ id }) => id === candidate.id,
+            ({ id }) => invalid(`it exports plugin "${id}", package.json declares "${candidate.id}"`)
+          ),
+          Effect.tapError(() => module.release)
         );
-        if (definition.id !== candidate.id) {
-          return yield* invalid(`it exports plugin "${definition.id}", package.json declares "${candidate.id}"`);
-        }
-        return definition;
-      }).pipe(Effect.tapError(() => modules.evict(candidate.root)));
-
-    const ensureNew = (id: string): Effect.Effect<void, DuplicatePlugin> =>
-      Effect.gen(function* () {
-        const registered = Option.isSome(yield* Effect.option(manager.status(id)));
-        if (registered || installed.has(id)) return yield* new DuplicatePlugin({ id });
+        // Digests taken after the import: a write that lands during it is caught by the next one.
+        const digests = yield* Effect.forEach([...module.files, join(candidate.root, "package.json")], file =>
+          files.fingerprint(file).pipe(Effect.map(digest => [file, Option.getOrElse(digest, () => "")] as const))
+        );
+        return {
+          definition,
+          installed: { package: { ...candidate, name: definition.name }, module, files: new Map(digests) },
+        };
       });
 
-    /** Loads and registers a new package. None when the package declares no plugin. */
-    const add = (
-      path: string
-    ): Effect.Effect<Option.Option<PluginStatus>, LoadError | DuplicatePlugin | InvalidPlugin | ServiceConflict> =>
+    /** Loads and registers a new package. None when the package declares no back-end plugin. */
+    const add = (path: string): Effect.Effect<Option.Option<PluginStatus>, InstallError> =>
       Effect.gen(function* () {
         const candidate = yield* readCandidate(path);
         if (Option.isNone(candidate)) return Option.none();
-        yield* ensureNew(candidate.value.id);
-        const definition = yield* importDefinition(candidate.value);
+        const { id } = candidate.value;
+        const registered = Option.isSome(yield* Effect.option(manager.status(id)));
+        if (registered || installed.has(id)) return yield* new DuplicatePlugin({ id });
+        const loaded = yield* load(candidate.value);
         const status = yield* manager
-          .register(definition)
-          .pipe(Effect.tapError(() => modules.evict(candidate.value.root)));
-        installed.set(definition.id, { package: { ...candidate.value, name: definition.name }, definition });
-        log.info("plugin installed", { plugin: definition.id, path });
+          .register(loaded.definition)
+          .pipe(Effect.tapError(() => loaded.installed.module.release));
+        installed.set(id, loaded.installed);
+        failures.delete(path);
+        log.info("plugin installed", { plugin: id, path });
         return Option.some(status);
       });
 
-    /** Puts a re-registered plugin back in the state it was in. */
-    const restore = (id: string, previous: Option.Option<PluginStatus>): Effect.Effect<void> => {
-      if (Option.isNone(previous)) return Effect.void;
-      const { state } = previous.value;
-      // A failed plugin gets another chance with the new code; a waiting one waits again. The status
-      // does not tell an explicit disable from a shutdown (`disableAll`): a disabled plugin is kept
-      // off explicitly, so a plugin upgraded between `disableAll` and `enableAll` stays off.
-      const operation =
-        state === "registered" ? Effect.void : state === "disabled" ? manager.disable(id) : manager.enable(id);
-      // The plugin was registered just before, under the loader's lock.
-      return Effect.asVoid(Effect.orDie(operation));
-    };
-
-    const install = (path: string) =>
+    const install = (path: string): Effect.Effect<PluginStatus, InstallError> =>
       Effect.gen(function* () {
         const absolute = resolve(path);
         const status = yield* add(absolute);
         if (Option.isNone(status)) {
-          return yield* new InvalidManifest({ path: absolute, reason: "package.json has no ntplatform field" });
+          return yield* new InvalidManifest({ path: absolute, reason: "package.json declares no ntplatform.plugin" });
         }
         // Registered just before, under the loader's lock.
         return yield* Effect.orDie(manager.enable(status.value.id));
       });
 
-    const upgrade = (id: string) =>
+    const upgrade = (id: string): Effect.Effect<PluginStatus, UpgradeError> =>
       Effect.gen(function* () {
         const current = installed.get(id);
         if (!current) return yield* new UnknownPlugin({ id });
-        const found = yield* readCandidate(current.package.path);
-        if (Option.isNone(found)) {
-          return yield* new InvalidManifest({
-            path: current.package.path,
-            reason: "package.json has no ntplatform field",
-          });
-        }
-        const candidate = found.value;
+        const candidate = yield* requireCandidate(current.package.path);
         if (candidate.id !== id) {
           return yield* new InvalidManifest({
             path: candidate.path,
             reason: `package.json now declares plugin "${candidate.id}" instead of "${id}"`,
           });
         }
-        const definition = yield* importDefinition(candidate);
+        const loaded = yield* load(candidate);
         const previous = yield* Effect.option(manager.status(id));
-        yield* Effect.ignore(manager.unregister(id));
-        const registered = yield* Effect.result(manager.register(definition));
-        if (Result.isFailure(registered)) {
-          // The previous version's modules left the cache, but its definition still holds them.
-          yield* Effect.ignore(manager.register(current.definition));
-          yield* restore(id, previous);
-          return yield* registered.failure;
-        }
-        installed.set(id, { package: { ...candidate, name: definition.name }, definition });
-        yield* restore(id, previous);
+        // Validated before anything stops; on any failure the previous version keeps running.
+        yield* manager.replace(id, loaded.definition).pipe(Effect.tapError(() => loaded.installed.module.release));
+        installed.set(id, loaded.installed);
+        yield* current.module.release;
+        failures.delete(candidate.path);
+        // `replace` restarts only a running plugin; a failed one gets another chance with new code.
+        if (Option.isSome(previous) && previous.value.state === "failed") yield* Effect.ignore(manager.enable(id));
         log.info("plugin upgraded", { plugin: id, path: candidate.path });
         return yield* Effect.orDie(manager.status(id));
-      }).pipe(
-        Effect.catchTag("DuplicatePlugin", error =>
-          // Only reachable if the plugin was registered again between unregister and register,
-          // which the loader's lock prevents for plugins it installed.
-          Effect.die(error)
-        )
-      );
+      });
 
-    const uninstall = (id: string) =>
+    const uninstall = (id: string): Effect.Effect<void, UnknownPlugin> =>
       Effect.gen(function* () {
         const current = installed.get(id);
         if (!current) return yield* new UnknownPlugin({ id });
         yield* Effect.ignore(manager.unregister(id));
         installed.delete(id);
-        yield* modules.evict(current.package.root);
+        yield* current.module.release;
         log.info("plugin uninstalled", { plugin: id, path: current.package.path });
       });
 
@@ -298,7 +335,7 @@ export const makePluginLoader = (
       Effect.gen(function* () {
         const paths: string[] = [];
         for (const name of yield* files.readDirectory(directory)) {
-          if (name.startsWith(".")) continue;
+          if (name.startsWith(".") || name === "node_modules") continue;
           if (!name.startsWith("@")) {
             paths.push(join(directory, name));
             continue;
@@ -316,13 +353,19 @@ export const makePluginLoader = (
         const manifest = yield* Schema.decodeUnknownEffect(HostManifest)(json).pipe(
           Effect.mapError(error => new InvalidManifest({ path: hostPackage, reason: error.message }))
         );
-        return Object.keys(manifest.dependencies ?? {}).map(name => join(dirname(hostPackage), "node_modules", name));
+        const from = resolve(hostPackage, "..");
+        return yield* Effect.forEach(Object.keys(manifest.dependencies ?? {}), name =>
+          files.resolvePackage(name, from).pipe(
+            // An unresolved dependency is reported at the path a flat install would use.
+            Effect.map(Option.getOrElse(() => join(from, "node_modules", name)))
+          )
+        );
       });
 
-    // Only the loader's own messages are logged: an `ImportFailed` keeps the plugin's error in `cause`.
-    // A tagged error's name is its tag.
-    const report = (path: string, error: Error) =>
-      log.warn("plugin not loaded", { path, error: error.name, reason: error.message });
+    const isInstalledAt = (path: string, root: Option.Option<string>) =>
+      [...installed.values()].some(
+        ({ package: plugin }) => plugin.path === path || (Option.isSome(root) && plugin.root === root.value)
+      );
 
     const discover = Effect.gen(function* () {
       const failed: LoadFailure[] = [];
@@ -344,55 +387,85 @@ export const makePluginLoader = (
           continue;
         }
         for (const path of paths.success) {
-          // The same package can be both in the directory and a dependency of the host.
+          // The same package can be both in the directory and a dependency of the host, and a
+          // second discovery finds the packages the first one installed.
           const root = yield* files.realPath(path);
-          if (Option.isSome(root) && seen.has(root.value)) continue;
+          if ((Option.isSome(root) && seen.has(root.value)) || isInstalledAt(path, root)) continue;
           if (Option.isSome(root)) seen.add(root.value);
           const added = yield* Effect.result(add(path));
           if (Result.isFailure(added)) failed.push({ path, error: added.failure });
           else if (Option.isSome(added.success)) statuses.push(added.success.value);
         }
       }
-      for (const { path, error } of failed) report(path, error);
+      failed.forEach(report);
       log.info("plugins discovered", { installed: statuses.length, failed: failed.length });
       return { installed: statuses, failed };
     });
 
-    /** Applies the changes of the plugins directory to the packages whose top directory changed. */
-    const reconcile = (directory: string, changed: ReadonlySet<string>): Effect.Effect<void> =>
+    /** Whether changes below a package altered what its installed version loaded. */
+    const changedCode = (entry: Installed, changed: readonly string[]): Effect.Effect<boolean> =>
       Effect.gen(function* () {
-        const listed = yield* Effect.result(listDirectory(directory));
-        if (Result.isFailure(listed)) return report(directory, listed.failure);
+        const { path, root } = entry.package;
+        // The package directory itself: replaced, or a symbolic link switched to another release.
+        if (changed.includes(path)) {
+          const now = yield* files.realPath(path);
+          if (Option.isNone(now) || now.value !== root) return true;
+        }
+        const loaded = new Set(
+          changed.filter(file => isWithin(file, path)).map(file => join(root, relative(path, file)))
+        );
+        for (const file of loaded) {
+          const recorded = entry.files.get(file);
+          if (recorded === undefined) continue;
+          const digest = yield* files.fingerprint(file);
+          if (Option.getOrElse(digest, () => "") !== recorded) return true;
+        }
+        return false;
+      });
+
+    /** Applies a batch of changes of the plugins directory. */
+    const reconcile = (directory: string, changes: readonly string[]): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        const exists = Option.isSome(yield* files.realPath(directory));
+        // The system watch goes with the directory: a directory created again is not watched.
+        if (!exists) log.error("plugin watcher stopped", { directory, reason: "the directory was removed" });
+        const listed = exists ? yield* Effect.result(listDirectory(directory)) : Result.succeed<string[]>([]);
+        if (Result.isFailure(listed)) return report({ path: directory, error: listed.failure });
         const present = new Set(listed.success);
-        const fromDirectory = [...installed.values()].filter(({ package: { path } }) => isWithin(path, directory));
-        const touched = (path: string) => changed.has(relative(directory, path).split(sep)[0] ?? "");
-        let added = false;
-        for (const { package: plugin } of fromDirectory) {
-          if (present.has(plugin.path) && !touched(plugin.path)) continue;
-          if (present.has(plugin.path)) {
-            const candidate = yield* Effect.result(readCandidate(plugin.path));
+        const rescan = changes.includes("");
+        const absolute = [...new Set(changes)].map(change => join(directory, change));
+        // Only the packages that sit in a slot of the directory: one installed from a nested path
+        // is not the watcher's to remove.
+        const managed = [...installed.values()].filter(({ package: { path } }) => {
+          const slot = isWithin(path, directory) ? slotOf(relative(directory, path)) : undefined;
+          return slot !== undefined && join(directory, slot) === path;
+        });
+        for (const entry of managed) {
+          const { id, path } = entry.package;
+          if (present.has(path)) {
+            if (!(yield* changedCode(entry, absolute))) continue;
+            const candidate = yield* Effect.result(readCandidate(path));
             // A manifest being edited can be invalid for a moment: keep the running version.
             if (Result.isFailure(candidate)) {
-              report(plugin.path, candidate.failure);
+              report({ path, error: candidate.failure });
               continue;
             }
-            if (Option.isSome(candidate.success) && candidate.success.value.id === plugin.id) {
-              const upgraded = yield* Effect.result(serialized(upgrade(plugin.id)));
-              if (Result.isFailure(upgraded)) report(plugin.path, upgraded.failure);
+            if (Option.isSome(candidate.success) && candidate.success.value.id === id) {
+              const upgraded = yield* Effect.result(serialized(upgrade(id)));
+              if (Result.isFailure(upgraded)) report({ path, error: upgraded.failure });
               continue;
             }
           }
           // Removed, no longer a plugin, or now another plugin: the new one is added below.
-          yield* Effect.ignore(serialized(uninstall(plugin.id)));
+          yield* Effect.ignore(serialized(uninstall(id)));
         }
         for (const path of present) {
-          if (!touched(path) || [...installed.values()].some(({ package: plugin }) => plugin.path === path)) continue;
-          const result = yield* Effect.result(serialized(add(path)));
-          if (Result.isFailure(result)) report(path, result.failure);
-          else if (Option.isSome(result.success)) added = true;
+          const touched = rescan || absolute.some(change => isWithin(change, path) || isWithin(path, change));
+          if (!touched || isInstalledAt(path, Option.none())) continue;
+          const added = yield* Effect.result(serialized(add(path)));
+          if (Result.isFailure(added)) report({ path, error: added.failure });
+          else if (Option.isSome(added.success)) yield* Effect.ignore(manager.enable(added.success.value.id));
         }
-        // Providers before the plugins that require them, as at boot.
-        if (added) yield* manager.enableAll;
       }).pipe(
         // The watcher must outlive a defect in one batch.
         Effect.catchCause(cause =>
@@ -406,35 +479,72 @@ export const makePluginLoader = (
       if (options.directory === undefined) return;
       const directory = resolve(options.directory);
       const changes = yield* Queue.unbounded<string>();
-      yield* files.watch(directory, path => {
-        const top = path.split(sep)[0];
-        if (top !== undefined && top !== "" && !top.startsWith(".")) Queue.offerUnsafe(changes, top);
+      yield* files.watch(directory, {
+        onChange: path => {
+          // Dependencies and hidden directories (caches, VCS metadata) never hold loaded code.
+          if (path.split(sep).some(segment => segment === "node_modules" || segment.startsWith("."))) return;
+          Queue.offerUnsafe(changes, path);
+        },
+        onClose: error => {
+          log.error("plugin watcher stopped", { directory, ...(error ? { error: errorName(error.cause) } : {}) });
+          // Whatever happened to the directory, the next batch compares it with what runs.
+          Queue.offerUnsafe(changes, "");
+        },
       });
-      /** Changed top directories, once no change came for the debounce period. */
+      /** Changes until none came for the debounce period, or for at most `maxWait`. */
       const batch = Effect.gen(function* () {
-        const changed = new Set([yield* Queue.take(changes)]);
+        const first = yield* Queue.take(changes);
+        const batched = [first];
+        const deadline = (yield* Clock.currentTimeMillis) + maxWait;
         for (;;) {
-          const next = yield* Effect.timeoutOption(Queue.take(changes), debounce);
-          if (Option.isNone(next)) return changed;
-          changed.add(next.value);
+          const left = deadline - (yield* Clock.currentTimeMillis);
+          if (left <= 0) return batched;
+          const next = yield* Effect.timeoutOption(Queue.take(changes), Math.min(debounce, left));
+          if (Option.isNone(next)) return batched;
+          batched.push(next.value);
         }
       });
-      yield* Effect.forkScoped(Effect.forever(Effect.flatMap(batch, changed => reconcile(directory, changed))));
+      yield* Effect.forkScoped(Effect.forever(Effect.flatMap(batch, batched => reconcile(directory, batched))));
       log.info("watching plugins", { directory });
     });
 
     return {
       discover: serialized(discover),
-      install: path => serialized(install(path)),
-      upgrade: id => serialized(upgrade(id)),
+      install: path =>
+        serialized(install(path)).pipe(
+          Effect.tapError(error => Effect.sync(() => report({ path: resolve(path), error })))
+        ),
+      upgrade: id =>
+        serialized(upgrade(id)).pipe(
+          Effect.tapError(error =>
+            Effect.sync(() => {
+              const path = installed.get(id)?.package.path;
+              if (path !== undefined) report({ path, error });
+            })
+          )
+        ),
       uninstall: id => serialized(uninstall(id)),
       packages: Effect.sync(() => [...installed.values()].map(entry => entry.package)),
+      failures: Effect.sync(() => [...failures.values()]),
       watch,
     };
   });
 
+/** The package slot a path below the plugins directory belongs to: `name` or `@scope/name`. */
+function slotOf(relativePath: string): string | undefined {
+  const [first, second] = relativePath.split(sep);
+  if (first === undefined || first === "") return undefined;
+  if (!first.startsWith("@")) return first;
+  return second === undefined ? undefined : join(first, second);
+}
+
 function isWithin(path: string, directory: string): boolean {
   return path === directory || path.startsWith(directory.endsWith(sep) ? directory : directory + sep);
+}
+
+/** Name of an unexpected error, without its message, which may carry arbitrary data. */
+function errorName(error: unknown): string {
+  return error instanceof Error ? error.name : typeof error;
 }
 
 const writeLog = (level: "info" | "warn" | "error") => (message: string, data?: Readonly<Record<string, unknown>>) =>
@@ -443,8 +553,3 @@ const writeLog = (level: "info" | "warn" | "error") => (message: string, data?: 
   );
 
 const consoleLogger: Logger = { info: writeLog("info"), warn: writeLog("warn"), error: writeLog("error") };
-
-/** Name of an unexpected error, without its message, which may carry arbitrary data. */
-function errorName(error: unknown): string {
-  return error instanceof Error ? error.name : typeof error;
-}
