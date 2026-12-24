@@ -23,7 +23,9 @@
  *   file it read changes or a new file appears in it;
  * - files outside the package directory (`plugins/_shared/util.ts`) and in its `node_modules`
  *   are not watched: upgrade the package explicitly after changing them;
- * - a plugin that rewrites a file it imports is reloaded each time it does.
+ * - a plugin that rewrites a file it imports is reloaded each time it does;
+ * - operations run one at a time: while an upgrade migrates its database, the changes that come
+ *   are applied in the next batch, once it is done.
  *
  * Never call the loader from a plugin's `enable` or finalizers: the operation would wait on the
  * one that is running it, as for the manager.
@@ -90,7 +92,11 @@ export interface PluginLoaderOptions {
   readonly allow: PluginAllowlist;
   /** Defaults to JSON lines on the console. */
   readonly logger?: Logger;
-  /** How long importing a plugin module may take before it fails. Defaults to 30 seconds. */
+  /**
+   * How long importing a plugin module may take before it fails. Defaults to 30 seconds. It covers
+   * the import only: an upgrade then waits for the manager's `replace`, which runs the new version's
+   * migrations and may take up to twice the manager's `migrationTimeout`.
+   */
   readonly loadTimeout?: Duration.Input;
   /**
    * How long a stopped version's modules are kept before they are released, for its release to
@@ -221,8 +227,6 @@ export const makePluginLoader = (
     const lock = yield* Semaphore.make(1);
     // Like the manager's operations: an interrupted caller must not leave a plugin half swapped.
     const serialized = <A, E>(operation: Effect.Effect<A, E>) => lock.withPermits(1)(Effect.uninterruptible(operation));
-    const millis = (input: Duration.Input | undefined, fallback: Duration.Input) =>
-      Duration.toMillis(Duration.fromInputUnsafe(input ?? fallback));
     const loadTimeout = millis(options.loadTimeout, "30 seconds");
     const releaseDelay = millis(options.releaseDelay, "1 minute");
     const debounce = millis(options.watchDebounce, "200 millis");
@@ -250,12 +254,6 @@ export const makePluginLoader = (
     /** Released once a release that outlived the manager's timeout had time to finish. */
     const retire = (module: LoadedModule): Effect.Effect<void> =>
       Effect.asVoid(Effect.forkDetach(Effect.andThen(Effect.sleep(releaseDelay), module.release)));
-
-    /** Whether a path below a package is in its `node_modules` or a hidden directory. */
-    const ignored = (path: string, root: string) =>
-      relative(root, path)
-        .split(sep)
-        .some(segment => segment === "node_modules" || segment.startsWith("."));
 
     const digestOf = (file: string, startedAt?: number): Effect.Effect<string> =>
       files.fingerprint(file).pipe(
@@ -573,10 +571,6 @@ export const makePluginLoader = (
         ? files.realPath(path).pipe(Effect.map(now => Option.isNone(now) || now.value !== root))
         : Effect.succeed(false);
 
-    /** The changed files below a package, as real paths below its root. */
-    const changedFiles = (path: string, root: string, changed: readonly string[]) =>
-      changed.filter(file => file !== path && isWithin(file, path)).map(file => join(root, relative(path, file)));
-
     /** Whether changes below a package altered what its installed version runs. */
     const changedCode = (entry: Installed, changed: readonly string[]): Effect.Effect<boolean> =>
       Effect.gen(function* () {
@@ -789,6 +783,22 @@ export const makePluginLoader = (
       watch,
     };
   });
+
+function millis(input: Duration.Input | undefined, fallback: Duration.Input): number {
+  return Duration.toMillis(Duration.fromInputUnsafe(input ?? fallback));
+}
+
+/** Whether a path below a package is in its `node_modules` or a hidden directory. */
+function ignored(path: string, root: string): boolean {
+  return relative(root, path)
+    .split(sep)
+    .some(segment => segment === "node_modules" || segment.startsWith("."));
+}
+
+/** The changed files below a package, as real paths below its root. */
+function changedFiles(path: string, root: string, changed: readonly string[]): string[] {
+  return changed.filter(file => file !== path && isWithin(file, path)).map(file => join(root, relative(path, file)));
+}
 
 /** The package slot a path below the plugins directory belongs to: `name` or `@scope/name`. */
 function slotOf(relativePath: string): string | undefined {

@@ -24,8 +24,18 @@ export const PluginDefinitionSchema = Schema.Struct({
   name: Schema.NonEmptyString,
   requires: Schema.Array(ServiceKeySchema),
   provides: Schema.Array(ServiceKeySchema),
+  migrations: Schema.optionalKey(Schema.String),
   enable: Schema.declare(isEnable, { expected: "an Effect" }),
 });
 
-export const decodeDefinition: (value: unknown) => Effect.Effect<PluginDefinition, Schema.SchemaError> =
-  Schema.decodeUnknownEffect(PluginDefinitionSchema);
+const validateDefinition = Schema.decodeUnknownEffect(PluginDefinitionSchema);
+
+/**
+ * Checks the definition's shape and keeps every key, also those this schema does not know: the
+ * manager reads the definition as the SDK defines it, which may have grown.
+ */
+export const decodeDefinition = (value: unknown): Effect.Effect<PluginDefinition, Schema.SchemaError> =>
+  validateDefinition(value).pipe(
+    // The decode succeeded, so `value` is an object: its own keys are kept, the checked ones win.
+    Effect.map(checked => Object.assign({}, value as Readonly<Record<string, unknown>>, checked))
+  );

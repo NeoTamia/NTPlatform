@@ -285,6 +285,22 @@ describe("loading", () => {
     expect(await run(loader => loader.install(fine))).toMatchObject({ state: "enabled" });
   });
 
+  test("keeps the fields of a definition, such as its migrations", async () => {
+    const path = join(paths.tmp, "dropped", "migrated");
+    await writePackage(path, {
+      "package.json": manifest("migrated"),
+      "src/plugin.ts": `
+        import { definePlugin } from "@neotamia/ntplatform-sdk";
+        export default definePlugin({ id: "migrated", name: "Migrated", migrations: "${join(path, "drizzle")}" });`,
+    });
+    const { run } = await setup();
+    // The host has no migrator: a plugin that declares migrations cannot start.
+    expect(await run(loader => loader.install(path))).toMatchObject({
+      state: "failed",
+      failure: { reason: "migration" },
+    });
+  });
+
   test("the plugin module is not the main module of its graph", async () => {
     const path = await pluginPackage(join(paths.tmp, "dropped", "modest"), "modest", {
       prelude: `Reflect.set(globalThis, "modestMain", import.meta.main);`,
@@ -295,19 +311,19 @@ describe("loading", () => {
   });
 });
 
+/** A greeter whose release outlives the manager's disable timeout, with a ticker named `name`. */
+const slowGreeter = (name: string, greeting: string) =>
+  writePackage(join(paths.plugins, "greeter"), {
+    "package.json": manifest("greeter"),
+    "src/greeting.ts": `export const greeting = "${greeting}";`,
+    "src/plugin.ts": `${ticker(name)}\n${greeterSource({
+      enable: `yield* Effect.addFinalizer(() => Effect.andThen(Effect.sleep("200 millis"), Effect.sync(() => probe.record("released " + greeting))));`,
+    })}`,
+  });
+
+const slowSetup = () => setup({ releaseDelay: "400 millis" }, { disableTimeout: "50 millis" });
+
 describe("releasing", () => {
-  /** A greeter whose release outlives the manager's disable timeout, with a ticker named `name`. */
-  const slowGreeter = (name: string, greeting: string) =>
-    writePackage(join(paths.plugins, "greeter"), {
-      "package.json": manifest("greeter"),
-      "src/greeting.ts": `export const greeting = "${greeting}";`,
-      "src/plugin.ts": `${ticker(name)}\n${greeterSource({
-        enable: `yield* Effect.addFinalizer(() => Effect.andThen(Effect.sleep("200 millis"), Effect.sync(() => probe.record("released " + greeting))));`,
-      })}`,
-    });
-
-  const slowSetup = () => setup({ releaseDelay: "400 millis" }, { disableTimeout: "50 millis" });
-
   test("keeps the modules of the previous version for the release delay after an upgrade", async () => {
     await slowGreeter("firstTicks", "first");
     const { events, run } = await slowSetup();
