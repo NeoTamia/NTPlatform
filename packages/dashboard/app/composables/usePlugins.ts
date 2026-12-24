@@ -19,7 +19,7 @@ export interface PluginsState {
   readonly loaded: Readonly<Ref<boolean>>;
   /** Why the first list could not be loaded. Later failures keep the list and show a toast. */
   readonly problem: Readonly<Ref<ProblemDocument | undefined>>;
-  /** True while a list request is in flight. */
+  /** True while a list request someone asked for (not a silent one) is in flight. */
   readonly refreshing: Readonly<Ref<boolean>>;
   /** Ids with an action in flight. */
   readonly pending: Readonly<Ref<readonly string[]>>;
@@ -30,7 +30,7 @@ export interface PluginsState {
   run(plugin: PluginStatus, action: PluginAction): Promise<void>;
 }
 
-// The in-flight first load, shared by the layout, the pages and the route middleware.
+// The in-flight first load, shared by DashboardPage and the Plugins page.
 let firstLoad: Promise<boolean> | undefined;
 
 /**
@@ -67,7 +67,8 @@ export function usePlugins(): PluginsState {
   const load = async ({ silent = false }: LoadOptions = {}): Promise<boolean> => {
     sequence.value += 1;
     const request = sequence.value;
-    refreshing.value = true;
+    // A poll stays out of sight: the Refresh button spins for the loads someone asked for.
+    if (!silent) refreshing.value = true;
     try {
       const list = await api.list();
       if (request !== sequence.value) return true;
@@ -110,7 +111,7 @@ export function usePlugins(): PluginsState {
         toast.add({
           color: retried ? "neutral" : "error",
           icon: retried ? "i-lucide-rotate-cw" : "i-lucide-circle-alert",
-          title: retried ? `${next.name} will be retried` : `${next.name} failed to start`,
+          title: retried ? `${next.name} will be retried at the next start` : `${next.name} failed to start`,
           ...(next.failure === undefined
             ? {}
             : { description: `${failureLabel(next.failure.reason)}: ${next.failure.message}` }),

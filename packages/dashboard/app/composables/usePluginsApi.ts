@@ -25,6 +25,8 @@ export function usePluginsApi(): PluginsApi {
         baseURL,
         method,
         timeout: API_TIMEOUT_MS,
+        // ofetch retries a failed GET once by default: the dashboard reports the first failure.
+        retry: 0,
         headers: { accept: "application/json, application/problem+json" },
       });
     } catch (error) {

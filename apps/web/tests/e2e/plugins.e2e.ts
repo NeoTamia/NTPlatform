@@ -6,7 +6,10 @@ interface PluginStatus {
   id: string;
   name: string;
   state: "registered" | "enabling" | "migrating" | "enabled" | "waiting" | "disabled" | "failed";
-  failure?: { reason: "error" | "timeout" | "interrupted" | "contract" | "cycle" | "migration"; message: string };
+  failure?: {
+    reason: "error" | "timeout" | "interrupted" | "contract" | "cycle" | "migration" | "locked" | "pending";
+    message: string;
+  };
   waitingFor?: string[];
   suspendedBy?: string;
 }
@@ -171,4 +174,32 @@ test("shows the shell at once on a deep link while the list is slow", async ({ p
   await expect(page.getByRole("status", { name: "Loading the plugin" })).toBeVisible();
   release();
   await expect(page.getByText("Hello from the fixture plugin layer.")).toBeVisible();
+});
+
+test("offers both actions for a failure retried at the next start", async ({ page }) => {
+  const state = await mockPluginsApi(page, [
+    { id: "audit", name: "Audit", state: "failed", failure: { reason: "locked", message: "host b holds the lock" } },
+  ]);
+  await page.route(`${api}/audit/disable`, async route => {
+    const disabled: PluginStatus = { id: "audit", name: "Audit", state: "disabled" };
+    state.set("audit", disabled);
+    await json(route, disabled);
+  });
+  await page.goto("/plugins");
+
+  await expect(row(page, "audit").getByTestId("plugin-state")).toHaveText("Retried at the next start");
+  await expect(row(page, "audit").getByTestId("plugin-failure")).toHaveText(
+    "Another host is migrating it: host b holds the lock"
+  );
+  await expect(page.getByRole("button", { name: "Enable Audit" })).toBeVisible();
+  await page.getByRole("button", { name: "Disable Audit" }).click();
+  await expect(row(page, "audit").getByTestId("plugin-state")).toHaveText("Disabled");
+});
+
+test("gates a plugin page that has no dashboard layout", async ({ page }) => {
+  await mockPluginsApi(page, [{ id: "hello", name: "Hello", state: "disabled" }]);
+  await page.goto("/plugins/hello/bare");
+
+  await expect(page.getByTestId("plugin-unavailable")).toContainText("Hello is not enabled");
+  await expect(page.getByText("A bare page of the fixture plugin.")).toHaveCount(0);
 });

@@ -66,8 +66,10 @@ may read plugins:
 ```
 
 Pages get the dashboard layout; `title` sets the header. While the plugin is not enabled, or the
-user may not read that plugin, the layout shows a "plugin unavailable" page instead of the
-plugin's pages. `apps/web/tests/fixtures/plugins/hello` is a complete example used by the tests.
+user may not read that plugin, a "plugin unavailable" page replaces the plugin's pages, whatever
+their layout (`layout: false` included): the gate is `DashboardPage`, around `<NuxtPage />` in
+the layer's `app.vue`. A host that replaces `app.vue` keeps `<DashboardPage />` there.
+`apps/web/tests/fixtures/plugins/hello` is a complete example used by the tests.
 
 The `/plugins/<id>` namespace belongs to plugin `<id>` alone. Once `definePageMeta` has set each
 page's `path`, `alias` and `name`, the build fails when:
@@ -78,15 +80,26 @@ page's `path`, `alias` and `name`, the build fails when:
 - two owners use the same route name.
 
 A page belongs to the plugin whose package contains it, whatever nested `package.json` or extended
-directory sits in between. Values that `definePageMeta` computes at runtime cannot be seen at
-build: the dashboard checks the routes again when it starts and removes those that break the rule.
+directory sits in between; the lookup stops at the host's directory and at `node_modules`. An
+unnamed plugin page gets a reserved name (`ntplatform:<id>:<path>`). Values that `definePageMeta`
+computes at runtime cannot be seen at build: the dashboard checks the routes again when it starts,
+removes those that break the rule, and stops with an error when a plugin route was renamed at
+runtime (it may have replaced another page) or cannot be removed. With `experimental.staticRoutes` the route table is fixed: it only warns.
 
 ## Trust
 
 A plugin's dashboard layer is code that runs in the dashboard, like its back end runs in the API:
-install only plugins you trust. The page guard catches mistakes; it does not contain hostile code,
-which could still register Nuxt plugins, hooks or app config of its own. The API stays the
-authority: it checks every request with CASL whatever the dashboard shows.
+install only plugins you trust. The page guard and the activation gate catch mistakes; they do not
+contain deliberate code, which has other ways in:
+
+- a page file outside the plugin's package (a layer may extend any directory) is treated as a
+  host page: it may add routes anywhere outside the plugin namespaces;
+- Nuxt modules, global route middleware, `app/router.options.ts` and the `app:resolve` hook can
+  change routes, pages or the app itself after the guard ran;
+- Nuxt plugins, runtime hooks (`ntplatform:ability-source` included) and app config apply to the
+  whole dashboard.
+
+The API stays the authority: it checks every request with CASL whatever the dashboard shows.
 
 ## Authorization
 
@@ -119,7 +132,8 @@ id. It will become an Eden client once the admin API is merged; pages depend onl
 
 `usePlugins()` holds the statuses for the whole dashboard. Actions are optimistic, and the list is
 reloaded after each one; only the latest list response is applied. Requests time out after 10
-seconds. The layout polls while a plugin is `enabling`, `migrating` or `waiting`, or failed in a
-way the host retries (`interrupted`, `locked`, `pending`, shown as "Will retry"), backing off up to
-30 seconds and pausing while the page is hidden or the user may not read plugins. The Plugins page
-reloads the list each time it opens, and has a Refresh button.
+seconds and are not retried. `DashboardPage` polls while a plugin is `enabling`, `migrating` or
+`waiting`, backing off up to 30 seconds and pausing while the page is hidden or the user may not
+read plugins. A failure the host retries at its next start (`interrupted`, `locked`, `pending`) is
+shown as "Retried at the next start", with both Enable and Disable; it is not polled. The Plugins
+page reloads the list each time it opens, and has a Refresh button.

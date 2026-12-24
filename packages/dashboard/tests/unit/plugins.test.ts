@@ -5,6 +5,7 @@ import {
   isPluginTransient,
   optimisticStatus,
   pluginActionFor,
+  pluginActionsFor,
   pluginIdOfPath,
   windowTitle,
   type PluginFailure,
@@ -69,9 +70,16 @@ describe("plugin status", () => {
       expect(isPluginTransient(status(state))).toBe(true);
     expect(isPluginTransient(status("enabled"))).toBe(false);
     expect(isPluginTransient(status("failed", { reason: "error", message: "boom" }))).toBe(false);
-    // The host retries these failures by itself.
-    expect(isPluginTransient(status("failed", { reason: "locked", message: "held" }))).toBe(true);
-    expect(isPluginTransient(status("failed", { reason: "pending", message: "slow" }))).toBe(true);
+    // Retried at the next start, not sooner: nothing to poll for.
+    expect(isPluginTransient(status("failed", { reason: "locked", message: "held" }))).toBe(false);
+    expect(isPluginTransient(status("failed", { reason: "pending", message: "slow" }))).toBe(false);
+  });
+
+  test("offers both actions for a failure retried at the next start", () => {
+    expect(pluginActionsFor(status("failed", { reason: "locked", message: "held" }))).toEqual(["enable", "disable"]);
+    expect(pluginActionsFor(status("failed", { reason: "interrupted", message: "x" }))).toEqual(["enable", "disable"]);
+    expect(pluginActionsFor(status("failed", { reason: "error", message: "boom" }))).toEqual(["enable"]);
+    expect(pluginActionsFor(status("enabled"))).toEqual(["disable"]);
   });
 
   test("reads the plugin id of a dashboard path", () => {

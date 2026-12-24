@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { flushPromises, type VueWrapper } from "@vue/test-utils";
 import { mockNuxtImport, mountSuspended } from "@nuxt/test-utils/runtime";
-import { NuxtLayout, NuxtPage, UApp } from "#components";
+import { DashboardPage, NuxtLayout, UApp } from "#components";
 import { clearNuxtState, useNuxtApp, usePlugins, useRouter, useToast } from "#imports";
 import { defineComponent, h } from "vue";
 
@@ -34,9 +34,9 @@ const forbidden = {
   data: { type: "forbidden", code: "FORBIDDEN", title: "Forbidden", status: 403, detail: "No.", requestId: "7f1c" },
 };
 
-// The app shell, the layout and the page together, as the dashboard renders a route.
+// The app shell, the layout and the gated page together, as app.vue renders a route.
 const Dashboard = defineComponent({
-  render: () => h(UApp, null, { default: () => h(NuxtLayout, null, { default: () => h(NuxtPage) }) }),
+  render: () => h(UApp, null, { default: () => h(NuxtLayout, null, { default: () => h(DashboardPage) }) }),
 });
 
 const mounted: VueWrapper[] = [];
@@ -398,14 +398,80 @@ describe("review follow-ups", () => {
     );
     const wrapper = await mountRoute("/plugins");
 
-    expect(stateOf(wrapper, "audit")).toBe("Will retry");
+    expect(stateOf(wrapper, "audit")).toBe("Retried at the next start");
+    // Retry now, or stop it from being retried.
+    expect(wrapper.find("button[aria-label='Enable Audit']").exists()).toBe(true);
+    expect(wrapper.find("button[aria-label='Disable Audit']").exists()).toBe(true);
     const failure = wrapper.get("li[data-plugin=audit] [data-testid=plugin-failure]");
     expect(failure.text()).toBe("Another host is migrating it: host b holds it");
     expect(failure.classes()).not.toContain("text-error");
 
     await button(wrapper, "Enable Db").trigger("click");
     await flushPromises();
-    expect(toasts()).toContain("Db will be retried");
+    expect(toasts()).toContain("Db will be retried at the next start");
     expect(toasts()).not.toContain("Db failed to start");
+  });
+
+  test("gates a plugin page without the dashboard layout", async () => {
+    api(async () => [{ id: "hello", name: "Hello", state: "disabled" }]);
+    const wrapper = await mountRoute("/plugins/hello/bare");
+
+    expect(wrapper.get("[data-testid=plugin-unavailable]").text()).toContain("Hello is not enabled");
+    expect(wrapper.text()).not.toContain("A bare page of the fixture plugin.");
+  });
+
+  test("names unnamed plugin routes and stamps their build name", () => {
+    for (const route of useRouter()
+      .getRoutes()
+      .filter(candidate => candidate.meta.ntplatformPlugin === "hello")) {
+      expect(route.name).toBeDefined();
+      expect(route.meta.ntplatformName).toBe(route.name);
+    }
+  });
+
+  test("sends a failed request once", async () => {
+    api(async () => plugins);
+    await mountRoute("/plugins");
+
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/plugins", expect.objectContaining({ retry: 0 }));
+  });
+
+  test("keeps the Refresh button still during a poll", async () => {
+    let lists = 0;
+    const poll = deferred<unknown>();
+    api(async () => {
+      lists += 1;
+      if (lists === 1) return [];
+      return lists === 2 ? [{ id: "hello", name: "Hello", state: "enabling" }] : poll.promise;
+    });
+    const wrapper = await mountRoute("/plugins");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await usePlugins().load({ silent: true });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(lists).toBe(3);
+
+    const refresh = wrapper.findAll("button").find(candidate => candidate.text() === "Refresh");
+    expect(refresh?.attributes("disabled")).toBeUndefined();
+    poll.resolve([{ id: "hello", name: "Hello", state: "enabled" }]);
+    await flushPromises();
+  });
+
+  test("restarts the polling from the first delay when a state changes", async () => {
+    let lists = 0;
+    api(async () => {
+      lists += 1;
+      if (lists === 1) return [];
+      // The second poll sees a change (enabling, then migrating): the next one comes 1 s later.
+      return [{ id: "hello", name: "Hello", state: lists <= 3 ? "enabling" : "migrating" }];
+    });
+    await mountRoute("/plugins");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await usePlugins().load({ silent: true });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(lists).toBe(3);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(lists).toBe(4);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(lists).toBe(5);
   });
 });

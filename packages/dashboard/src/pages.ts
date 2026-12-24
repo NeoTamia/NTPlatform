@@ -5,35 +5,65 @@
 //
 // It runs on `pages:resolved`, once `definePageMeta` has set `path`, `alias` and `name`. Values that
 // `definePageMeta` computes at runtime are checked again in the browser (app/plugins/route-guard.ts),
-// using the owner this guard stamps on each plugin page (`meta.ntplatformPlugin`).
+// using the owner and the name this guard stamps on each plugin page (`meta.ntplatformPlugin`,
+// `meta.ntplatformName`); an unnamed plugin page gets a reserved name, so the browser can always
+// remove it.
 //
 // This guards against mistakes, not hostile code: a plugin layer runs in the dashboard like any
 // other code the host chose to install (see README.md, "Trust").
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { declaresPlugin, decodePluginPackageSync } from "@neotamia/ntplatform-sdk/manifest";
-import { OWNER_META_KEY } from "../app/utils/routes";
+import { NAME_META_KEY, OWNER_META_KEY } from "../app/utils/routes";
 import { PluginLayerError } from "./layers";
 
 /** The parts of Nuxt's `NuxtPage` the guard reads, and `meta`, where it stamps the owner. */
 export interface GuardedPage {
   readonly path: string;
-  readonly name?: string | undefined;
+  name?: string | undefined;
   readonly alias?: string | readonly string[] | undefined;
   readonly file?: string | undefined;
   meta?: Record<PropertyKey, unknown> | undefined;
   readonly children?: readonly GuardedPage[] | undefined;
 }
 
+export interface OwnerOptions {
+  /** The host's directory: the walk stops there, so a host inside a plugin's repository stays the host. */
+  readonly rootDir?: string | undefined;
+  readonly cache?: Map<string, string | undefined>;
+}
+
+const readOwner = (manifestPath: string): string | undefined => {
+  let json: unknown;
+  try {
+    json = JSON.parse(readFileSync(manifestPath, "utf8"));
+  } catch (error) {
+    throw new PluginLayerError(
+      `${manifestPath} cannot be read: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+  if (!declaresPlugin(json)) return undefined;
+  try {
+    return decodePluginPackageSync(json).ntplatform.id;
+  } catch (error) {
+    throw new PluginLayerError(
+      `${manifestPath} has an invalid "ntplatform" field: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+};
+
 /**
  * Id of the plugin whose package contains `file`, or undefined for host and core pages. Walks up to
  * the nearest package.json that declares a plugin, so a nested package.json without one (the Nuxt
- * layer starter creates one) or a directory the layer extends inside its package still counts.
+ * layer starter creates one) or a directory the layer extends inside its package still counts. The
+ * walk stops at the host's directory (a playground host inside a plugin's repository) and at a
+ * `node_modules` directory (a package never owns what contains it).
  */
-export function pluginOwnerOf(file: string, cache = new Map<string, string | undefined>()): string | undefined {
+export function pluginOwnerOf(file: string, { rootDir, cache = new Map() }: OwnerOptions = {}): string | undefined {
+  const host = rootDir !== undefined && existsSync(rootDir) ? realpathSync(rootDir) : undefined;
   const visited: string[] = [];
   let owner: string | undefined;
-  for (let dir = dirname(file); ; dir = dirname(dir)) {
+  for (let dir = dirname(file); dir !== host && basename(dir) !== "node_modules"; dir = dirname(dir)) {
     if (cache.has(dir)) {
       owner = cache.get(dir);
       break;
@@ -41,11 +71,8 @@ export function pluginOwnerOf(file: string, cache = new Map<string, string | und
     visited.push(dir);
     const manifestPath = join(dir, "package.json");
     if (existsSync(manifestPath)) {
-      const json: unknown = JSON.parse(readFileSync(manifestPath, "utf8"));
-      if (declaresPlugin(json)) {
-        owner = decodePluginPackageSync(json).ntplatform.id;
-        break;
-      }
+      owner = readOwner(manifestPath);
+      if (owner !== undefined) break;
     }
     if (dirname(dir) === dir) break;
   }
@@ -54,9 +81,9 @@ export function pluginOwnerOf(file: string, cache = new Map<string, string | und
 }
 
 /** `pluginOwnerOf` with a cache shared by its calls. */
-export const cachedOwnerOf = (): ((file: string) => string | undefined) => {
+export const cachedOwnerOf = (rootDir?: string): ((file: string) => string | undefined) => {
   const cache = new Map<string, string | undefined>();
-  return file => pluginOwnerOf(file, cache);
+  return file => pluginOwnerOf(file, { rootDir, cache });
 };
 
 /** Route path of a page or alias: Nuxt makes nested paths relative to their parent. */
@@ -109,8 +136,11 @@ export function guardPluginPages(
     }
     // No path table is needed: each namespace has a single owner, so two owners cannot share a
     // path. Names are global, though.
+    // Nuxt leaves a parent page unnamed when it has an index child: the browser could not remove
+    // it by name, so a plugin page always gets one.
+    if (owner !== undefined && page.name === undefined) page.name = `ntplatform:${owner}:${path}`;
     if (page.name !== undefined) claim(names, page.name, owner, "route name");
-    if (owner !== undefined) page.meta = { ...page.meta, [OWNER_META_KEY]: owner };
+    if (owner !== undefined) page.meta = { ...page.meta, [OWNER_META_KEY]: owner, [NAME_META_KEY]: page.name };
     for (const child of page.children ?? []) visit(child, path, owner);
   };
   for (const page of pages) visit(page, "", undefined);

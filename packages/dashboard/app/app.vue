@@ -2,7 +2,7 @@
   <UApp>
     <NuxtRouteAnnouncer />
     <NuxtLayout>
-      <NuxtPage />
+      <DashboardPage />
     </NuxtLayout>
   </UApp>
 </template>

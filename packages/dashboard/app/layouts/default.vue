@@ -1,26 +1,10 @@
 <script setup lang="ts">
-  import { useAbility } from "@casl/vue";
-  import type { AppAbility } from "../utils/ability";
   import { windowTitle } from "../utils/plugins";
 
   const appConfig = useAppConfig();
   const route = useRoute();
-  const { can } = useAbility<AppAbility>();
-  const { ensureLoaded } = usePlugins();
   const navigation = useDashboardNavigation();
-  const gate = usePluginGate();
-  // Transient states change on every page, plugin pages included: the layout owns the polling.
-  usePluginPolling();
   const title = computed(() => route.meta.title ?? appConfig.ntplatform.title);
-
-  // The sidebar needs the statuses to list the enabled plugins, whatever the page.
-  watch(
-    () => can("read", "Plugin"),
-    allowed => {
-      if (allowed) void ensureLoaded();
-    },
-    { immediate: true }
-  );
 
   useHead({
     title: () => route.meta.title,
@@ -63,8 +47,8 @@
       </template>
 
       <template #body>
-        <slot v-if="gate.kind === 'open'" />
-        <PluginUnavailable v-else :gate="gate" />
+        <!-- DashboardPage (app.vue) gates plugin pages, whatever their layout. -->
+        <slot />
       </template>
     </UDashboardPanel>
   </UDashboardGroup>

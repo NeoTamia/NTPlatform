@@ -6,7 +6,7 @@
     failureLabel,
     isPluginBusy,
     isRetryableFailure,
-    pluginActionFor,
+    pluginActionsFor,
     type PluginAction,
     type PluginStatus,
   } from "../../utils/plugins";
@@ -34,17 +34,17 @@
 
   // `subject()` tags its argument, so it gets a copy rather than the reactive row.
   const allowed = (plugin: PluginStatus, action: PluginAction) => can(action, subject("Plugin", { ...plugin }));
-  const actionOf = (plugin: PluginStatus) => pluginActionFor(plugin.state);
-  const deniedOf = (plugin: PluginStatus) => !allowed(plugin, actionOf(plugin));
+  const deniedOf = (plugin: PluginStatus, action: PluginAction) => !allowed(plugin, action);
+  const labelOf = (action: PluginAction) => (action === "enable" ? "Enable" : "Disable");
   const pageOf = (plugin: PluginStatus) => {
     const path = `/plugins/${plugin.id}`;
     return router.getRoutes().some(route => route.path === path) ? path : undefined;
   };
 
   // The button stays focusable when denied (`aria-disabled`), so its tooltip can explain why.
-  const act = (plugin: PluginStatus) => {
-    if (deniedOf(plugin)) return;
-    void run(plugin, actionOf(plugin));
+  const act = (plugin: PluginStatus, action: PluginAction) => {
+    if (deniedOf(plugin, action)) return;
+    void run(plugin, action);
   };
 </script>
 
@@ -137,17 +137,22 @@
             >
               Open
             </UButton>
-            <UTooltip :disabled="!deniedOf(plugin)" text="You are not allowed to do this">
+            <UTooltip
+              v-for="action in pluginActionsFor(plugin)"
+              :key="action"
+              :disabled="!deniedOf(plugin, action)"
+              text="You are not allowed to do this"
+            >
               <UButton
-                :aria-label="`${actionOf(plugin) === 'enable' ? 'Enable' : 'Disable'} ${plugin.name}`"
-                :aria-disabled="deniedOf(plugin) ? 'true' : undefined"
-                :class="deniedOf(plugin) ? 'cursor-not-allowed opacity-75' : undefined"
-                :color="actionOf(plugin) === 'enable' ? 'primary' : 'neutral'"
-                :variant="actionOf(plugin) === 'enable' ? 'solid' : 'outline'"
+                :aria-label="`${labelOf(action)} ${plugin.name}`"
+                :aria-disabled="deniedOf(plugin, action) ? 'true' : undefined"
+                :class="deniedOf(plugin, action) ? 'cursor-not-allowed opacity-75' : undefined"
+                :color="action === 'enable' ? 'primary' : 'neutral'"
+                :variant="action === 'enable' ? 'solid' : 'outline'"
                 :loading="pending.includes(plugin.id) || isPluginBusy(plugin.state)"
-                @click="act(plugin)"
+                @click="act(plugin, action)"
               >
-                {{ actionOf(plugin) === "enable" ? "Enable" : "Disable" }}
+                {{ labelOf(action) }}
               </UButton>
             </UTooltip>
           </div>

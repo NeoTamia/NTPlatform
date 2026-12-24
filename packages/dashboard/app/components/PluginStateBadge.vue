@@ -13,9 +13,9 @@
       case "migrating":
         return { label: "Migrating", color: "info", icon: "i-lucide-loader-circle" };
       case "failed":
-        // The host retries these by itself: not an error for the admin to fix.
+        // The host retries these at its next start: not an error for the admin to fix.
         return props.plugin.failure !== undefined && isRetryableFailure(props.plugin.failure.reason)
-          ? { label: "Will retry", color: "neutral", icon: "i-lucide-rotate-cw" }
+          ? { label: "Retried at the next start", color: "neutral", icon: "i-lucide-rotate-cw" }
           : { label: "Failed", color: "error" };
       case "waiting":
         return { label: "Waiting", color: "neutral", icon: "i-lucide-hourglass" };

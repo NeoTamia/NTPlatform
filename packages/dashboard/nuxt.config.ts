@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { guardPluginPages } from "./src/pages";
+import { cachedOwnerOf, guardPluginPages } from "./src/pages";
 
 // Nuxt layer: a host app extends it to get the dashboard shell and the plugin admin pages. Paths
 // resolve against this file because `~` points at the host's source directory, not the layer's.
@@ -9,14 +9,16 @@ export default defineNuxtConfig({
   compatibilityDate: "2026-08-23",
   // The dashboard is a client-only SPA: Nitro only serves the shell and its assets.
   ssr: false,
-  modules: ["@nuxt/ui"],
+  modules: [
+    "@nuxt/ui",
+    // The /plugins/<id> namespace belongs to plugin <id> alone. Runs once `definePageMeta` has set
+    // each page's path, alias and name; the host's directory bounds the owner lookup.
+    (_options, nuxt) => {
+      nuxt.hook("pages:resolved", pages => guardPluginPages(pages, cachedOwnerOf(nuxt.options.rootDir)));
+    },
+  ],
   css: [local("./app/assets/css/main.css")],
   devtools: { enabled: false },
-  hooks: {
-    // The /plugins/<id> namespace belongs to plugin <id> alone. Runs once `definePageMeta` has set
-    // each page's path, alias and name.
-    "pages:resolved": pages => guardPluginPages(pages),
-  },
   // Icons never come from the Iconify API: the ones the sources use are bundled into the SPA, and
   // the host's Nitro server serves any other Lucide icon (a plugin's navigation icon, for example).
   icon: {
