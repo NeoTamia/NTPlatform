@@ -29,6 +29,11 @@ export class ImportFailed extends Data.TaggedError("ImportFailed")<{
   readonly cause: unknown;
   /** Files the import read before it failed, to know when a retry is worth it. */
   readonly files?: readonly string[];
+  /**
+   * A file the import looked for at a path that no longer exists: the runtime resolved the import
+   * to a path it cached (a file since renamed), which a new load does not resolve again.
+   */
+  readonly missing?: string;
 }> {
   override get message(): string {
     return `Cannot import the plugin module "${this.path}"`;

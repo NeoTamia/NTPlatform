@@ -2,9 +2,13 @@
  * Bun adapters of the plugin loader ports: `@neotamia/ntplatform-core/discovery/bun`.
  *
  * Loading code: each load imports the plugin module into a new `Bun.ModuleGraph`, which has its
- * own module registry. A new version therefore always reads every file of the package from disk,
+ * own module registry. A new version therefore reads every file of the package from disk again,
  * even after a version that failed to load (Bun keeps a module whose linking or evaluation failed
  * in the registry that tried it, where deleting it from `require.cache` does not always drop it).
+ * Path resolution is not redone: Bun caches it for the process, across graphs. An import that
+ * resolved to `./greeting.ts` keeps looking for that file once it is renamed `greeting.js`, and a
+ * symbolic link inside the package that points elsewhere keeps loading its old target, until the
+ * host restarts. Such an import fails with `ImportFailed`, whose `missing` names the file.
  * Releasing a load disposes its graph: its modules go, and so do the timers, servers and sockets
  * their code opened. A cache-busting query (`import("./plugin.ts?v=2")`) would not do: it only
  * reloads the entry file, keeps its relative imports, and keeps every version in the registry.
@@ -18,7 +22,7 @@
  *
  * @module
  */
-import { watch } from "node:fs";
+import { existsSync, watch } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Effect, Layer, Option } from "effect";
@@ -143,7 +147,10 @@ export const BunModuleImporter: Layer.Layer<ModuleImporter> = Layer.succeed(Modu
       const loaded = (): string[] => helper.loadedFiles().filter(file => !file.startsWith("data:"));
       const namespace = yield* Effect.tryPromise({
         try: (): Promise<unknown> => graph.import(path),
-        catch: cause => new ImportFailed({ path, cause, files: loaded() }),
+        catch: cause => {
+          const missing = missingFile(cause);
+          return new ImportFailed({ path, cause, files: loaded(), ...(missing === undefined ? {} : { missing }) });
+        },
       }).pipe(
         Effect.tapError(() => release),
         // A pending import stays pending once its graph is disposed; the caller moves on.
@@ -152,6 +159,17 @@ export const BunModuleImporter: Layer.Layer<ModuleImporter> = Layer.succeed(Modu
       return { namespace, files: Effect.sync(loaded), release };
     }),
 });
+
+/**
+ * The file an import failed to read because it no longer exists. Bun reports it only in the
+ * message (`Could not read "<path>": No such file or directory (ENOENT)`), with no code.
+ */
+function missingFile(cause: unknown): string | undefined {
+  if (!(cause instanceof Error)) return undefined;
+  const found = /^Could not read "(?<file>.+)": No such file or directory \(ENOENT\)/u.exec(cause.message);
+  const file = found?.groups?.["file"];
+  return file !== undefined && !existsSync(file) ? file : undefined;
+}
 
 /** Both Bun adapters. */
 export const BunPluginLoaderPorts: Layer.Layer<PluginFiles | ModuleImporter> = Layer.mergeAll(

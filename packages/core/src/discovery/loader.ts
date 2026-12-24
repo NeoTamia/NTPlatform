@@ -34,6 +34,12 @@
  *   is touched, or until it is installed again;
  * - files outside the package directory (`plugins/_shared/util.ts`) and in its `node_modules`
  *   are not watched: upgrade the package explicitly after changing them;
+ * - a package whose directory is a symbolic link to a directory outside the plugins directory is
+ *   not watched inside: the link itself is, so switching it reloads the package, but changing its
+ *   files does not;
+ * - Bun caches path resolution for the process: a file renamed (`greeting.ts` to `greeting.js`)
+ *   or a symbolic link repointed inside a package is not seen by the next load, which fails until
+ *   the host restarts (the loader logs it);
  * - a plugin that rewrites a file it imports with new contents is reloaded each time it does;
  * - operations run one at a time: while an upgrade migrates its database, the changes that come
  *   are applied in the next batch, once it is done.
@@ -199,7 +205,7 @@ export class PluginLoader extends Context.Service<PluginLoader, PluginLoaderShap
 /** A file that could not be read. */
 const MISSING = "";
 /** Files a plugin may import: a new one may be the module a failed load was missing. */
-const LOADABLE = /\.(?:[cm]?[jt]sx?|json)$/u;
+const LOADABLE = /\.(?:[cm]?[jt]sx?|json5?|jsonc|toml|ya?ml|txt|html|wasm|node)$/u;
 /** Retries of an upgrade that another host's migrations held back. */
 const MIGRATION_RETRIES = 5;
 const MAX_RETRY_DELAY = 60_000;
@@ -218,6 +224,11 @@ interface Snapshot {
   readonly read: ReadonlyMap<string, string>;
   /** The package's files once it was read: a loadable file that appears later may be one it was missing. */
   readonly existing: ReadonlySet<string>;
+  /**
+   * Every loadable file of the package as it was before the load: what a module imported later
+   * (an `import()` in `enable`) is compared with.
+   */
+  readonly before: ReadonlyMap<string, string>;
 }
 
 interface Installed {
@@ -226,6 +237,8 @@ interface Installed {
   readonly snapshot: Snapshot;
   /** What the last failed upgrade read: set until an upgrade succeeds. */
   readonly retry?: Snapshot;
+  /** Loaded files that changed during the load: its reload waits the retry delay. */
+  readonly stale?: true;
 }
 
 /** What the manifest tells about a package, before any of its code runs. */
@@ -259,6 +272,8 @@ export const makePluginLoader = (
     let closed = false;
     /** Hands changes to the watcher, while one runs: a stale version reloads through it. */
     let offer: ((absolute: readonly string[]) => void) | undefined;
+    /** Stale files found while no watcher runs: handed to the next one when it starts. */
+    const pendingStale: string[] = [];
     const lock = yield* Semaphore.make(1);
     // Like the manager's operations: an interrupted caller must not leave a plugin half swapped.
     const serialized = <A, E>(operation: Effect.Effect<A, E>) =>
@@ -358,6 +373,7 @@ export const makePluginLoader = (
           identity: yield* files.identity(root),
           read: recorded,
           existing: new Set(yield* files.listFiles(root)),
+          before,
         };
         return { snapshot, stale };
       });
@@ -378,7 +394,7 @@ export const makePluginLoader = (
         for (const file of own(root, [...all.filter(entry => LOADABLE.test(entry)), ...read])) {
           if (!recorded.has(file)) recorded.set(file, yield* digestNow(file, root));
         }
-        return { root, identity: yield* files.identity(root), read: recorded, existing: new Set(all) };
+        return { root, identity: yield* files.identity(root), read: recorded, existing: new Set(all), before };
       });
 
     /** Failures (or stale loads) in a row for a package path: the next automatic retry waits longer. */
@@ -400,7 +416,9 @@ export const makePluginLoader = (
         if (stale.length === 0) return backoff.delete(path);
         yield* backOff(path);
         log.info("plugin files changed while they loaded", { plugin: id, path });
-        offer?.(stale.map(file => join(path, relative(root, file))));
+        const changed = stale.map(file => join(path, relative(root, file)));
+        if (offer) offer(changed);
+        else pendingStale.push(...changed);
       });
 
     /** Reads and checks a package's manifest. None when the package declares no back-end plugin. */
@@ -456,7 +474,20 @@ export const makePluginLoader = (
                   new ImportFailed({ path: candidate.module, cause: new ImportTimeout({ milliseconds: loadTimeout }) })
                 ),
             }),
-            Effect.tapError(error => Effect.sync(() => error.files?.forEach(file => read.add(file)))),
+            Effect.tapError(error =>
+              Effect.sync(() => {
+                error.files?.forEach(file => read.add(file));
+                if (error.missing !== undefined) {
+                  log.error(
+                    "plugin import looks for a file that no longer exists; restart the host to pick up renamed files",
+                    {
+                      plugin: candidate.id,
+                      file: error.missing,
+                    }
+                  );
+                }
+              })
+            ),
             // Nothing is swapped yet: a caller or a timeout may stop a load that hangs.
             Effect.interruptible
           );
@@ -516,7 +547,12 @@ export const makePluginLoader = (
             const { snapshot, stale } = yield* loadedSnapshot(root, before, read);
             // Registered before it ever ran: nothing can still be stopping.
             const status = yield* manager.register(definition).pipe(Effect.tapError(() => module.release));
-            installed.set(id, { package: { ...candidate.value, name: definition.name }, module, snapshot });
+            installed.set(id, {
+              package: { ...candidate.value, name: definition.name },
+              module,
+              snapshot,
+              ...(stale.length > 0 ? { stale: true as const } : {}),
+            });
             attempts.delete(path);
             failures.delete(path);
             held.delete(path);
@@ -560,6 +596,7 @@ export const makePluginLoader = (
             const entry = installed.get(id);
             if (!entry) return;
             failures.delete(entry.package.path);
+            backoff.delete(entry.package.path);
             const { retry: _, ...rest } = entry;
             installed.set(id, rest);
           };
@@ -576,9 +613,23 @@ export const makePluginLoader = (
               const status = yield* serialized(manager.enable(id)).pipe(Effect.option);
               if (Option.isNone(status)) return;
               if (status.value.state === "enabled") return settled();
-              const reason = status.value.state === "failed" ? status.value.failure?.reason : undefined;
-              if (reason !== "locked" && reason !== "pending") return;
-              continue;
+              const failure = status.value.state === "failed" ? status.value.failure : undefined;
+              if (failure?.reason === "locked" || failure?.reason === "pending") continue;
+              // It failed otherwise: `failures` says so, not the pending migrations any more.
+              const path = pathOf();
+              if (path !== undefined && failure !== undefined) {
+                report({
+                  path,
+                  error: new ReplaceFailed({
+                    id,
+                    reason: failure.message,
+                    restored: false,
+                    current: "new",
+                    failure: failure.reason,
+                  }),
+                });
+              }
+              return;
             }
             log.warn("plugin upgrade retried", { plugin: id, round });
             const upgraded = yield* Effect.result(serialized(upgrade(id, { retrying: true })));
@@ -627,6 +678,7 @@ export const makePluginLoader = (
                   package: { ...candidate, name: loaded.definition.name },
                   module: loaded.module,
                   snapshot,
+                  ...(stale.length > 0 ? { stale: true as const } : {}),
                 });
                 // The previous version's release may outlive the manager's timeout.
                 yield* retire(current.module);
@@ -838,8 +890,11 @@ export const makePluginLoader = (
         for (const file of toCompare(entry.snapshot, path, changed, rescan)) {
           const recorded = entry.snapshot.read.get(file);
           if (recorded === undefined) {
-            // A module imported after the load: its change is one the running code may use.
-            if (loaded.has(file)) return true;
+            // A module imported after the load: compared with what it held before the load, the
+            // closest to what it held when it was imported.
+            if (!loaded.has(file)) continue;
+            const earlier = entry.snapshot.before.get(file);
+            if (earlier === undefined || (yield* digestNow(file, root)) !== earlier) return true;
             continue;
           }
           if ((yield* digestNow(file, root)) !== recorded) return true;
@@ -848,26 +903,28 @@ export const makePluginLoader = (
       });
 
     /**
-     * Whether a failed attempt is worth another one: a loadable file of the package changed (its
-     * error may be in any) or appeared (it may be the one it was missing), or the package moved.
+     * Whether a failed attempt is worth another one, and why: a file it depends on was edited (its
+     * error may be in any loadable file), or the package moved, which is someone's fix; or a
+     * loadable file appeared, which may be the one it was missing, or one the plugin wrote.
      */
     const worthRetrying = (
       failed: Snapshot,
       path: string,
       changed: readonly string[],
       rescan: boolean
-    ): Effect.Effect<boolean> =>
+    ): Effect.Effect<"edited" | "appeared" | undefined> =>
       Effect.gen(function* () {
-        if (yield* moved(path, failed, changed, rescan)) return true;
+        if (yield* moved(path, failed, changed, rescan)) return "edited";
+        let appeared = false;
         for (const file of toCompare(failed, path, changed, rescan)) {
           const recorded = failed.read.get(file);
           if (recorded !== undefined) {
-            if ((yield* digestNow(file, failed.root)) !== recorded) return true;
+            if ((yield* digestNow(file, failed.root)) !== recorded) return "edited";
           } else if (LOADABLE.test(file) && !failed.existing.has(file) && (yield* files.isFile(file))) {
-            return true;
+            appeared = true;
           }
         }
-        return false;
+        return appeared ? "appeared" : undefined;
       });
 
     /** Whether a failure only says the plugin is installed already, from this very path. */
@@ -913,10 +970,13 @@ export const makePluginLoader = (
         for (const entry of [...installed.values()].filter(({ package: { path } }) => inSlot(path))) {
           const { id, path } = entry.package;
           if (present.has(path)) {
-            const retry = entry.retry !== undefined && (yield* worthRetrying(entry.retry, path, absolute, rescan));
-            if (!retry && !(yield* changedCode(entry, absolute, rescan))) continue;
-            // After failures, or a stale load: every automatic retry waits the same growing delay.
-            if (!(yield* ready(path))) continue;
+            const retry =
+              entry.retry === undefined ? undefined : yield* worthRetrying(entry.retry, path, absolute, rescan);
+            if (retry === undefined && !(yield* changedCode(entry, absolute, rescan))) continue;
+            // The growing delay holds back what the plugin itself causes (files it creates, a
+            // version that changed while it loaded), not someone's edit of a file it read.
+            const automatic = entry.stale === true || retry === "appeared";
+            if (automatic && !(yield* ready(path))) continue;
             const candidate = yield* Effect.result(readCandidate(path));
             const replaced = Result.isSuccess(candidate) && Option.getOrUndefined(candidate.success)?.id !== id;
             if (!replaced) {
@@ -960,8 +1020,10 @@ export const makePluginLoader = (
           }
           const failed = attempts.get(path);
           if (failed !== undefined) {
-            if (!rescan && !(yield* worthRetrying(failed, path, absolute, false))) continue;
-            if (!(yield* ready(path))) continue;
+            const why = yield* worthRetrying(failed, path, absolute, false);
+            if (!rescan && why === undefined) continue;
+            // An edit of a file it depends on retries at once; anything else waits the delay.
+            if (why !== "edited" && !(yield* ready(path))) continue;
           }
           const added = yield* Effect.result(serialized(add(path)));
           if (Result.isFailure(added)) {
@@ -980,6 +1042,7 @@ export const makePluginLoader = (
       );
 
     const watch = Effect.gen(function* () {
+      if (closed) return yield* Effect.die(new Error("The plugin loader is closed"));
       if (options.directory === undefined) return;
       const directory = resolve(options.directory);
       const changes = yield* Queue.unbounded<string>();
@@ -1084,6 +1147,8 @@ export const makePluginLoader = (
           if (isWithin(path, directory)) Queue.offerUnsafe(changes, relative(directory, path));
         }
       };
+      // Versions that went stale before the watcher started (loaded by `discover`) reload now.
+      offer(pendingStale.splice(0));
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
           offer = undefined;
