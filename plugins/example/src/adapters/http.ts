@@ -39,13 +39,15 @@ export const notesApiV1 = (services: Context.Context<Notes>, { context: contextO
     );
 
   return new Elysia()
-    .use(problemErrors({ onUnexpected: error => log.error("request failed", { errorType: errorTypeOf(error) }) }))
+    .use(
+      problemErrors({
+        onUnexpected: (error, requestId) => log.error("request failed", { errorType: errorTypeOf(error), requestId }),
+      })
+    )
     .get("/notes", {}, context =>
-      run(
-        context,
-        Notes.use(notes => notes.list),
-        {}
-      )
+      run(context, authorize(context.request, "read").pipe(Effect.andThen(Notes.use(notes => notes.list))), {
+        Forbidden: 403,
+      })
     )
     .post("/notes", { body: standard(CreateNoteSchema) }, context =>
       run(
@@ -63,8 +65,8 @@ export const notesApiV1 = (services: Context.Context<Notes>, { context: contextO
     .get("/notes/:id", {}, context =>
       run(
         context,
-        Notes.use(notes => notes.get(context.params.id)),
-        { NoteNotFound: 404 }
+        authorize(context.request, "read").pipe(Effect.andThen(Notes.use(notes => notes.get(context.params.id)))),
+        { Forbidden: 403, NoteNotFound: 404 }
       )
     );
 };

@@ -2,7 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { PluginManager } from "@neotamia/ntplatform-core";
 import { definePlugin, type PluginDefinition } from "@neotamia/ntplatform-sdk";
 import { Http, problemErrors, standard, type Handler, type MountOptions } from "@neotamia/ntplatform-sdk/http";
-import { Context, Deferred, Effect, Schema } from "effect";
+import { createPlatformAbility, everything } from "@neotamia/ntplatform-sdk/abilities";
+import { Context, Deferred, Effect, Layer, Schema } from "effect";
+import { RequestAbilities } from "@/abilities";
 import { Elysia } from "elysia";
 import { admin, makeHost, problemOf } from "./support";
 
@@ -92,6 +94,26 @@ const eventStream: Handler = () =>
     }),
     { headers: { "content-type": "text/event-stream" } }
   );
+
+/** Varies on the encoding, and repeats `origin` in another case. */
+const varies: Handler = () => new Response("ok", { headers: { vary: "Accept-Encoding, origin" } });
+
+/** Echoes the headers it received. */
+const seen = (): Handler => request => Response.json(Object.fromEntries(request.headers));
+
+/** A plugin whose release lingers after its mounts were made, for the given API versions. */
+const generationOf = (generation: number, apiVersions: readonly number[]) =>
+  definePlugin({
+    id: "demo",
+    name: "Demo",
+    requires: [Http],
+    enable: Effect.gen(function* () {
+      const http = yield* Http;
+      for (const api of apiVersions) yield* http.mount(api, () => Response.json({ generation, api }));
+      // Added after the mounts, so it runs first and holds their release back.
+      yield* Effect.addFinalizer(() => Effect.sleep("150 millis"));
+    }),
+  });
 
 async function enabled(...plugins: PluginDefinition[]) {
   const host = makeHost();
@@ -372,6 +394,88 @@ describe("forwarding", () => {
     expect(current.headers.get("link")).toBeNull();
   });
 
+  test("the successor link skips sunset versions, and the 410 carries it too", async () => {
+    const host = makeHost({ now: () => new Date("2030-01-01T00:00:00Z") });
+    const since = new Date("2026-01-01T00:00:00Z");
+    await host.manager(m =>
+      Effect.andThen(
+        m.register(
+          plugin("demo", echo, [
+            [1, { deprecated: { since } }],
+            [2, { deprecated: { since, sunset: new Date("2028-01-01T00:00:00Z") } }],
+            [3],
+          ])
+        ),
+        m.enable("demo")
+      )
+    );
+    const deprecated = await host.request("/api/plugins/demo/v1/x");
+    expect(deprecated.headers.get("link")).toBe('</api/plugins/demo/v3/x>; rel="successor-version"');
+    const gone = await host.request("/api/plugins/demo/v2/x");
+    expect(gone.headers.get("link")).toBe('</api/plugins/demo/v3/x>; rel="successor-version"');
+    await expectGate(gone, 410, "API_VERSION_SUNSET");
+  });
+
+  test("an invalid deprecation date fails the plugin, not the admin API", async () => {
+    const host = makeHost();
+    const invalid = new Date("not a date");
+    await host.manager(m =>
+      Effect.andThen(
+        m.register(plugin("broken", echo, [[1, { deprecated: { since: invalid } }]])),
+        m.register(plugin("early", echo, [[1, { deprecated: { since: new Date(10), sunset: new Date(0) } }]]))
+      )
+    );
+    const [broken, early] = await Promise.all([
+      host.manager(m => m.enable("broken")),
+      host.manager(m => m.enable("early")),
+    ]);
+    expect(broken).toMatchObject({
+      state: "failed",
+      failure: { message: "v1: `deprecated.since` is not a valid date" },
+    });
+    expect(early).toMatchObject({
+      state: "failed",
+      failure: { message: "v1: `deprecated.sunset` is before `deprecated.since`" },
+    });
+    const list = await host.request("/api/v1/plugins", { headers: admin });
+    expect(list.status).toBe(200);
+  });
+
+  test("keeps the host's Vary next to the plugin's", async () => {
+    const host = makeHost({ corsOrigins: ["http://localhost:3000"] });
+    await host.manager(m => Effect.andThen(m.register(plugin("demo", () => varies)), m.enable("demo")));
+    const response = await host.request("/api/plugins/demo/v1/x", { headers: { origin: "http://localhost:3000" } });
+    const vary = (response.headers.get("vary") ?? "").split(",").map(name => name.trim().toLowerCase());
+    expect(vary.toSorted()).toEqual(["accept-encoding", "origin"]);
+  });
+
+  test("removes the configured credential headers", async () => {
+    const credentials: Record<string, string> = {
+      authorization: "Bearer a",
+      cookie: "a=1",
+      "proxy-authorization": "Basic b",
+      "x-api-key": "key",
+      "x-secret": "secret",
+    };
+    const defaults = await enabled(plugin("demo", seen));
+    const received = (await (
+      await defaults.request("/api/plugins/demo/v1/", { headers: credentials })
+    ).json()) as Record<string, string>;
+    expect(Object.keys(received).filter(name => name in credentials)).toEqual(["x-secret"]);
+
+    const custom = makeHost({ routes: { credentialHeaders: ["x-secret"] } });
+    await custom.manager(m => Effect.andThen(m.register(plugin("demo", seen)), m.enable("demo")));
+    const kept = (await (await custom.request("/api/plugins/demo/v1/", { headers: credentials })).json()) as Record<
+      string,
+      string
+    >;
+    expect(
+      Object.keys(kept)
+        .filter(name => name in credentials)
+        .toSorted()
+    ).toEqual(["authorization", "cookie", "proxy-authorization", "x-api-key"]);
+  });
+
   test("a plugin cannot mount the same version twice in one enable", async () => {
     const { manager } = makeHost();
     await manager(m => m.register(plugin("demo", echo, [[1], [1]])));
@@ -440,7 +544,35 @@ describe("unmounting", () => {
     await manager(m => m.disable("demo"));
     events.push("disabled");
     expect(events).toEqual(["aborted", "cleaned up", "disabled"]);
-    await pending;
+    // The handler answered after the unmount: the client gets a retryable 503, not its late body.
+    const response = await pending;
+    expect(response.headers.get("retry-after")).toBe("5");
+    await expectGate(response, 503, "PLUGIN_STOPPING");
+  });
+
+  test("a request whose mount closed before it reached the handler gets a 503", async () => {
+    const asked = Promise.withResolvers<void>();
+    const answer = Effect.runSync(Deferred.make<void>());
+    const calls: string[] = [];
+    // The gate asks for the ability after it found the mount: the plugin is disabled in between.
+    const abilities = Layer.succeed(RequestAbilities, {
+      forRequest: () =>
+        Effect.andThen(Effect.sync(asked.resolve), Deferred.await(answer)).pipe(
+          Effect.as(createPlatformAbility(everything))
+        ),
+    });
+    const host = makeHost({ abilities });
+    const counted = (): Handler => () => {
+      calls.push("handler");
+      return new Response("served");
+    };
+    await host.manager(m => Effect.andThen(m.register(plugin("demo", counted)), m.enable("demo")));
+    const pending = host.request("/api/plugins/demo/v1/x");
+    await asked.promise;
+    await host.manager(m => m.disable("demo"));
+    Effect.runSync(Deferred.succeed(answer, undefined));
+    await expectGate(await pending, 503, "PLUGIN_STOPPING");
+    expect(calls).toEqual([]);
   });
 
   test("disable stops a stream the plugin keeps open", async () => {
@@ -461,11 +593,47 @@ describe("unmounting", () => {
     const host = makeHost({ routes: { drainTimeout: "30 millis" } });
     await host.manager(m => m.register(plugin("demo", () => stuck)));
     await host.manager(m => m.enable("demo"));
-    void host.request("/api/plugins/demo/v1/stuck");
+    const pending = host.request("/api/plugins/demo/v1/stuck");
     await started.promise;
     const before = performance.now();
     expect((await host.manager(m => m.disable("demo"))).state).toBe("disabled");
     expect(performance.now() - before).toBeLessThan(1000);
+    // A handler that never answers does not hold the client either.
+    await expectGate(await pending, 503, "PLUGIN_STOPPING");
+  });
+
+  test("every version of a plugin drains within one shared deadline", async () => {
+    const started: Promise<void>[] = [];
+    const stuckOn = (): Handler => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      started.push(promise);
+      return () => {
+        resolve();
+        return new Promise<Response>(() => {});
+      };
+    };
+    const host = makeHost({ routes: { drainTimeout: "150 millis" } });
+    await host.manager(m => m.register(plugin("demo", stuckOn, [[1], [2], [3]])));
+    await host.manager(m => m.enable("demo"));
+    const pending = [1, 2, 3].map(version => host.request(`/api/plugins/demo/v${version}/stuck`));
+    await Promise.all(started);
+    const before = performance.now();
+    await host.manager(m => m.disable("demo"));
+    // One after the other, three drains would take 450 ms.
+    expect(performance.now() - before).toBeLessThan(400);
+    await Promise.all(pending);
+  });
+
+  test("a replace stops serving what the previous version mounted, while its release lingers", async () => {
+    const host = makeHost({ manager: { disableTimeout: "20 millis" } });
+    await host.manager(m => Effect.andThen(m.register(generationOf(1, [1, 2])), m.enable("demo")));
+    expect(await (await host.request("/api/plugins/demo/v2/")).json()).toEqual({ generation: 1, api: 2 });
+    await host.manager(m => m.replace("demo", generationOf(2, [1])));
+    expect(await (await host.request("/api/plugins/demo/v1/")).json()).toEqual({ generation: 2, api: 1 });
+    const gone = await expectGate(await host.request("/api/plugins/demo/v2/"), 404, "UNKNOWN_API_VERSION");
+    expect(gone.availableVersions).toEqual([1]);
+    await Bun.sleep(250);
+    expect(await (await host.request("/api/plugins/demo/v1/")).json()).toEqual({ generation: 2, api: 1 });
   });
 
   test("re-enabling while a slow release lingers mounts again, and the old release keeps it", async () => {

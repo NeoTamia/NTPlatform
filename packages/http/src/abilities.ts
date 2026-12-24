@@ -53,13 +53,15 @@ export const authorize = (
 ): Effect.Effect<void, Forbidden> => (ability.can(action, subject) ? Effect.void : Effect.fail(new Forbidden()));
 
 /**
- * Whether the strongest rule without conditions allows `action` on every plugin. Only such a caller
- * may learn that a plugin does not exist: anyone else gets a 403 either way.
+ * Whether the caller may `action` every plugin: its rules for it have no conditions, and the
+ * strongest allows it. Only such a caller learns that a plugin does not exist (404); anyone whose
+ * rules depend on the plugin gets 403 for an unknown id and for a denied one alike.
  */
 export const mayActOnAnyPlugin = (ability: PlatformAbility, action: ActionOf<"Plugin">): boolean => {
+  const rules = ability.rulesFor(action, "Plugin");
   // `rulesFor` lists the rules by priority, the last one defined first.
-  const rule = ability.rulesFor(action, "Plugin").find(candidate => candidate.conditions === undefined);
-  return rule !== undefined && !rule.inverted;
+  const strongest = rules[0];
+  return strongest !== undefined && !strongest.inverted && rules.every(rule => rule.conditions === undefined);
 };
 
 function digest(value: string): Buffer {

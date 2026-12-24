@@ -165,7 +165,21 @@ describe("admin API", () => {
     const unknown = await host.request("/api/v1/plugins/nope/enable", { method: "POST" });
     expect(unknown.status).toBe(403);
     expect(await problemOf(unknown)).toMatchObject({ code: "FORBIDDEN" });
-    // `read` has a rule without conditions: an unknown id is a plain 404.
+    // `read` allows every plugin but one: an unknown id answers like the denied one, a 403, so the
+    // denial does not reveal that `other` exists.
+    const [denied, missing] = await Promise.all([
+      host.request("/api/v1/plugins/other"),
+      host.request("/api/v1/plugins/nope"),
+    ]);
+    expect([denied.status, missing.status]).toEqual([403, 403]);
+    expect([(await problemOf(denied)).code, (await problemOf(missing)).code]).toEqual(["FORBIDDEN", "FORBIDDEN"]);
+  });
+
+  test("an unknown id is a 404 for a caller who may act on every plugin", async () => {
+    const abilities = Layer.succeed(RequestAbilities, {
+      forRequest: () => Effect.succeed(createPlatformAbility([{ action: "read", subject: "Plugin" }])),
+    });
+    const host = makeHost({ abilities });
     expect((await host.request("/api/v1/plugins/nope")).status).toBe(404);
   });
 

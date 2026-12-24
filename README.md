@@ -114,9 +114,11 @@ packages/test-utils reusable test helpers
 plugins/example     example plugin: a small hexagonal domain, v1 routes and a periodic task
 ```
 
-The API and the dashboard share Effect schemas; `standard()` wraps them for Elysia without coupling
-the shared package to it. Tests live outside production code under `tests/unit`, `tests/integration` and
-`tests/e2e`.
+`packages/contracts` describes the admin API with Effect schemas, which `standard()` wraps for Elysia
+without coupling the package to it; the dashboard checks the same shapes with its own guards. A plugin
+that serves HTTP imports `@neotamia/ntplatform-sdk/http`, which needs `elysia` and `@casl/ability`
+installed next to the SDK (both are optional peer dependencies, unused by the SDK's other entry
+points). Tests live outside production code under `tests/unit`, `tests/integration` and `tests/e2e`.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

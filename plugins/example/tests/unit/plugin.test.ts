@@ -46,8 +46,9 @@ async function hostWithExample(options: { readonly maxNotes?: number } = {}) {
     runtime.runPromise(PluginManager.use(f));
   await manager(m => m.register(makeExamplePlugin({ cleanUpEvery: "5 millis", store, ...options })));
   const app = createHttpApp({ runtime, routes, log: () => {} });
-  const request = (path: string, init?: RequestInit) =>
-    app.handle(new Request(`http://localhost/api/plugins/example/v1${path}`, init));
+  // As the admin, unless the request brings its own headers.
+  const request = (path: string, init: RequestInit = {}) =>
+    app.handle(new Request(`http://localhost/api/plugins/example/v1${path}`, { headers: admin, ...init }));
   return { counter, manager, request, runtime };
 }
 
@@ -83,13 +84,16 @@ describe("example plugin", () => {
     await runtime.dispose();
   });
 
-  test("only a caller allowed to create notes may post one", async () => {
+  test("only an allowed caller may read or post notes", async () => {
     const { manager, request, runtime } = await hostWithExample();
     await manager(m => m.enable("example"));
     const anonymous = await request("/notes", post({ text: "hello", ttlSeconds: 60 }, {}));
     expect(anonymous.status).toBe(403);
     expect(await anonymous.json()).toMatchObject({ code: "FORBIDDEN" });
     expect(await (await request("/notes")).json()).toEqual([]);
+    // Reading needs the `read` action on notes, too.
+    const reads = await Promise.all([request("/notes", { headers: {} }), request("/notes/any", { headers: {} })]);
+    expect(reads.map(response => response.status)).toEqual([403, 403]);
     await runtime.dispose();
   });
 

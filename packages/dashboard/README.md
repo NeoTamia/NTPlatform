@@ -34,7 +34,10 @@ plugin. The API keeps running meanwhile. Turbo hashes `NTPLATFORM_PLUGINS_DIR`, 
 and the repository's `plugins/` directory; when the plugins directory is elsewhere, build with
 `turbo run build --force` after changing its contents.
 
-The browser calls the API at `NUXT_PUBLIC_API_BASE_URL` (default `http://localhost:8080`).
+The browser calls the API at `NUXT_PUBLIC_API_BASE_URL` (default `http://localhost:8080`). Until
+authentication lands, `nuxt dev` sends `NUXT_PUBLIC_ADMIN_TOKEN` as a bearer token, so the dashboard
+works against the playground host (`apps/api`, which grants everything to its `ADMIN_TOKEN`); give
+both the same value. A production build never sends it.
 
 ## Plugin layers
 

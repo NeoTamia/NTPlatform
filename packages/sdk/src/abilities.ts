@@ -18,7 +18,14 @@
  *
  * @module
  */
-import { createMongoAbility, subject, type ForcedSubject, type MongoAbility, type RawRuleOf } from "@casl/ability";
+import {
+  createMongoAbility,
+  subject,
+  type ForcedSubject,
+  type MongoAbility,
+  type MongoQuery,
+  type RawRuleOf,
+} from "@casl/ability";
 
 /** Fields of a plugin that rule conditions can match (`{ id: "example" }`). */
 export interface PluginFields {
@@ -40,15 +47,54 @@ export type ActionOf<Name extends SubjectName> = Subjects[Name]["actions"] | "ma
 /** An instance tagged with its subject name, so that rule conditions match against it. */
 export type SubjectInstance<Name extends SubjectName> = Subjects[Name]["instance"] & ForcedSubject<Name>;
 
+/** Every action of every subject. */
+export type AnyAction = { [Name in SubjectName]: ActionOf<Name> }[SubjectName];
+
 type AbilityTuples =
-  { [Name in SubjectName]: [ActionOf<Name>, Name | SubjectInstance<Name>] }[SubjectName] | ["manage", "all"];
+  { [Name in SubjectName]: [ActionOf<Name>, Name | SubjectInstance<Name>] }[SubjectName] | [AnyAction, "all"];
 
 export type PlatformAbility = MongoAbility<AbilityTuples>;
-export type PlatformRule = RawRuleOf<PlatformAbility>;
+
+type OneOrMore<T> = T | readonly T[];
+
+interface RuleBase {
+  /** A denial instead of a grant. Later rules win over earlier ones. */
+  readonly inverted?: boolean;
+  readonly fields?: OneOrMore<string>;
+  /** Why the rule exists, for the `ForbiddenError` message. */
+  readonly reason?: string;
+}
+
+/** A rule on one subject: its own actions, and conditions on its own fields. */
+type SubjectRule = {
+  [Name in SubjectName]: RuleBase & {
+    readonly action: OneOrMore<ActionOf<Name>>;
+    readonly subject: Name;
+    readonly conditions?: MongoQuery<Subjects[Name]["instance"]>;
+  };
+}[SubjectName];
+
+/** A rule on several subjects at once; its conditions apply to any of them. */
+interface SubjectsRule extends RuleBase {
+  readonly action: OneOrMore<AnyAction>;
+  readonly subject: readonly SubjectName[];
+  readonly conditions?: MongoQuery<Subjects[SubjectName]["instance"]>;
+}
+
+/** A rule on every subject (`all`), with no conditions: no field is common to every subject. */
+interface EverySubjectRule extends RuleBase {
+  readonly action: OneOrMore<AnyAction>;
+  readonly subject: "all";
+}
+
+/** A rule as a role defines it or the API sends it, checked against the subjects' fields. */
+export type PlatformRule = SubjectRule | SubjectsRule | EverySubjectRule;
 
 /** Builds an ability from rules, as the API sends them or as a role defines them. */
 export const createPlatformAbility = (rules: readonly PlatformRule[] = []): PlatformAbility =>
-  createMongoAbility<PlatformAbility>([...rules]);
+  // `PlatformRule` is a stricter view of CASL's raw rule (actions tied to their subject, typed
+  // conditions); CASL's own type is looser and accepts every one of them.
+  createMongoAbility<PlatformAbility>(rules as RawRuleOf<PlatformAbility>[]);
 
 /** Rules that grant every action on every subject. */
 export const everything: readonly PlatformRule[] = [{ action: "manage", subject: "all" }];

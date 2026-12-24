@@ -89,4 +89,44 @@ describe("on a real Bun listener", () => {
     const raw = await fetch(`${base}/api/plugins/greeter/v1//evil.example/x`);
     expect(await raw.json()).toMatchObject({ path: "//evil.example/x" });
   });
+
+  test("a client that leaves before the answer does not leave its body held", async () => {
+    const requests = 20;
+    const released = Promise.withResolvers<void>();
+    let cancelled = 0;
+    const chunk = new Uint8Array(256 * 1024);
+    const large = definePlugin({
+      id: "large",
+      name: "Large",
+      requires: [Http],
+      enable: Effect.flatMap(Http, http =>
+        http.mount(1, async () => {
+          // Answers after the client gave up: Bun never reads this body.
+          await Bun.sleep(50);
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              pull: controller => controller.enqueue(chunk),
+              cancel: () => {
+                if (++cancelled === requests) released.resolve();
+              },
+            })
+          );
+        })
+      ),
+    });
+    await host.manager(m => Effect.andThen(m.register(large), m.enable("large")));
+    const base = `http://127.0.0.1:${host.app.server?.port}`;
+    await Promise.all(
+      Array.from({ length: requests }, async () => {
+        const client = new AbortController();
+        const pending = fetch(`${base}/api/plugins/large/v1/blob`, { signal: client.signal }).catch(() => undefined);
+        await Bun.sleep(10);
+        client.abort();
+        await pending;
+      })
+    );
+    const timeout = Bun.sleep(3000).then(() => "timed out");
+    expect(await Promise.race([released.promise.then(() => "released"), timeout])).toBe("released");
+    expect(cancelled).toBe(requests);
+  });
 });

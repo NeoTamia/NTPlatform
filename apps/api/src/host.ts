@@ -28,31 +28,47 @@ export interface HostOptions {
   readonly enableTimeout?: Duration.Input;
   /** How long a plugin's release may run before the manager moves on. Defaults to 10 seconds. */
   readonly disableTimeout?: Duration.Input;
+  /** How long an enable waits for the plugin's migrations. Defaults to 5 minutes, like the core. */
+  readonly migrationTimeout?: Duration.Input;
   readonly log?: Log;
 }
 
 /** Bun closes a connection that stays silent longer than this, and accepts at most 255 seconds. */
 const maxIdleTimeoutSeconds = 255;
 
+/** The bounds of one plugin's lifecycle steps, as the manager runs them. */
+export interface LifecycleTimeouts {
+  readonly enableTimeout: Duration.Input;
+  readonly disableTimeout: Duration.Input;
+  readonly migrationTimeout: Duration.Input;
+}
+
 /**
  * Idle timeout of the listener, in seconds. The admin API is synchronous: `POST .../enable` answers
- * once the plugin, and every plugin waiting for its services, has started; an enable also waits
- * for the previous release of the plugin. Each of those steps is bounded, so the worst case is one
- * release and one enable per plugin, plus a margin. Bun's default (10 seconds) would cut it.
+ * once the plugin, and every plugin waiting for its services, has started; an enable waits for the
+ * previous release of the plugin and for its migrations. Each of those steps is bounded, so the
+ * worst case is one release, one migration run and one enable per plugin, plus a margin, capped at
+ * Bun's maximum. Bun's default (10 seconds) would cut a slow enable.
  */
-export function idleTimeoutSeconds(plugins: number, enableTimeout: Duration.Input, disableTimeout: Duration.Input) {
-  const perPlugin = Duration.toSeconds(enableTimeout) + Duration.toSeconds(disableTimeout);
+export function idleTimeoutSeconds(plugins: number, timeouts: LifecycleTimeouts): number {
+  const perPlugin =
+    Duration.toSeconds(timeouts.enableTimeout) +
+    Duration.toSeconds(timeouts.disableTimeout) +
+    Duration.toSeconds(timeouts.migrationTimeout);
   return Math.min(maxIdleTimeoutSeconds, Math.ceil(perPlugin * Math.max(1, plugins) + 5));
 }
 
 export async function createHost(options: HostOptions) {
   const plugins = options.plugins ?? [examplePlugin];
-  const enableTimeout = options.enableTimeout ?? "10 seconds";
-  const disableTimeout = options.disableTimeout ?? "10 seconds";
+  const timeouts: LifecycleTimeouts = {
+    enableTimeout: options.enableTimeout ?? "10 seconds",
+    disableTimeout: options.disableTimeout ?? "10 seconds",
+    migrationTimeout: options.migrationTimeout ?? "5 minutes",
+  };
   const routes = makePluginRoutes();
   const runtime = ManagedRuntime.make(
     Layer.merge(
-      PluginManager.layer({ services: Context.make(Http, routes.http), enableTimeout, disableTimeout }),
+      PluginManager.layer({ services: Context.make(Http, routes.http), ...timeouts }),
       RequestAbilities.bearerToken(options.adminToken)
     )
   );
@@ -74,11 +90,14 @@ export async function createHost(options: HostOptions) {
   return {
     app,
     runtime,
-    idleTimeout: idleTimeoutSeconds(plugins.length, enableTimeout, disableTimeout),
-    /** Stops serving, then stops every plugin. */
+    idleTimeout: idleTimeoutSeconds(plugins.length, timeouts),
+    /**
+     * Stops the listener and every plugin together. The listener waits for open connections, and
+     * only stopping the plugins cuts their streams: one after the other, an open SSE stream would
+     * hold the listener until the shutdown deadline.
+     */
     async stop(): Promise<void> {
-      await app.stop();
-      await runtime.dispose();
+      await Promise.all([app.stop(), runtime.dispose()]);
     },
   };
 }

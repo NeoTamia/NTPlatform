@@ -1,7 +1,10 @@
 /**
  * What a plugin imports to serve HTTP: the {@link Http} mount point, the Effect runner that turns
  * typed failures into RFC 9457 problems, `problemErrors` for Elysia's own errors, and the wrapper
- * that makes Effect schemas usable by Elysia. Requires `elysia` (an optional peer dependency).
+ * that makes Effect schemas usable by Elysia.
+ *
+ * Requires `elysia` and `@casl/ability` (the request context carries a CASL ability). Both are
+ * optional peer dependencies of the SDK: install them in a plugin that imports this entry point.
  *
  * @module
  */

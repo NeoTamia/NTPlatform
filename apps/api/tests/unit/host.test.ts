@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { definePlugin } from "@neotamia/ntplatform-sdk";
+import { Http } from "@neotamia/ntplatform-sdk/http";
+import { Effect } from "effect";
 import { createHost, idleTimeoutSeconds, type Host } from "@/host";
 
 const adminToken = "playground-admin-token";
@@ -42,14 +45,48 @@ describe("playground host", () => {
 
     await request("/api/v1/plugins/example/enable", { method: "POST", headers: admin });
     // Re-enabling builds a new in-memory store.
-    expect(await (await request("/api/plugins/example/v1/notes")).json()).toEqual([]);
+    expect(await (await request("/api/plugins/example/v1/notes", { headers: admin })).json()).toEqual([]);
   });
 });
 
 describe("listener idle timeout", () => {
-  test("covers a release and an enable per plugin, within Bun's limit", () => {
-    expect(idleTimeoutSeconds(1, "10 seconds", "10 seconds")).toBe(25);
-    expect(idleTimeoutSeconds(3, "10 seconds", "10 seconds")).toBe(65);
-    expect(idleTimeoutSeconds(100, "10 seconds", "10 seconds")).toBe(255);
+  test("covers a release, a migration run and an enable per plugin, within Bun's limit", () => {
+    const fast = { enableTimeout: "10 seconds", disableTimeout: "10 seconds", migrationTimeout: "10 seconds" } as const;
+    expect(idleTimeoutSeconds(1, fast)).toBe(35);
+    expect(idleTimeoutSeconds(3, fast)).toBe(95);
+    // The default migration timeout alone (5 minutes) exceeds Bun's limit.
+    expect(idleTimeoutSeconds(1, { ...fast, migrationTimeout: "5 minutes" })).toBe(255);
+  });
+});
+
+describe("shutdown", () => {
+  test("stops promptly while a client holds a plugin stream open", async () => {
+    const streaming = definePlugin({
+      id: "streaming",
+      name: "Streaming",
+      requires: [Http],
+      enable: Effect.flatMap(Http, http =>
+        http.mount(
+          1,
+          () =>
+            new Response(
+              new ReadableStream<Uint8Array>({
+                start: controller => controller.enqueue(new TextEncoder().encode("data: hello\n\n")),
+              }),
+              { headers: { "content-type": "text/event-stream" } }
+            )
+        )
+      ),
+    });
+    const stopping = await createHost({ corsOrigins: [], adminToken, plugins: [streaming], log: () => {} });
+    await new Promise<void>(resolve => stopping.app.listen({ hostname: "127.0.0.1", port: 0 }, () => resolve()));
+    const response = await fetch(`http://127.0.0.1:${stopping.app.server?.port}/api/plugins/streaming/v1/events`);
+    const reader = response.body?.getReader();
+    expect(new TextDecoder().decode((await reader?.read())?.value)).toBe("data: hello\n\n");
+    const before = performance.now();
+    const result = await Promise.race([stopping.stop().then(() => "stopped"), Bun.sleep(3000).then(() => "stuck")]);
+    expect(result).toBe("stopped");
+    expect(performance.now() - before).toBeLessThan(3000);
+    await reader?.cancel().catch(() => {});
   });
 });

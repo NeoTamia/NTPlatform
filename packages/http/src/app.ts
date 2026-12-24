@@ -17,7 +17,7 @@ import { Cause, Data, Effect, type ManagedRuntime } from "effect";
 import { Elysia } from "elysia";
 import { Forbidden, RequestAbilities, authorize, mayActOnAnyPlugin } from "./abilities";
 import { log as defaultLog, type Log } from "./logger";
-import type { MountedVersion, PluginRoutes } from "./routes";
+import { MountClosed, type MountedVersion, type PluginRoutes } from "./routes";
 
 /** The plugin is off: disabled, or registered and never enabled. */
 export class PluginDisabled extends Data.TaggedError("PluginDisabled")<{}> {}
@@ -32,7 +32,13 @@ export class UnknownApiVersion extends Data.TaggedError("UnknownApiVersion")<{
   readonly available: readonly number[];
 }> {}
 /** The version passed its sunset date. */
-export class ApiVersionSunset extends Data.TaggedError("ApiVersionSunset")<{ readonly sunset: Date }> {}
+export class ApiVersionSunset extends Data.TaggedError("ApiVersionSunset")<{
+  readonly sunset: Date;
+  /** Where the next live version serves the same path. */
+  readonly successor: string | undefined;
+}> {}
+/** The plugin was being disabled or replaced while the request reached it; the client should retry. */
+export class PluginStopping extends Data.TaggedError("PluginStopping")<{}> {}
 
 export interface HttpAppOptions {
   /** Provides the plugin manager and the authorization port. */
@@ -100,8 +106,16 @@ export function createHttpApp(options: HttpAppOptions) {
     return versions.length ? { ...toContract(status), versions } : toContract(status);
   };
 
+  /** Lowest version above `mount` that is not past its sunset: where clients should move to. */
+  const successorOf = (id: string, mount: MountedVersion, path: string) => {
+    const next = routes
+      .versions(id)
+      .find(candidate => candidate.version > mount.version && !isSunset(candidate.deprecated, now()));
+    return next && `/api/plugins/${id}/v${next.version}${path}`;
+  };
+
   /** What the plugin mounted for the version in the path, or why the request cannot reach it. */
-  const gate = (incoming: Request, id: string, versionSegmentValue: string) =>
+  const gate = (incoming: Request, id: string, versionSegmentValue: string, path: string) =>
     Effect.gen(function* () {
       // An encoded or malformed id never reaches the manager: `dem%6F` is not an alias of `demo`.
       if (!isPluginId(id)) return yield* new UnknownPlugin({ id });
@@ -112,8 +126,10 @@ export function createHttpApp(options: HttpAppOptions) {
       if (!mount)
         return yield* new UnknownApiVersion({ available: routes.versions(id).map(mounted => mounted.version) });
       const sunset = mount.deprecated?.sunset;
-      if (sunset && sunset.getTime() <= now().getTime()) return yield* new ApiVersionSunset({ sunset });
-      return { mount, ability: yield* abilityOf(incoming) };
+      if (sunset && isSunset(mount.deprecated, now())) {
+        return yield* new ApiVersionSunset({ sunset, successor: successorOf(id, mount, path) });
+      }
+      return { mount, ability: yield* abilityOf(incoming), successor: successorOf(id, mount, path) };
     });
 
   return new Elysia()
@@ -207,17 +223,30 @@ export function createHttpApp(options: HttpAppOptions) {
         const url = new URL(incoming.url);
         const [, id = "", version = "", rest = "/"] = pluginPath.exec(url.pathname) ?? [];
         const requestId = requests.get(incoming)?.requestId ?? crypto.randomUUID();
-        const gated = gate(incoming, id, version).pipe(
+        const gated = gate(incoming, id, version, rest).pipe(
+          Effect.flatMap(({ mount, ability, successor }) =>
+            Effect.tryPromise({
+              try: () => forward(mount, incoming, rest, { requestId, ability, successor, vary: set.headers["vary"] }),
+              catch: error => error,
+            }).pipe(
+              // Anything else a handler throws is a bug: a defect, answered with a generic 500.
+              Effect.catch(error =>
+                error instanceof MountClosed ? Effect.fail(new PluginStopping()) : Effect.die(error)
+              )
+            )
+          ),
           Effect.tapError(error =>
             Effect.sync(() => {
               // Gate answers describe the plugin's current state: never cache them.
               set.headers["cache-control"] = "no-store";
-              if (error instanceof PluginStarting) set.headers["retry-after"] = retryAfter;
-              if (error instanceof ApiVersionSunset) set.headers["sunset"] = error.sunset.toUTCString();
+              if (error instanceof PluginStarting || error instanceof PluginStopping) {
+                set.headers["retry-after"] = retryAfter;
+              }
+              if (error instanceof ApiVersionSunset) {
+                set.headers["sunset"] = error.sunset.toUTCString();
+                if (error.successor) set.headers["link"] = `<${error.successor}>; rel="successor-version"`;
+              }
             })
-          ),
-          Effect.flatMap(({ mount, ability }) =>
-            Effect.promise(() => forward(routes, id, mount, incoming, rest, { requestId, ability }))
           )
         );
         return run(context, gated, {
@@ -226,6 +255,7 @@ export function createHttpApp(options: HttpAppOptions) {
           PluginWaiting: 503,
           PluginStarting: 503,
           PluginFailed: 503,
+          PluginStopping: 503,
           UnknownApiVersion: { status: 404, extensions: error => ({ availableVersions: error.available }) },
           ApiVersionSunset: 410,
         });
@@ -261,12 +291,16 @@ function failUnlessEnabled({
 
 /** Calls the plugin, then fixes the headers of its answer. */
 async function forward(
-  routes: PluginRoutes,
-  id: string,
   mount: MountedVersion,
   request: Request,
   path: string,
-  context: { readonly requestId: string; readonly ability: PlatformAbility }
+  context: {
+    readonly requestId: string;
+    readonly ability: PlatformAbility;
+    readonly successor: string | undefined;
+    /** The host's `Vary` (CORS adds `Origin`), which a plugin's `Vary` must not replace. */
+    readonly vary: unknown;
+  }
 ): Promise<Response> {
   const response = await mount.serve(request, path, context);
   const headers = new Headers(response.headers);
@@ -274,11 +308,27 @@ async function forward(
   const corsHeaders = Array.from(headers.keys()).filter(name => name.startsWith("access-control-"));
   for (const name of corsHeaders) headers.delete(name);
   headers.set("x-request-id", context.requestId);
-  if (mount.deprecated) {
-    const successor = routes.versions(id).find(({ version }) => version > mount.version);
-    setDeprecationHeaders(headers, mount.deprecated, successor && `/api/plugins/${id}/v${successor.version}${path}`);
-  }
+  const vary = mergeVary(headers.get("vary"), typeof context.vary === "string" ? context.vary : null);
+  if (vary) headers.set("vary", vary);
+  if (mount.deprecated) setDeprecationHeaders(headers, mount.deprecated, context.successor);
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
+/** Union of two `Vary` values, case-insensitive, `*` winning. */
+function mergeVary(...values: (string | null)[]): string | undefined {
+  const names = new Map<string, string>();
+  for (const value of values) {
+    for (const name of value?.split(",") ?? []) {
+      const trimmed = name.trim();
+      if (trimmed) names.set(trimmed.toLowerCase(), trimmed);
+    }
+  }
+  if (names.has("*")) return "*";
+  return names.size ? [...names.values()].join(", ") : undefined;
+}
+
+function isSunset(deprecated: Deprecation | undefined, now: Date): boolean {
+  return deprecated?.sunset !== undefined && deprecated.sunset.getTime() <= now.getTime();
 }
 
 function setDeprecationHeaders(

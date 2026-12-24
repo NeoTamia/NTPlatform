@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createPlatformAbility, everything, instanceOf, pluginSubject } from "@/abilities";
+import { createPlatformAbility, everything, instanceOf, pluginSubject, type PlatformRule } from "@/abilities";
 
 interface Report {
   readonly id: string;
@@ -37,5 +37,25 @@ describe("abilities", () => {
     expect(ability.can("publish", instanceOf("TestReport", { id: "2", owner: "bob" }))).toBe(false);
     // @ts-expect-error `enable` is not an action on reports.
     expect(ability.can("enable", "TestReport")).toBe(false);
+  });
+
+  test("rules may target every subject or several, with conditions typed on their fields", () => {
+    const reader = createPlatformAbility([{ action: "read", subject: "all" }]);
+    expect(reader.can("read", "Plugin")).toBe(true);
+    expect(reader.can("read", "TestReport")).toBe(true);
+    expect(reader.can("enable", "Plugin")).toBe(false);
+
+    const both = createPlatformAbility([{ action: "read", subject: ["Plugin", "TestReport"] }]);
+    expect(both.can("read", "TestReport")).toBe(true);
+    expect(both.can("read", pluginSubject(plugin))).toBe(true);
+
+    // @ts-expect-error `publish` is not an action on plugins.
+    const wrongAction: PlatformRule = { action: "publish", subject: "Plugin" };
+    // @ts-expect-error `owner` is not a field of plugins.
+    const wrongField: PlatformRule = { action: "read", subject: "Plugin", conditions: { owner: "ada" } };
+    // @ts-expect-error `all` takes no conditions: no field is common to every subject.
+    const conditionsOnAll: PlatformRule = { action: "read", subject: "all", conditions: { id: "example" } };
+    const rules = [wrongAction, wrongField, conditionsOnAll];
+    expect(rules).toHaveLength(3);
   });
 });
