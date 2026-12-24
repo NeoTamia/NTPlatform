@@ -75,6 +75,10 @@
       "component": "database",
       "release-type": "node"
     },
+    "packages/http": {
+      "component": "http",
+      "release-type": "node"
+    },
     "packages/sdk": {
       "component": "sdk",
       "release-type": "node"

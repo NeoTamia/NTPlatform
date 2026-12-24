@@ -1,0 +1,34 @@
+{
+  "name": "@neotamia/ntplatform-http",
+  "version": "0.0.0",
+  "private": true,
+  "description": "NTPlatform HTTP adapter: the host's Elysia app, the admin API, the plugin gate and plugin routes.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./plugin": "./src/plugin.ts"
+  },
+  "scripts": {
+    "test:coverage": "bun test --coverage tests/unit",
+    "test:unit": "bun test tests/unit",
+    "typecheck": "bun check"
+  },
+  "dependencies": {
+    "@elysia/cors": "catalog:",
+    "@neotamia/ntplatform-contracts": "workspace:*",
+    "@neotamia/ntplatform-core": "workspace:*",
+    "@neotamia/ntplatform-sdk": "workspace:*"
+  },
+  "peerDependencies": {
+    "effect": "catalog:",
+    "elysia": "catalog:"
+  },
+  "devDependencies": {
+    "@elysia/eden": "catalog:",
+    "@neotamia/ntplatform-config": "workspace:*",
+    "@types/bun": "catalog:",
+    "effect": "catalog:",
+    "elysia": "catalog:",
+    "typescript": "catalog:"
+  }
+}

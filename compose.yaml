@@ -18,8 +18,10 @@ x-workspace: &workspace
     - core-node-modules:/workspace/packages/core/node_modules
     - dashboard-node-modules:/workspace/packages/dashboard/node_modules
     - database-node-modules:/workspace/packages/database/node_modules
+    - http-node-modules:/workspace/packages/http/node_modules
     - sdk-node-modules:/workspace/packages/sdk/node_modules
     - test-utils-node-modules:/workspace/packages/test-utils/node_modules
+    - plugin-example-node-modules:/workspace/plugins/example/node_modules
 
 services:
   postgres:
@@ -56,6 +58,7 @@ services:
       API_PORT: 8080
       CORS_ORIGINS: http://localhost:${WEB_HOST_PORT:-3000},http://127.0.0.1:${WEB_HOST_PORT:-3000}
       DATABASE_URL: postgres://app:app@postgres:5432/app
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
       NODE_ENV: development
     ports:
       - "${API_HOST_PORT:-8080}:8080"
@@ -112,5 +115,7 @@ volumes:
   core-node-modules:
   dashboard-node-modules:
   database-node-modules:
+  http-node-modules:
   sdk-node-modules:
   test-utils-node-modules:
+  plugin-example-node-modules:

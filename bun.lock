@@ -20,10 +20,13 @@
       "name": "@neotamia/ntplatform-api",
       "version": "0.0.0",
       "dependencies": {
-        "@elysia/cors": "catalog:",
-        "@neotamia/ntplatform-contracts": "workspace:*",
+        "@neotamia/ntplatform-core": "workspace:*",
         "@neotamia/ntplatform-database": "workspace:*",
+        "@neotamia/ntplatform-http": "workspace:*",
+        "@neotamia/ntplatform-plugin-example": "workspace:*",
+        "@neotamia/ntplatform-sdk": "workspace:*",
         "drizzle-orm": "catalog:",
+        "effect": "catalog:",
         "elysia": "catalog:",
       },
       "devDependencies": {
@@ -64,7 +67,8 @@
       "name": "@neotamia/ntplatform-contracts",
       "version": "0.0.0",
       "dependencies": {
-        "typebox": "catalog:",
+        "@casl/ability": "catalog:",
+        "effect": "catalog:",
       },
       "devDependencies": {
         "@neotamia/ntplatform-config": "workspace:*",
@@ -129,6 +133,28 @@
         "typescript": "catalog:",
       },
     },
+    "packages/http": {
+      "name": "@neotamia/ntplatform-http",
+      "version": "0.0.0",
+      "dependencies": {
+        "@elysia/cors": "catalog:",
+        "@neotamia/ntplatform-contracts": "workspace:*",
+        "@neotamia/ntplatform-core": "workspace:*",
+        "@neotamia/ntplatform-sdk": "workspace:*",
+      },
+      "devDependencies": {
+        "@elysia/eden": "catalog:",
+        "@neotamia/ntplatform-config": "workspace:*",
+        "@types/bun": "catalog:",
+        "effect": "catalog:",
+        "elysia": "catalog:",
+        "typescript": "catalog:",
+      },
+      "peerDependencies": {
+        "effect": "catalog:",
+        "elysia": "catalog:",
+      },
+    },
     "packages/sdk": {
       "name": "@neotamia/ntplatform-sdk",
       "version": "0.0.0",
@@ -156,6 +182,26 @@
         "typescript": "catalog:",
       },
     },
+    "plugins/example": {
+      "name": "@neotamia/ntplatform-plugin-example",
+      "version": "0.0.0",
+      "dependencies": {
+        "@neotamia/ntplatform-http": "workspace:*",
+        "@neotamia/ntplatform-sdk": "workspace:*",
+      },
+      "devDependencies": {
+        "@neotamia/ntplatform-config": "workspace:*",
+        "@neotamia/ntplatform-core": "workspace:*",
+        "@types/bun": "catalog:",
+        "effect": "catalog:",
+        "elysia": "catalog:",
+        "typescript": "catalog:",
+      },
+      "peerDependencies": {
+        "effect": "catalog:",
+        "elysia": "catalog:",
+      },
+    },
   },
   "overrides": {
     "tar": "8.1.12",
@@ -166,6 +212,7 @@
     "@commitlint/cli": "21.3.0",
     "@commitlint/config-conventional": "21.3.0",
     "@elysia/cors": "2.0.0-rc.1",
+    "@elysia/eden": "2.0.0-rc.2",
     "@iconify-json/lucide": "1.2.169",
     "@neotamia/nook-run": "1.1.0",
     "@nuxt/test-utils": "4.5.0",
@@ -316,6 +363,8 @@
 
     "@elysia/cors": ["@elysia/cors@2.0.0-rc.1", "", { "peerDependencies": { "elysia": ">= 2.0.0-rc.0" } }, "sha512-VCYPE0lcmsbqTJW2n5TVepDMvZbi8onsUU9d3iEm4Am56aAazobUtiSlZYCkHuQHvckRZEhQ6FepsvtA1DM4FQ=="],
 
+    "@elysia/eden": ["@elysia/eden@2.0.0-rc.2", "", { "peerDependencies": { "elysia": ">= 2.0.0-rc.0" } }, "sha512-IJPW11XPsVBnioG9gBTHGsK8fiyq9e1oe39a97athqW9vOoVIGxlv7iFC0pHDxGxY+0Hq6VeTNHknc7gZAFF3A=="],
+
     "@esbuild/aix-ppc64": ["@esbuild/aix-ppc64@0.28.2", "", { "os": "aix", "cpu": "ppc64" }, "sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ=="],
 
     "@esbuild/android-arm": ["@esbuild/android-arm@0.28.2", "", { "os": "android", "cpu": "arm" }, "sha512-kXXoiPVVGQcnIYGOeaovwOURpniDBpSq4A03qkQ+BMQqtGG6HYap3xne9C1O1yo4TR3qxlCX5IqqmX6fFo2Lqg=="],
@@ -425,6 +474,10 @@
     "@neotamia/ntplatform-dashboard": ["@neotamia/ntplatform-dashboard@workspace:packages/dashboard"],
 
     "@neotamia/ntplatform-database": ["@neotamia/ntplatform-database@workspace:packages/database"],
+
+    "@neotamia/ntplatform-http": ["@neotamia/ntplatform-http@workspace:packages/http"],
+
+    "@neotamia/ntplatform-plugin-example": ["@neotamia/ntplatform-plugin-example@workspace:plugins/example"],
 
     "@neotamia/ntplatform-sdk": ["@neotamia/ntplatform-sdk@workspace:packages/sdk"],
 

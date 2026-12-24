@@ -9,8 +9,10 @@ COPY packages/core/package.json ./packages/core/
 COPY packages/dashboard/package.json ./packages/dashboard/
 COPY packages/contracts/package.json ./packages/contracts/
 COPY packages/database/package.json ./packages/database/
+COPY packages/http/package.json ./packages/http/
 COPY packages/sdk/package.json ./packages/sdk/
 COPY packages/test-utils/package.json ./packages/test-utils/
+COPY plugins/example/package.json ./plugins/example/
 RUN bun install --frozen-lockfile --ignore-scripts
 COPY . .
 RUN bun --filter @neotamia/ntplatform-contracts build

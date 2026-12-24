@@ -1,4 +1,3 @@
-import { sql } from "drizzle-orm";
 import { createDatabase } from "./client";
 import { runMigrations } from "./migrations";
 
@@ -15,6 +14,5 @@ export async function createTestDatabase() {
   const databaseUrl = testDatabaseUrl();
   const database = createDatabase(databaseUrl);
   await runMigrations(databaseUrl);
-  await database.db.execute(sql`truncate table todos`);
   return database;
 }

@@ -1,4 +1,5 @@
-interface LogFields {
+/** Scalar fields a log line may carry. */
+export interface LogFields {
   requestId?: string;
   method?: string;
   route?: string;
@@ -6,11 +7,14 @@ interface LogFields {
   durationMs?: number;
   host?: string;
   port?: number;
+  plugin?: string;
   errorType?: string;
 }
 
+export type Log = (level: "info" | "warn" | "error", event: string, fields?: LogFields) => void;
+
 // Keep fields explicit: request bodies, headers, URLs and error messages can contain secrets.
-export function log(level: "info" | "warn" | "error", event: string, fields: LogFields = {}): void {
+export const log: Log = (level, event, fields = {}) => {
   const line = JSON.stringify({
     time: new Date().toISOString(),
     level,
@@ -19,5 +23,6 @@ export function log(level: "info" | "warn" | "error", event: string, fields: Log
     ...fields,
   });
   if (level === "error") console.error(line);
+  else if (level === "warn") console.warn(line);
   else console.info(line);
-}
+};
