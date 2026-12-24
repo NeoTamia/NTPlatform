@@ -2,36 +2,37 @@
  * The host's Elysia app: health, the admin API and the plugin gate.
  *
  * Plugin routes are not Elysia routes: a single route, `/api/plugins/:id/*`, looks up what the
- * plugin mounted through {@link Http} and forwards the request to it. Routes therefore come and go
- * with the plugin's lifecycle, while the app itself never changes.
+ * plugin mounted through `Http` and forwards the request to it. Routes therefore come and go with
+ * the plugin's lifecycle, while the app itself never changes.
  *
  * @module
  */
 import { cors } from "@elysia/cors";
-import { PluginIdParamsStandard, pluginSubject, type PluginStatus } from "@neotamia/ntplatform-contracts";
-import { PluginManager, type PluginStatus as ManagerStatus } from "@neotamia/ntplatform-core";
+import { PluginIdParamsStandard, type ApiVersion, type PluginStatus } from "@neotamia/ntplatform-contracts";
+import { PluginManager, UnknownPlugin, type PluginStatus as ManagerStatus } from "@neotamia/ntplatform-core";
+import { isPluginId } from "@neotamia/ntplatform-sdk";
+import { pluginSubject, type PlatformAbility } from "@neotamia/ntplatform-sdk/abilities";
+import { makeRunner, problemErrors, requestIdOf, type Deprecation } from "@neotamia/ntplatform-sdk/http";
 import { Cause, Data, Effect, type ManagedRuntime } from "effect";
 import { Elysia } from "elysia";
-import { RequestAbilities, authorize } from "./abilities";
-import { makeRunner, problemOf, requestIdOf as routeRequestId } from "./effect-http";
-import { problemErrors } from "./errors";
+import { Forbidden, RequestAbilities, authorize, mayActOnAnyPlugin } from "./abilities";
 import { log as defaultLog, type Log } from "./logger";
-import type { Deprecation, Mount, PluginRoutes } from "./routes";
+import type { MountedVersion, PluginRoutes } from "./routes";
 
 /** The plugin is off: disabled, or registered and never enabled. */
 export class PluginDisabled extends Data.TaggedError("PluginDisabled")<{}> {}
-/** The plugin waits for services that no enabled plugin provides yet. */
-export class PluginWaiting extends Data.TaggedError("PluginWaiting")<{ readonly waitingFor: readonly string[] }> {
-  override get message(): string {
-    return `Waiting for ${this.waitingFor.map(service => `"${service}"`).join(", ")}`;
-  }
-}
+/** The plugin waits for services; which ones stays in the admin API. */
+export class PluginWaiting extends Data.TaggedError("PluginWaiting")<{}> {}
 /** The plugin is enabling; the client should retry. */
 export class PluginStarting extends Data.TaggedError("PluginStarting")<{}> {}
 /** The plugin failed. Why stays in the admin API: it may name internal resources. */
 export class PluginFailed extends Data.TaggedError("PluginFailed")<{}> {}
 /** The plugin is enabled but did not mount this version. */
-export class UnknownApiVersion extends Data.TaggedError("UnknownApiVersion")<{}> {}
+export class UnknownApiVersion extends Data.TaggedError("UnknownApiVersion")<{
+  readonly available: readonly number[];
+}> {}
+/** The version passed its sunset date. */
+export class ApiVersionSunset extends Data.TaggedError("ApiVersionSunset")<{ readonly sunset: Date }> {}
 
 export interface HttpAppOptions {
   /** Provides the plugin manager and the authorization port. */
@@ -44,7 +45,13 @@ export interface HttpAppOptions {
   /** `Retry-After` of a plugin that is starting, in seconds. Defaults to 5. */
   readonly retryAfterSeconds?: number;
   readonly log?: Log;
+  /** Current time, for sunsets. Defaults to the clock. */
+  readonly now?: () => Date;
 }
+
+/** `/api/plugins/<id>/<version>/<rest>`, on the raw path: ids and versions are never decoded. */
+const pluginPath = /^\/api\/plugins\/([^/]*)\/([^/]*)(\/.*)?$/;
+const versionSegment = /^v([1-9]\d{0,8})$/;
 
 /**
  * The admin API answers the manager's statuses as the contract describes them. The response is
@@ -55,48 +62,64 @@ const toContract = (status: ManagerStatus): PluginStatus => status;
 
 const abilityOf = (request: Request) => RequestAbilities.use(abilities => abilities.forRequest(request));
 
-/** Status of a plugin the caller may `action`: 403 before 404, so ids do not leak. */
+/**
+ * Status of a plugin the caller may `action`. A caller whose rules depend on the plugin gets a
+ * 403 for an unknown id too, so that it cannot tell which ids exist.
+ */
 const authorizedStatus = (request: Request, action: "read" | "enable" | "disable", id: string) =>
   Effect.gen(function* () {
     const ability = yield* abilityOf(request);
     yield* authorize(ability, action, "Plugin");
     const manager = yield* PluginManager;
-    const status = yield* manager.status(id);
-    yield* authorize(ability, action, pluginSubject(toContract(status)));
-    return { manager, status };
+    const status = yield* manager
+      .status(id)
+      .pipe(
+        Effect.catchTag("UnknownPlugin", (error): Effect.Effect<never, UnknownPlugin | Forbidden> =>
+          mayActOnAnyPlugin(ability, action) ? Effect.fail(error) : Effect.fail(new Forbidden())
+        )
+      );
+    yield* authorize(ability, action, pluginSubject(status));
+    return { ability, manager, status };
   });
-
-const pluginPrefix = /^\/api\/plugins\/[^/]+\/v([1-9]\d*)(\/.*)?$/;
 
 export function createHttpApp(options: HttpAppOptions) {
   const { runtime, routes } = options;
   const log = options.log ?? defaultLog;
   const isReady = options.isReady ?? (async () => true);
+  const now = options.now ?? (() => new Date());
   const retryAfter = String(options.retryAfterSeconds ?? 5);
   const requests = new WeakMap<Request, { requestId: string; startedAt: number }>();
-  const requestIdOf = (request: Request) => requests.get(request)?.requestId;
   const run = makeRunner(runtime, {
     onDefect: (cause, context) =>
-      log("error", "request.failed", {
-        requestId: routeRequestId(context),
-        errorType: errorTypeOf(Cause.squash(cause)),
-      }),
+      log("error", "request.failed", { requestId: requestIdOf(context), errorType: errorTypeOf(Cause.squash(cause)) }),
   });
 
+  /** A status with the API versions the plugin mounted. */
+  const withVersions = (status: ManagerStatus): PluginStatus => {
+    const versions = routes.versions(status.id).map(describeVersion);
+    return versions.length ? { ...toContract(status), versions } : toContract(status);
+  };
+
   /** What the plugin mounted for the version in the path, or why the request cannot reach it. */
-  const gate = (id: string, version: number) =>
+  const gate = (incoming: Request, id: string, versionSegmentValue: string) =>
     Effect.gen(function* () {
+      // An encoded or malformed id never reaches the manager: `dem%6F` is not an alias of `demo`.
+      if (!isPluginId(id)) return yield* new UnknownPlugin({ id });
       const manager = yield* PluginManager;
       yield* failUnlessEnabled(yield* manager.status(id));
+      const version = Number(versionSegment.exec(versionSegmentValue)?.[1] ?? Number.NaN);
       const mount = routes.find(id, version);
-      if (!mount) return yield* new UnknownApiVersion();
-      return mount;
+      if (!mount)
+        return yield* new UnknownApiVersion({ available: routes.versions(id).map(mounted => mounted.version) });
+      const sunset = mount.deprecated?.sunset;
+      if (sunset && sunset.getTime() <= now().getTime()) return yield* new ApiVersionSunset({ sunset });
+      return { mount, ability: yield* abilityOf(incoming) };
     });
 
   return new Elysia()
-    .onRequest(({ request, set }) => {
+    .onRequest(({ request: incoming, set }) => {
       const requestId = crypto.randomUUID();
-      requests.set(request, { requestId, startedAt: performance.now() });
+      requests.set(incoming, { requestId, startedAt: performance.now() });
       set.headers["x-request-id"] = requestId;
     })
     .use(
@@ -105,11 +128,11 @@ export function createHttpApp(options: HttpAppOptions) {
           log("error", "request.failed", { requestId, errorType: errorTypeOf(error) }),
       })
     )
-    .onAfterResponse(({ request, responseValue, route, set }) => {
-      const context = requests.get(request);
+    .onAfterResponse(({ request: incoming, responseValue, route, set }) => {
+      const context = requests.get(incoming);
       log("info", "request.completed", {
         requestId: context?.requestId,
-        method: request.method,
+        method: incoming.method,
         route: route ?? "unmatched",
         status:
           responseValue instanceof Response ? responseValue.status : typeof set.status === "number" ? set.status : 200,
@@ -120,13 +143,13 @@ export function createHttpApp(options: HttpAppOptions) {
       cors({
         origin: [...(options.corsOrigins ?? [])],
         exposeHeaders: ["x-request-id", "deprecation", "sunset", "link", "retry-after"],
-        // @elysia/cors 2 no longer allows credentials by default; keep the 1.x response headers.
-        credentials: true,
+        // Browsers cache preflights for at most two hours (Chromium); the API sends no cookies.
+        maxAge: 7200,
       })
     )
     .get("/health", () => ({ status: "ok" as const }))
-    .get("/ready", async ({ request }) =>
-      (await isReady()) ? { status: "ready" as const } : problemOf(503, "NotReady", requestIdOf(request))
+    .get("/ready", async context =>
+      (await isReady()) ? { status: "ready" as const } : run(context, Effect.fail(new NotReady()), { NotReady: 503 })
     )
     .group("/api/v1/plugins", app =>
       app
@@ -137,7 +160,7 @@ export function createHttpApp(options: HttpAppOptions) {
               const ability = yield* abilityOf(context.request);
               yield* authorize(ability, "read", "Plugin");
               const statuses = yield* PluginManager.use(manager => manager.list);
-              return statuses.map(toContract).filter(status => ability.can("read", pluginSubject(status)));
+              return statuses.filter(status => ability.can("read", pluginSubject(status))).map(withVersions);
             }),
             { Forbidden: 403 }
           )
@@ -146,17 +169,19 @@ export function createHttpApp(options: HttpAppOptions) {
           run(
             context,
             authorizedStatus(context.request, "read", context.params.id).pipe(
-              Effect.map(({ status }) => toContract(status))
+              Effect.map(({ status }) => withVersions(status))
             ),
             { Forbidden: 403, UnknownPlugin: 404 }
           )
         )
+        // The manager runs a lifecycle operation to its end even when the caller goes away, so a
+        // dropped connection never leaves a plugin half-enabled.
         .post("/:id/enable", { params: PluginIdParamsStandard }, context =>
           run(
             context,
             authorizedStatus(context.request, "enable", context.params.id).pipe(
               Effect.flatMap(({ manager }) => manager.enable(context.params.id)),
-              Effect.map(toContract)
+              Effect.map(withVersions)
             ),
             { Forbidden: 403, UnknownPlugin: 404 }
           )
@@ -166,7 +191,7 @@ export function createHttpApp(options: HttpAppOptions) {
             context,
             authorizedStatus(context.request, "disable", context.params.id).pipe(
               Effect.flatMap(({ manager }) => manager.disable(context.params.id)),
-              Effect.map(toContract)
+              Effect.map(withVersions)
             ),
             { Forbidden: 403, UnknownPlugin: 404 }
           )
@@ -177,19 +202,22 @@ export function createHttpApp(options: HttpAppOptions) {
       // The plugin's handler reads the body: the gate must not consume it.
       { parse: "none" },
       async context => {
-        const { request, params, set } = context;
-        const url = new URL(request.url);
-        const match = pluginPrefix.exec(url.pathname);
-        const gated = gate(params.id, Number(match?.[1] ?? Number.NaN)).pipe(
+        const { set } = context;
+        const incoming = context.request;
+        const url = new URL(incoming.url);
+        const [, id = "", version = "", rest = "/"] = pluginPath.exec(url.pathname) ?? [];
+        const requestId = requests.get(incoming)?.requestId ?? crypto.randomUUID();
+        const gated = gate(incoming, id, version).pipe(
           Effect.tapError(error =>
             Effect.sync(() => {
-              // Gate answers describe a transient state: never cache them.
+              // Gate answers describe the plugin's current state: never cache them.
               set.headers["cache-control"] = "no-store";
               if (error instanceof PluginStarting) set.headers["retry-after"] = retryAfter;
+              if (error instanceof ApiVersionSunset) set.headers["sunset"] = error.sunset.toUTCString();
             })
           ),
-          Effect.flatMap(mount =>
-            Effect.promise(() => forward(mount, request, `${match?.[2] ?? "/"}${url.search}`, requestIdOf(request)))
+          Effect.flatMap(({ mount, ability }) =>
+            Effect.promise(() => forward(routes, id, mount, incoming, rest, { requestId, ability }))
           )
         );
         return run(context, gated, {
@@ -198,7 +226,8 @@ export function createHttpApp(options: HttpAppOptions) {
           PluginWaiting: 503,
           PluginStarting: 503,
           PluginFailed: 503,
-          UnknownApiVersion: 404,
+          UnknownApiVersion: { status: 404, extensions: error => ({ availableVersions: error.available }) },
+          ApiVersionSunset: 410,
         });
       }
     );
@@ -206,16 +235,18 @@ export function createHttpApp(options: HttpAppOptions) {
 
 export type HttpApp = ReturnType<typeof createHttpApp>;
 
+/** What the host depends on does not answer. */
+class NotReady extends Data.TaggedError("NotReady")<{}> {}
+
 /** Every state but `enabled` stops the request; the switch fails to compile on a new state. */
 function failUnlessEnabled({
   state,
-  waitingFor = [],
 }: ManagerStatus): Effect.Effect<void, PluginDisabled | PluginWaiting | PluginStarting | PluginFailed> {
   switch (state) {
     case "enabled":
       return Effect.void;
     case "waiting":
-      return Effect.fail(new PluginWaiting({ waitingFor }));
+      return Effect.fail(new PluginWaiting());
     case "enabling":
       return Effect.fail(new PluginStarting());
     case "failed":
@@ -226,36 +257,55 @@ function failUnlessEnabled({
   }
 }
 
-/** Calls the plugin's handler with the plugin prefix stripped and the host's request id. */
-async function forward(mount: Mount, request: Request, path: string, requestId: string | undefined) {
-  const headers = new Headers(request.headers);
-  // The id is the host's: a client cannot choose the one plugins log.
-  if (requestId) headers.set("x-request-id", requestId);
-  else headers.delete("x-request-id");
-  const forwarded = new Request(new URL(path, request.url), {
-    method: request.method,
-    headers,
-    body: request.body,
-    redirect: request.redirect,
-    signal: request.signal,
-  });
-  const response = await mount.handler(forwarded);
-  const responseHeaders = new Headers(response.headers);
-  if (requestId) responseHeaders.set("x-request-id", requestId);
-  if (mount.deprecated) setDeprecationHeaders(responseHeaders, mount.deprecated);
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers: responseHeaders,
-  });
+/** Calls the plugin, then fixes the headers of its answer. */
+async function forward(
+  routes: PluginRoutes,
+  id: string,
+  mount: MountedVersion,
+  request: Request,
+  path: string,
+  context: { readonly requestId: string; readonly ability: PlatformAbility }
+): Promise<Response> {
+  const response = await mount.serve(request, path, context);
+  const headers = new Headers(response.headers);
+  // CORS is the host's decision: a plugin cannot widen it.
+  const corsHeaders = Array.from(headers.keys()).filter(name => name.startsWith("access-control-"));
+  for (const name of corsHeaders) headers.delete(name);
+  headers.set("x-request-id", context.requestId);
+  if (mount.deprecated) {
+    const successor = routes.versions(id).find(({ version }) => version > mount.version);
+    setDeprecationHeaders(headers, mount.deprecated, successor && `/api/plugins/${id}/v${successor.version}${path}`);
+  }
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
-function setDeprecationHeaders(headers: Headers, { since, sunset, link }: Deprecation) {
+function setDeprecationHeaders(
+  headers: Headers,
+  { since, sunset, link, sunsetLink }: Deprecation,
+  successor: string | undefined
+) {
   // RFC 9745: a Structured Field date, in seconds since the epoch.
   headers.set("deprecation", `@${Math.floor(since.getTime() / 1000)}`);
   // RFC 8594: an HTTP-date.
   if (sunset) headers.set("sunset", sunset.toUTCString());
   if (link) headers.append("link", `<${link}>; rel="deprecation"`);
+  if (sunsetLink) headers.append("link", `<${sunsetLink}>; rel="sunset"`);
+  if (successor) headers.append("link", `<${successor}>; rel="successor-version"`);
+}
+
+/** A mounted version as the admin API describes it. */
+function describeVersion({ version, deprecated }: MountedVersion): ApiVersion {
+  if (!deprecated) return { version };
+  const { since, sunset, link, sunsetLink } = deprecated;
+  return {
+    version,
+    deprecated: {
+      since: since.toISOString(),
+      ...(sunset ? { sunset: sunset.toISOString() } : {}),
+      ...(link ? { link } : {}),
+      ...(sunsetLink ? { sunsetLink } : {}),
+    },
+  };
 }
 
 function errorTypeOf(error: unknown): string {

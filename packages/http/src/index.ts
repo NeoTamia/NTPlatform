@@ -1,6 +1,12 @@
-export * from "./plugin";
-export { Forbidden, RequestAbilities, authorize, type RequestAbilitiesShape } from "./abilities";
+/**
+ * The host's HTTP layer: the Elysia app (health, admin API, plugin gate, CORS), the host side of
+ * the `Http` service and the authorization port. Plugins import `@neotamia/ntplatform-sdk/http`.
+ *
+ * @module
+ */
+export { Forbidden, RequestAbilities, authorize, mayActOnAnyPlugin, type RequestAbilitiesShape } from "./abilities";
 export {
+  ApiVersionSunset,
   PluginDisabled,
   PluginFailed,
   PluginStarting,
@@ -11,4 +17,4 @@ export {
   type HttpAppOptions,
 } from "./app";
 export { log, type Log, type LogFields } from "./logger";
-export { makePluginRoutes, type Mount, type PluginRoutes } from "./routes";
+export { makePluginRoutes, type MountedVersion, type PluginRoutes, type PluginRoutesOptions } from "./routes";

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { PluginManager } from "@neotamia/ntplatform-core";
 import { RequestAbilities, createHttpApp, makePluginRoutes } from "@neotamia/ntplatform-http";
-import { Http } from "@neotamia/ntplatform-http/plugin";
+import { Http } from "@neotamia/ntplatform-sdk/http";
 import { Context, Effect, Layer, ManagedRuntime } from "effect";
 import { NoteStoreInMemory } from "@/adapters/memory";
 import { NoteStore } from "@/domain/notes";
@@ -27,7 +27,10 @@ function countingStore() {
   return { counter, store };
 }
 
-async function hostWithExample() {
+const token = "example-plugin-test-token";
+const admin = { authorization: `Bearer ${token}` };
+
+async function hostWithExample(options: { readonly maxNotes?: number } = {}) {
   const { counter, store } = countingStore();
   const routes = makePluginRoutes();
   const runtime = ManagedRuntime.make(
@@ -36,21 +39,21 @@ async function hostWithExample() {
         services: Context.make(Http, routes.http),
         logger: () => ({ info: () => {}, warn: () => {}, error: () => {} }),
       }),
-      RequestAbilities.bearerToken(undefined)
+      RequestAbilities.bearerToken(token)
     )
   );
   const manager = <A, E>(f: (manager: PluginManager["Service"]) => Effect.Effect<A, E>) =>
     runtime.runPromise(PluginManager.use(f));
-  await manager(m => m.register(makeExamplePlugin({ cleanUpEvery: "5 millis", store })));
+  await manager(m => m.register(makeExamplePlugin({ cleanUpEvery: "5 millis", store, ...options })));
   const app = createHttpApp({ runtime, routes, log: () => {} });
   const request = (path: string, init?: RequestInit) =>
     app.handle(new Request(`http://localhost/api/plugins/example/v1${path}`, init));
   return { counter, manager, request, runtime };
 }
 
-const post = (body: unknown): RequestInit => ({
+const post = (body: unknown, headers: Record<string, string> = admin): RequestInit => ({
   method: "POST",
-  headers: { "content-type": "application/json" },
+  headers: { "content-type": "application/json", ...headers },
   body: JSON.stringify(body),
 });
 
@@ -69,11 +72,37 @@ describe("example plugin", () => {
 
     const missing = await request("/notes/nope");
     expect(missing.status).toBe(404);
-    expect(await missing.json()).toMatchObject({ code: "NOTE_NOT_FOUND", detail: 'No note "nope"' });
+    const notFound = await missing.json();
+    expect(notFound).toMatchObject({ code: "NOTE_NOT_FOUND" });
+    // The error's message is for logs: no `detail` unless the adapter gives one.
+    expect(notFound).not.toHaveProperty("detail");
     const blank = await request("/notes", post({ text: " ", ttlSeconds: 60 }));
     expect(blank.status).toBe(422);
     expect(await blank.json()).toMatchObject({ code: "VALIDATION_ERROR", on: "body", property: "/text" });
     expect((await request("/notes", post({ text: "x", ttlSeconds: 0 }))).status).toBe(422);
+    await runtime.dispose();
+  });
+
+  test("only a caller allowed to create notes may post one", async () => {
+    const { manager, request, runtime } = await hostWithExample();
+    await manager(m => m.enable("example"));
+    const anonymous = await request("/notes", post({ text: "hello", ttlSeconds: 60 }, {}));
+    expect(anonymous.status).toBe(403);
+    expect(await anonymous.json()).toMatchObject({ code: "FORBIDDEN" });
+    expect(await (await request("/notes")).json()).toEqual([]);
+    await runtime.dispose();
+  });
+
+  test("caps the number of notes", async () => {
+    const { manager, request, runtime } = await hostWithExample({ maxNotes: 1 });
+    await manager(m => m.enable("example"));
+    expect((await request("/notes", post({ text: "one", ttlSeconds: 60 }))).status).toBe(201);
+    const full = await request("/notes", post({ text: "two", ttlSeconds: 60 }));
+    expect(full.status).toBe(409);
+    expect(await full.json()).toMatchObject({
+      code: "NOTE_LIMIT_REACHED",
+      detail: "A note store holds at most 1 notes",
+    });
     await runtime.dispose();
   });
 

@@ -6,7 +6,7 @@ import { Notes } from "@/domain/notes";
 
 const run = <A, E>(effect: Effect.Effect<A, E, Notes>) =>
   Effect.runPromise(
-    effect.pipe(Effect.provide(Notes.layer.pipe(Layer.provide(NoteStoreInMemory))), Effect.provide(TestClock.layer()))
+    effect.pipe(Effect.provide(Notes.layer().pipe(Layer.provide(NoteStoreInMemory))), Effect.provide(TestClock.layer()))
   );
 
 describe("notes", () => {

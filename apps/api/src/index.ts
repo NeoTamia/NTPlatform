@@ -26,7 +26,7 @@ try {
     },
   });
   // Elysia 2 compiles routes asynchronously and calls back only once the server is listening.
-  host.app.listen({ hostname: env.host, port: env.port }, () =>
+  host.app.listen({ hostname: env.host, port: env.port, idleTimeout: host.idleTimeout }, () =>
     log("info", "server.started", { host: env.host, port: env.port })
   );
 } catch (error) {

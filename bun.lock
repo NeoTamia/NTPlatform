@@ -68,6 +68,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@casl/ability": "catalog:",
+        "@neotamia/ntplatform-sdk": "workspace:*",
         "effect": "catalog:",
       },
       "devDependencies": {
@@ -143,7 +144,6 @@
         "@neotamia/ntplatform-sdk": "workspace:*",
       },
       "devDependencies": {
-        "@elysia/eden": "catalog:",
         "@neotamia/ntplatform-config": "workspace:*",
         "@types/bun": "catalog:",
         "effect": "catalog:",
@@ -159,18 +159,25 @@
       "name": "@neotamia/ntplatform-sdk",
       "version": "0.0.0",
       "devDependencies": {
+        "@casl/ability": "catalog:",
+        "@elysia/eden": "catalog:",
         "@neotamia/ntplatform-config": "workspace:*",
         "@types/bun": "catalog:",
         "drizzle-orm": "catalog:",
         "effect": "catalog:",
+        "elysia": "catalog:",
         "typescript": "catalog:",
       },
       "peerDependencies": {
+        "@casl/ability": "catalog:",
         "drizzle-orm": "catalog:",
         "effect": "catalog:",
+        "elysia": "catalog:",
       },
       "optionalPeers": [
+        "@casl/ability",
         "drizzle-orm",
+        "elysia",
       ],
     },
     "packages/test-utils": {
@@ -186,18 +193,20 @@
       "name": "@neotamia/ntplatform-plugin-example",
       "version": "0.0.0",
       "dependencies": {
-        "@neotamia/ntplatform-http": "workspace:*",
         "@neotamia/ntplatform-sdk": "workspace:*",
       },
       "devDependencies": {
+        "@casl/ability": "catalog:",
         "@neotamia/ntplatform-config": "workspace:*",
         "@neotamia/ntplatform-core": "workspace:*",
+        "@neotamia/ntplatform-http": "workspace:*",
         "@types/bun": "catalog:",
         "effect": "catalog:",
         "elysia": "catalog:",
         "typescript": "catalog:",
       },
       "peerDependencies": {
+        "@casl/ability": "catalog:",
         "effect": "catalog:",
         "elysia": "catalog:",
       },

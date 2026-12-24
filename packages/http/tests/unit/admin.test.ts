@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { createPlatformAbility } from "@neotamia/ntplatform-contracts";
+import { createPlatformAbility } from "@neotamia/ntplatform-sdk/abilities";
 import { definePlugin } from "@neotamia/ntplatform-sdk";
 import { Effect, Layer } from "effect";
+import { Http } from "@neotamia/ntplatform-sdk/http";
 import { RequestAbilities } from "@/abilities";
 import { admin, makeHost, problemOf } from "./support";
 
@@ -67,6 +68,41 @@ describe("admin API", () => {
     });
   });
 
+  test("lists the API versions a plugin mounted, with their deprecation", async () => {
+    const since = new Date("2026-06-01T00:00:00Z");
+    const sunset = new Date("2099-01-01T00:00:00Z");
+    const versioned = definePlugin({
+      id: "versioned",
+      name: "Versioned",
+      requires: [Http],
+      enable: Effect.gen(function* () {
+        const http = yield* Http;
+        yield* http.mount(2, () => new Response("v2"));
+        yield* http.mount(1, () => new Response("v1"), {
+          deprecated: { since, sunset, link: "https://example.com/migrate" },
+        });
+      }),
+    });
+    const { request } = await hostWith(versioned);
+    const enabled = await request("/api/v1/plugins/versioned/enable", { method: "POST", headers: admin });
+    const expected = {
+      id: "versioned",
+      name: "Versioned",
+      state: "enabled",
+      versions: [
+        {
+          version: 1,
+          deprecated: { since: since.toISOString(), sunset: sunset.toISOString(), link: "https://example.com/migrate" },
+        },
+        { version: 2 },
+      ],
+    };
+    expect(await enabled.json()).toEqual(expected);
+    expect(await (await request("/api/v1/plugins/versioned", { headers: admin })).json()).toEqual(expected);
+    const disabled = await request("/api/v1/plugins/versioned/disable", { method: "POST", headers: admin });
+    expect(await disabled.json()).toEqual({ id: "versioned", name: "Versioned", state: "disabled" });
+  });
+
   test("answers 403 FORBIDDEN without the token or with a wrong one", async () => {
     const { request, manager } = await hostWith(example);
     const denied: Record<string, string>[] = [
@@ -102,7 +138,7 @@ describe("admin API", () => {
           ])
         ),
     });
-    const host = makeHost(abilities);
+    const host = makeHost({ abilities });
     await host.manager(manager => Effect.forEach([example, other], plugin => manager.register(plugin)));
     const list = await host.request("/api/v1/plugins");
     expect(await list.json()).toEqual([{ id: "example", name: "Example", state: "registered" }]);
@@ -110,6 +146,21 @@ describe("admin API", () => {
     expect((await host.request("/api/v1/plugins/example/enable", { method: "POST" })).status).toBe(200);
     expect((await host.request("/api/v1/plugins/other/enable", { method: "POST" })).status).toBe(403);
     expect((await host.request("/api/v1/plugins/example/disable", { method: "POST" })).status).toBe(403);
+    // Conditional rules only: an unknown id is a 403 too, so ids cannot be probed.
+    const unknown = await host.request("/api/v1/plugins/nope/enable", { method: "POST" });
+    expect(unknown.status).toBe(403);
+    expect(await problemOf(unknown)).toMatchObject({ code: "FORBIDDEN" });
+    // `read` has a rule without conditions: an unknown id is a plain 404.
+    expect((await host.request("/api/v1/plugins/nope")).status).toBe(404);
+  });
+
+  test("denies everything without a token, or with an empty one", async () => {
+    const hosts = [undefined, ""].map(configured => makeHost({ abilities: RequestAbilities.bearerToken(configured) }));
+    const headers: Record<string, string>[] = [{}, { authorization: "Bearer " }, { authorization: "Bearer undefined" }];
+    const responses = await Promise.all(
+      hosts.flatMap(host => headers.map(header => host.request("/api/v1/plugins", { headers: header })))
+    );
+    expect(responses.map(response => response.status)).toEqual(Array.from({ length: 6 }, () => 403));
   });
 });
 

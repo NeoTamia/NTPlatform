@@ -5,15 +5,16 @@
  *
  * @module
  */
-import { Elysia, NotFound, ParseError, ValidationError, problem } from "elysia";
-import { problemNames, problemOf, requestIdOf } from "./effect-http";
+import { Elysia, ElysiaStatus, NotFound, ParseError, ValidationError, problem } from "elysia";
+import { problemNames } from "./names";
+import { problemOf, requestIdOf } from "./runner";
 
 export interface ProblemErrorsOptions {
   /** Called with an error Elysia did not raise itself, before the generic 500 answers it. */
   readonly onUnexpected?: (error: unknown, requestId: string | undefined) => void;
 }
 
-/** Problem of an error Elysia raised, or `undefined` when the error is unexpected. */
+/** Problem of an error Elysia raised, or `undefined` for any other error. */
 export function frameworkProblem(error: unknown, requestId: string | undefined) {
   // Response validation failures (status 500) are server bugs and fall through to the generic error.
   if (error instanceof ValidationError && error.status === 422) {
@@ -33,9 +34,19 @@ export function frameworkProblem(error: unknown, requestId: string | undefined) 
  */
 export const problemErrors = (options: ProblemErrorsOptions = {}) =>
   new Elysia({ name: "ntplatform/problem-errors" }).onError("global", ({ error, request, set }) => {
+    // A thrown `status(...)` or `problem(...)` is an answer, not a failure: Elysia sends it.
+    if (error instanceof ElysiaStatus) return undefined;
     const requestId = requestIdOf({ request, set });
-    const known = frameworkProblem(error, requestId);
-    if (known) return known;
-    options.onUnexpected?.(error, requestId);
-    return problemOf(500, "InternalError", requestId);
+    const answer = frameworkProblem(error, requestId);
+    if (!answer) options.onUnexpected?.(error, requestId);
+    // A `Response`, not the problem itself: Elysia would add the hook's return type to every
+    // route's responses, and Eden would lose the routes' own types.
+    return toResponse(answer ?? problemOf(500, "InternalError", requestId));
   });
+
+function toResponse({ status, response }: { readonly status: number; readonly response: unknown }): Response {
+  return new Response(JSON.stringify(response), {
+    status,
+    headers: { "content-type": "application/problem+json" },
+  });
+}

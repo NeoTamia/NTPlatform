@@ -23,6 +23,10 @@ export class NoteNotFound extends Schema.TaggedError<NoteNotFound>()("NoteNotFou
   }
 }
 
+export class NoteLimitReached extends Schema.TaggedError<NoteLimitReached>()("NoteLimitReached", {
+  limit: Schema.Int,
+}) {}
+
 /** Driven port: where notes are kept. */
 export class NoteStore extends Context.Service<
   NoteStore,
@@ -30,6 +34,7 @@ export class NoteStore extends Context.Service<
     readonly save: (note: Note) => Effect.Effect<void>;
     readonly find: (id: string) => Effect.Effect<Option.Option<Note>>;
     readonly list: Effect.Effect<readonly Note[]>;
+    readonly count: Effect.Effect<number>;
     /** Deletes the notes that expired at `now` and returns how many. */
     readonly deleteExpired: (now: Date) => Effect.Effect<number>;
   }
@@ -39,42 +44,48 @@ export class NoteStore extends Context.Service<
 export class Notes extends Context.Service<
   Notes,
   {
-    readonly create: (input: { readonly text: string; readonly ttlSeconds: number }) => Effect.Effect<Note>;
+    readonly create: (input: {
+      readonly text: string;
+      readonly ttlSeconds: number;
+    }) => Effect.Effect<Note, NoteLimitReached>;
     readonly get: (id: string) => Effect.Effect<Note, NoteNotFound>;
     readonly list: Effect.Effect<readonly Note[]>;
     /** Deletes the expired notes; the plugin runs it periodically. */
     readonly cleanUp: Effect.Effect<number>;
   }
 >()("ntplatform-plugin-example/Notes") {
-  static readonly layer = Layer.effect(
-    Notes,
-    Effect.gen(function* () {
-      const store = yield* NoteStore;
-      const now = Effect.map(Clock.currentTimeMillis, millis => new Date(millis));
-      return Notes.of({
-        create: ({ text, ttlSeconds }) =>
-          Effect.gen(function* () {
-            const createdAt = yield* now;
-            const note: Note = {
-              id: crypto.randomUUID(),
-              text: text.trim(),
-              createdAt: createdAt.toISOString(),
-              expiresAt: new Date(createdAt.getTime() + ttlSeconds * 1000).toISOString(),
-            };
-            yield* store.save(note);
-            return note;
-          }),
-        get: id =>
-          store
-            .find(id)
-            .pipe(
-              Effect.flatMap(
-                Option.match({ onNone: () => Effect.fail(new NoteNotFound({ id })), onSome: Effect.succeed })
-              )
-            ),
-        list: store.list,
-        cleanUp: Effect.flatMap(now, store.deleteExpired),
-      });
-    })
-  );
+  /** `maxNotes` caps the store, so that anonymous clients cannot fill the memory. Defaults to 1000. */
+  static readonly layer = ({ maxNotes = 1000 }: { readonly maxNotes?: number } = {}) =>
+    Layer.effect(
+      Notes,
+      Effect.gen(function* () {
+        const store = yield* NoteStore;
+        const now = Effect.map(Clock.currentTimeMillis, millis => new Date(millis));
+        return Notes.of({
+          create: ({ text, ttlSeconds }) =>
+            Effect.gen(function* () {
+              if ((yield* store.count) >= maxNotes) return yield* new NoteLimitReached({ limit: maxNotes });
+              const createdAt = yield* now;
+              const note: Note = {
+                id: crypto.randomUUID(),
+                text: text.trim(),
+                createdAt: createdAt.toISOString(),
+                expiresAt: new Date(createdAt.getTime() + ttlSeconds * 1000).toISOString(),
+              };
+              yield* store.save(note);
+              return note;
+            }),
+          get: id =>
+            store
+              .find(id)
+              .pipe(
+                Effect.flatMap(
+                  Option.match({ onNone: () => Effect.fail(new NoteNotFound({ id })), onSome: Effect.succeed })
+                )
+              ),
+          list: store.list,
+          cleanUp: Effect.flatMap(now, store.deleteExpired),
+        });
+      })
+    );
 }

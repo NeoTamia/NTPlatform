@@ -2,11 +2,10 @@
   "name": "@neotamia/ntplatform-http",
   "version": "0.0.0",
   "private": true,
-  "description": "NTPlatform HTTP adapter: the host's Elysia app, the admin API, the plugin gate and plugin routes.",
+  "description": "NTPlatform host HTTP layer: the Elysia app, the admin API, the plugin gate and CORS.",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
-    "./plugin": "./src/plugin.ts"
+    ".": "./src/index.ts"
   },
   "scripts": {
     "test:coverage": "bun test --coverage tests/unit",
@@ -24,7 +23,6 @@
     "elysia": "catalog:"
   },
   "devDependencies": {
-    "@elysia/eden": "catalog:",
     "@neotamia/ntplatform-config": "workspace:*",
     "@types/bun": "catalog:",
     "effect": "catalog:",

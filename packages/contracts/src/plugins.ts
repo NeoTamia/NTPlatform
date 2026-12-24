@@ -6,11 +6,10 @@
  *
  * @module
  */
+import { standard } from "@neotamia/ntplatform-sdk/schema";
 import { Schema } from "effect";
 
-/** Wraps an Effect schema so that Elysia validates with it and OpenAPI documents it. */
-export const standard = <S extends Schema.Top & Schema.ConstraintDecoder<unknown>>(self: S) =>
-  Schema.toStandardJSONSchemaV1(Schema.toStandardSchemaV1(self));
+export { standard };
 
 export const PluginStateSchema = Schema.Literals([
   "registered",
@@ -25,6 +24,20 @@ export const FailureReasonSchema = Schema.Literals(["error", "timeout", "interru
 
 export const PluginFailureSchema = Schema.Struct({ reason: FailureReasonSchema, message: Schema.String });
 
+/** A deprecated API version, as dates in ISO 8601. */
+export const ApiDeprecationSchema = Schema.Struct({
+  since: Schema.String,
+  sunset: Schema.optionalKey(Schema.String),
+  link: Schema.optionalKey(Schema.String),
+  sunsetLink: Schema.optionalKey(Schema.String),
+});
+
+/** A major API version a plugin serves under `/api/plugins/<id>/v<version>`. */
+export const ApiVersionSchema = Schema.Struct({
+  version: Schema.Int,
+  deprecated: Schema.optionalKey(ApiDeprecationSchema),
+});
+
 export const PluginStatusSchema = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
@@ -35,31 +48,20 @@ export const PluginStatusSchema = Schema.Struct({
   waitingFor: Schema.optionalKey(Schema.Array(Schema.String)),
   /** Set when a `waiting` plugin was running until this provider was disabled or unregistered. */
   suspendedBy: Schema.optionalKey(Schema.String),
+  /** The API versions the plugin mounted, lowest first. Only while it is enabled. */
+  versions: Schema.optionalKey(Schema.Array(ApiVersionSchema)),
 });
 
 export const PluginStatusListSchema = Schema.Array(PluginStatusSchema);
 
 export const PluginIdParamsSchema = Schema.Struct({ id: Schema.String });
 
-// RFC 9457 problem document. `code` is the stable token clients dispatch on, `type` its slug and
-// `title` its summary; `detail` only describes this occurrence. Extension members are allowed.
-export const ApiProblemSchema = Schema.Struct({
-  type: Schema.String,
-  code: Schema.String,
-  title: Schema.String,
-  status: Schema.Int,
-  detail: Schema.optionalKey(Schema.String),
-  instance: Schema.optionalKey(Schema.String),
-  requestId: Schema.optionalKey(Schema.String),
-});
-
 export const PluginStatusStandard = standard(PluginStatusSchema);
 export const PluginStatusListStandard = standard(PluginStatusListSchema);
 export const PluginIdParamsStandard = standard(PluginIdParamsSchema);
-export const ApiProblemStandard = standard(ApiProblemSchema);
 
 export type PluginState = typeof PluginStateSchema.Type;
 export type FailureReason = typeof FailureReasonSchema.Type;
 export type PluginFailure = typeof PluginFailureSchema.Type;
 export type PluginStatus = typeof PluginStatusSchema.Type;
-export type ApiProblem = typeof ApiProblemSchema.Type;
+export type ApiVersion = typeof ApiVersionSchema.Type;

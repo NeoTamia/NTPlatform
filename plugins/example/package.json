@@ -13,16 +13,18 @@
     "typecheck": "bun check"
   },
   "dependencies": {
-    "@neotamia/ntplatform-http": "workspace:*",
     "@neotamia/ntplatform-sdk": "workspace:*"
   },
   "peerDependencies": {
+    "@casl/ability": "catalog:",
     "effect": "catalog:",
     "elysia": "catalog:"
   },
   "devDependencies": {
+    "@casl/ability": "catalog:",
     "@neotamia/ntplatform-config": "workspace:*",
     "@neotamia/ntplatform-core": "workspace:*",
+    "@neotamia/ntplatform-http": "workspace:*",
     "@types/bun": "catalog:",
     "effect": "catalog:",
     "elysia": "catalog:",

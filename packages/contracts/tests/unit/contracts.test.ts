@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import { Schema } from "effect";
-import { createPlatformAbility, everything, pluginSubject } from "@/abilities";
 import { PluginStatusListStandard, PluginStatusSchema } from "@/plugins";
 
 const example = { id: "example", name: "Example", state: "enabled" } as const;
@@ -18,26 +17,16 @@ describe("plugin contracts", () => {
     expect(Schema.is(PluginStatusSchema)({ ...example, state: "running" })).toBe(false);
   });
 
+  test("describes the API versions a plugin mounted", () => {
+    const versions = [{ version: 1, deprecated: { since: "2026-06-01T00:00:00.000Z" } }, { version: 2 }];
+    expect(Schema.is(PluginStatusSchema)({ ...example, versions })).toBe(true);
+    expect(Schema.is(PluginStatusSchema)({ ...example, versions: [{ version: "1" }] })).toBe(false);
+  });
+
   test("the Elysia wrapper validates with the Effect schema", async () => {
     const valid = await PluginStatusListStandard["~standard"].validate([example]);
     expect(valid).toEqual({ value: [example] });
     const invalid = await PluginStatusListStandard["~standard"].validate([{ id: 1 }]);
     expect("issues" in invalid && invalid.issues?.length).toBeGreaterThan(0);
-  });
-});
-
-describe("abilities", () => {
-  test("grant nothing by default and everything with `manage all`", () => {
-    expect(createPlatformAbility().can("read", "Plugin")).toBe(false);
-    const admin = createPlatformAbility(everything);
-    expect(admin.can("enable", "Plugin")).toBe(true);
-    expect(admin.can("disable", pluginSubject(example))).toBe(true);
-  });
-
-  test("match rule conditions against a plugin", () => {
-    const ability = createPlatformAbility([{ action: "enable", subject: "Plugin", conditions: { id: "example" } }]);
-    expect(ability.can("enable", pluginSubject(example))).toBe(true);
-    expect(ability.can("enable", pluginSubject({ ...example, id: "other" }))).toBe(false);
-    expect(ability.can("disable", pluginSubject(example))).toBe(false);
   });
 });

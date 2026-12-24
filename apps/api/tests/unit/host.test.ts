@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { createHost, type Host } from "@/host";
+import { createHost, idleTimeoutSeconds, type Host } from "@/host";
 
 const adminToken = "playground-admin-token";
 const admin = { authorization: `Bearer ${adminToken}` };
@@ -20,7 +20,9 @@ describe("playground host", () => {
   test("enables the example plugin at boot", async () => {
     const request = await start();
     const response = await request("/api/v1/plugins", { headers: admin });
-    expect(await response.json()).toEqual([{ id: "example", name: "Example", state: "enabled" }]);
+    expect(await response.json()).toEqual([
+      { id: "example", name: "Example", state: "enabled", versions: [{ version: 1 }] },
+    ]);
     expect((await request("/api/v1/plugins")).status).toBe(403);
   });
 
@@ -28,7 +30,7 @@ describe("playground host", () => {
     const request = await start();
     const created = await request("/api/plugins/example/v1/notes", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...admin },
       body: JSON.stringify({ text: "hello", ttlSeconds: 60 }),
     });
     expect(created.status).toBe(201);
@@ -41,5 +43,13 @@ describe("playground host", () => {
     await request("/api/v1/plugins/example/enable", { method: "POST", headers: admin });
     // Re-enabling builds a new in-memory store.
     expect(await (await request("/api/plugins/example/v1/notes")).json()).toEqual([]);
+  });
+});
+
+describe("listener idle timeout", () => {
+  test("covers a release and an enable per plugin, within Bun's limit", () => {
+    expect(idleTimeoutSeconds(1, "10 seconds", "10 seconds")).toBe(25);
+    expect(idleTimeoutSeconds(3, "10 seconds", "10 seconds")).toBe(65);
+    expect(idleTimeoutSeconds(100, "10 seconds", "10 seconds")).toBe(255);
   });
 });

@@ -79,7 +79,8 @@ containers and delivery workflows.
 `apps/api` is a playground host: it loads the example plugin (`plugins/example`) and serves the
 admin API. Set `ADMIN_TOKEN` in `.env` and send it as `Authorization: Bearer <token>` to list,
 enable and disable plugins under `/api/v1/plugins`. Plugins serve their own API under
-`/api/plugins/<id>/v<N>/...`.
+`/api/plugins/<id>/v<N>/...`. The admin API answers synchronously, so the listener's idle timeout
+is derived from the plugin timeouts (`idleTimeoutSeconds` in `apps/api/src/host.ts`).
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -101,10 +102,11 @@ enable and disable plugins under `/api/v1/plugins`. Plugins serve their own API 
 ```text
 apps/api            playground host: plugin manager, HTTP layer and the example plugin
 apps/web            Nuxt dashboard host, a thin app extending packages/dashboard
-packages/sdk        public API plugins build against (`definePlugin`)
+packages/sdk        public API plugins build against: `definePlugin`, `/http` (`Http` mount point,
+                    Effect to RFC 9457), `/abilities` (CASL vocabulary plugins extend)
 packages/core       plugin registry and lifecycle (`PluginManager`)
-packages/http       Elysia adapter: admin API, plugin gate, `Http` mount point, Effect to RFC 9457
-packages/contracts  framework-independent Effect schemas and CASL abilities
+packages/http       host HTTP layer: Elysia app, admin API, plugin gate, CORS
+packages/contracts  framework-independent Effect schemas of the admin API
 packages/dashboard  Nuxt layer: dashboard shell, plugin admin pages, plugin layer discovery
 packages/database   Drizzle schema, migrations and repositories
 packages/config     shared TypeScript configuration

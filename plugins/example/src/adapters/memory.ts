@@ -8,6 +8,7 @@ export const NoteStoreInMemory = Layer.sync(NoteStore, () => {
     save: note => Effect.sync(() => void notes.set(note.id, note)),
     find: id => Effect.sync(() => Option.fromNullishOr(notes.get(id))),
     list: Effect.sync(() => [...notes.values()]),
+    count: Effect.sync(() => notes.size),
     deleteExpired: now =>
       Effect.sync(() => {
         let deleted = 0;

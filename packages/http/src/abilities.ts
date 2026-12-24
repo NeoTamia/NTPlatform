@@ -10,10 +10,10 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import {
   createPlatformAbility,
   everything,
+  type ActionOf,
   type PlatformAbility,
-  type PlatformAction,
-  type PlatformSubject,
-} from "@neotamia/ntplatform-contracts";
+  type SubjectInstance,
+} from "@neotamia/ntplatform-sdk/abilities";
 import { Context, Data, Effect, Layer } from "effect";
 
 export class Forbidden extends Data.TaggedError("Forbidden")<{}> {}
@@ -27,8 +27,8 @@ export class RequestAbilities extends Context.Service<RequestAbilities, RequestA
   "ntplatform/http/RequestAbilities"
 ) {
   /**
-   * Grants everything to the bearer of `token` and nothing to anyone else. Without a token, every
-   * request is denied. Meant for a playground or a single-operator host.
+   * Grants everything to the bearer of `token` and nothing to anyone else. Without a token (or an
+   * empty one), every request is denied. Meant for a playground or a single-operator host.
    */
   static bearerToken(token: string | undefined): Layer.Layer<RequestAbilities> {
     const expected = token ? digest(token) : undefined;
@@ -45,12 +45,22 @@ export class RequestAbilities extends Context.Service<RequestAbilities, RequestA
   }
 }
 
-/** Fails with `Forbidden` unless the ability allows `action` on `subject`. */
+/** Fails with `Forbidden` unless the ability allows `action` on plugins, or on this plugin. */
 export const authorize = (
   ability: PlatformAbility,
-  action: PlatformAction,
-  subject: PlatformSubject
+  action: ActionOf<"Plugin">,
+  subject: "Plugin" | SubjectInstance<"Plugin">
 ): Effect.Effect<void, Forbidden> => (ability.can(action, subject) ? Effect.void : Effect.fail(new Forbidden()));
+
+/**
+ * Whether the strongest rule without conditions allows `action` on every plugin. Only such a caller
+ * may learn that a plugin does not exist: anyone else gets a 403 either way.
+ */
+export const mayActOnAnyPlugin = (ability: PlatformAbility, action: ActionOf<"Plugin">): boolean => {
+  // `rulesFor` lists the rules by priority, the last one defined first.
+  const rule = ability.rulesFor(action, "Plugin").find(candidate => candidate.conditions === undefined);
+  return rule !== undefined && !rule.inverted;
+};
 
 function digest(value: string): Buffer {
   return createHash("sha256").update(value).digest();
