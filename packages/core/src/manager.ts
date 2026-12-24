@@ -8,8 +8,8 @@
  *
  * @module
  */
-import { Plugin, type Logger, type PluginDefinition } from "@neotamia/ntplatform-sdk";
-import { Cause, Context, Data, Duration, Effect, Exit, Layer, Scope, Semaphore } from "effect";
+import { Plugin, type Logger, type PluginDefinition, type ServiceKey } from "@neotamia/ntplatform-sdk";
+import { Cause, Context, Data, Duration, Effect, Exit, Layer, Option, Scope, Semaphore } from "effect";
 
 export type PluginState = "registered" | "enabling" | "enabled" | "disabled" | "failed";
 
@@ -60,7 +60,12 @@ class EnableTimeout extends Data.TaggedError("EnableTimeout")<{ readonly duratio
   }
 }
 
-export interface PluginManagerOptions {
+export interface PluginManagerOptions<HostServices = never> {
+  /**
+   * Services the host gives every plugin that lists them in `requires` (HTTP mount point, database,
+   * ...). No plugin can provide a service the host already provides.
+   */
+  readonly services?: Context.Context<HostServices>;
   /** Logger of each plugin. Defaults to JSON lines on the console. */
   readonly logger?: (pluginId: string) => Logger;
   /** How long `enable` may run before it is interrupted. Defaults to 10 seconds. */
@@ -86,7 +91,7 @@ export interface PluginManagerShape {
 
 export class PluginManager extends Context.Service<PluginManager, PluginManagerShape>()("ntplatform/PluginManager") {
   /** The manager disables every plugin when the layer is released. */
-  static layer(options: PluginManagerOptions = {}): Layer.Layer<PluginManager> {
+  static layer<HostServices = never>(options: PluginManagerOptions<HostServices> = {}): Layer.Layer<PluginManager> {
     return Layer.effect(
       PluginManager,
       Effect.acquireRelease(makePluginManager(options), manager => manager.disableAll)
@@ -104,8 +109,13 @@ interface Entry {
   provided?: Context.Context<never>;
 }
 
-export const makePluginManager = (options: PluginManagerOptions = {}): Effect.Effect<PluginManagerShape> =>
+export const makePluginManager = <HostServices = never>(
+  options: PluginManagerOptions<HostServices> = {}
+): Effect.Effect<PluginManagerShape> =>
   Effect.gen(function* () {
+    // `Context` is contravariant: once stored, the host services are only looked up by key.
+    const hostServices: Context.Context<never> = options.services ?? Context.empty();
+    const hostProvides = (service: ServiceKey) => Option.isSome(Context.getOption(service)(hostServices));
     const entries = new Map<string, Entry>();
     const lock = yield* Semaphore.make(1);
     const serialized = lock.withPermits(1);
@@ -135,10 +145,17 @@ export const makePluginManager = (options: PluginManagerOptions = {}): Effect.Ef
       entry.log.error("plugin failed", { error: entry.error });
     };
 
-    /** The plugin's own services, merged with what its providers expose. */
+    const available = (service: ServiceKey) => hostProvides(service) || enabledProvider(service.key) !== undefined;
+
+    /** The plugin's own services, merged with the host services and what its providers expose. */
     const contextFor = (entry: Entry): Effect.Effect<Context.Context<Plugin>, MissingService> => {
-      let context: Context.Context<Plugin> = Context.make(Plugin, { id: entry.definition.id, log: entry.log });
-      for (const { key } of entry.definition.requires) {
+      let context: Context.Context<Plugin> = Context.merge(
+        hostServices,
+        Context.make(Plugin, { id: entry.definition.id, log: entry.log })
+      );
+      for (const service of entry.definition.requires) {
+        if (hostProvides(service)) continue;
+        const { key } = service;
         const provided = enabledProvider(key)?.provided;
         if (!provided) return Effect.fail(new MissingService({ service: key }));
         context = Context.merge(context, provided);
@@ -206,7 +223,7 @@ export const makePluginManager = (options: PluginManagerOptions = {}): Effect.Ef
             entry.state === "disabled" &&
             entry.suspendedBy !== undefined &&
             entry.definition.requires.some(({ key }) => provides(provider, key)) &&
-            entry.definition.requires.every(({ key }) => enabledProvider(key) !== undefined)
+            entry.definition.requires.every(available)
         ),
         enableEntry,
         { discard: true }
@@ -244,7 +261,11 @@ export const makePluginManager = (options: PluginManagerOptions = {}): Effect.Ef
         serialized(
           Effect.gen(function* () {
             if (entries.has(definition.id)) return yield* new DuplicatePlugin({ id: definition.id });
-            for (const { key } of definition.provides) {
+            for (const service of definition.provides) {
+              const { key } = service;
+              if (hostProvides(service)) {
+                return yield* new ServiceConflict({ service: key, providedBy: "the host", plugin: definition.id });
+              }
               const other = [...entries.values()].find(entry => provides(entry, key));
               if (other) {
                 return yield* new ServiceConflict({

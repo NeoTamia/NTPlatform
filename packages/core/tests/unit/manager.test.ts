@@ -249,3 +249,36 @@ test("releasing the layer disables every plugin", async () => {
   );
   expect(events).toEqual(["released"]);
 });
+
+describe("host services", () => {
+  class Clock extends Context.Service<Clock, { readonly now: () => number }>()("clock") {}
+  const services = Context.make(Clock, { now: () => 42 });
+
+  test("a plugin can require a service the host provides", async () => {
+    let seen = 0;
+    const plugin = definePlugin({
+      id: "timed",
+      name: "Timed",
+      requires: [Clock],
+      enable: Effect.gen(function* () {
+        seen = (yield* Clock).now();
+      }),
+    });
+    const manager = await Effect.runPromise(makePluginManager({ logger: () => silent, services }));
+    await Effect.runPromise(manager.register(plugin));
+    expect(await Effect.runPromise(manager.enable("timed"))).toMatchObject({ state: "enabled" });
+    expect(seen).toBe(42);
+  });
+
+  test("a plugin cannot provide a service the host already provides", async () => {
+    const manager = await Effect.runPromise(makePluginManager({ logger: () => silent, services }));
+    const impostor = definePlugin({
+      id: "impostor",
+      name: "Impostor",
+      provides: [Clock],
+      enable: Effect.succeed(Context.make(Clock, { now: () => 0 })),
+    });
+    const error = await Effect.runPromise(Effect.flip(manager.register(impostor)));
+    expect(error.message).toBe('"impostor" provides "clock", which "the host" already provides');
+  });
+});
