@@ -119,8 +119,9 @@ export class ServiceConflict extends Data.TaggedError("ServiceConflict")<{
 }
 
 /**
- * The new version of a running plugin did not start (it failed, or it waits for services). The
- * previous version was put back; `restored` tells whether it runs again.
+ * The new version of a running plugin did not start (it failed, or it waits for services).
+ * `current` tells which definition the manager holds now: the previous one, put back, and
+ * `restored` tells whether it runs again; or the new one, kept while its migrations still run.
  */
 export class ReplaceFailed extends Data.TaggedError("ReplaceFailed")<{
   readonly id: string;
