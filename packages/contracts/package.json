@@ -2,10 +2,10 @@
   "name": "@neotamia/ntplatform-contracts",
   "version": "0.0.0",
   "private": true,
+  "description": "Framework-independent contracts shared by the NTPlatform API and dashboard.",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
-    "./todos": "./src/todos.ts"
+    ".": "./src/index.ts"
   },
   "scripts": {
     "build": "bun build src/index.ts --outdir dist --target browser --format esm",
@@ -14,7 +14,9 @@
     "typecheck": "bun check"
   },
   "dependencies": {
-    "typebox": "catalog:"
+    "@casl/ability": "catalog:",
+    "@neotamia/ntplatform-sdk": "workspace:*",
+    "effect": "catalog:"
   },
   "devDependencies": {
     "@neotamia/ntplatform-config": "workspace:*",

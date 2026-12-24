@@ -6,8 +6,11 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./abilities": "./src/abilities.ts",
     "./database": "./src/database.ts",
-    "./manifest": "./src/manifest.ts"
+    "./http": "./src/http/index.ts",
+    "./manifest": "./src/manifest.ts",
+    "./schema": "./src/schema.ts"
   },
   "scripts": {
     "test:coverage": "bun test --coverage tests/unit",
@@ -15,19 +18,30 @@
     "typecheck": "bun check"
   },
   "peerDependencies": {
+    "@casl/ability": "catalog:",
     "drizzle-orm": "catalog:",
-    "effect": "catalog:"
+    "effect": "catalog:",
+    "elysia": "catalog:"
   },
   "peerDependenciesMeta": {
+    "@casl/ability": {
+      "optional": true
+    },
     "drizzle-orm": {
+      "optional": true
+    },
+    "elysia": {
       "optional": true
     }
   },
   "devDependencies": {
+    "@casl/ability": "catalog:",
+    "@elysia/eden": "catalog:",
     "@neotamia/ntplatform-config": "workspace:*",
     "@types/bun": "catalog:",
     "drizzle-orm": "catalog:",
     "effect": "catalog:",
+    "elysia": "catalog:",
     "typescript": "catalog:"
   }
 }

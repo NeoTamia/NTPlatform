@@ -3,6 +3,8 @@ export interface ApiEnv {
   port: number;
   corsOrigins: (string | RegExp)[];
   databaseUrl: string;
+  /** Bearer token that grants every permission. Without it, the admin API denies every request. */
+  adminToken: string | undefined;
 }
 
 // A leading `*.` allows any subdomain depth, for example worktree-isolated
@@ -48,10 +50,13 @@ export async function loadApiEnv(): Promise<ApiEnv> {
   const corsOrigins = corsEntries.flatMap(entry => parseCorsOrigin(entry) ?? []);
   if (!corsEntries.length || corsOrigins.length !== corsEntries.length)
     throw new Error("CORS_ORIGINS must contain HTTP origins without paths");
+  const adminToken = await readSecret("ADMIN_TOKEN");
+  if (adminToken !== undefined && adminToken.length < 16) throw new Error("ADMIN_TOKEN must be at least 16 characters");
   return {
     host: nook.HOST ?? process.env.API_HOST ?? "0.0.0.0",
     port,
     corsOrigins,
     databaseUrl,
+    adminToken,
   };
 }

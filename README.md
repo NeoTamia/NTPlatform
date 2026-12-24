@@ -76,8 +76,11 @@ This project is a template for full-stack TypeScript applications, pre-configure
 Elysia API, Nuxt SSR frontend, shared runtime contracts, PostgreSQL persistence, automated tests,
 containers and delivery workflows.
 
-The included Todo flow is executable architecture documentation. Replace it with the first domain
-slice of a derived project while preserving the package boundaries.
+`apps/api` is a playground host: it loads the example plugin (`plugins/example`) and serves the
+admin API. Set `ADMIN_TOKEN` in `.env` and send it as `Authorization: Bearer <token>` to list,
+enable and disable plugins under `/api/v1/plugins`. Plugins serve their own API under
+`/api/plugins/<id>/v<N>/...`. The admin API answers synchronously, so the listener's idle timeout
+is derived from the plugin timeouts (`idleTimeoutSeconds` in `apps/api/src/host.ts`).
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -97,18 +100,25 @@ slice of a derived project while preserving the package boundaries.
 ### Architecture
 
 ```text
-apps/api            Elysia HTTP application
+apps/api            playground host: plugin manager, HTTP layer and the example plugin
 apps/web            Nuxt dashboard host, a thin app extending packages/dashboard
-packages/contracts  framework-independent TypeBox DTOs
+packages/sdk        public API plugins build against: `definePlugin`, `/http` (`Http` mount point,
+                    Effect to RFC 9457), `/abilities` (CASL vocabulary plugins extend)
+packages/core       plugin registry and lifecycle (`PluginManager`)
+packages/http       host HTTP layer: Elysia app, admin API, plugin gate, CORS
+packages/contracts  framework-independent Effect schemas of the admin API
 packages/dashboard  Nuxt layer: dashboard shell, plugin admin pages, plugin layer discovery
 packages/database   Drizzle schema, migrations and repositories
 packages/config     shared TypeScript configuration
 packages/test-utils reusable test helpers
+plugins/example     example plugin: a small hexagonal domain, v1 routes and a periodic task
 ```
 
-The API and frontend consume the same TypeBox schemas without coupling the shared package to
-Elysia's `t` helper. Tests live outside production code under `tests/unit`, `tests/integration` and
-`tests/e2e`.
+`packages/contracts` describes the admin API with Effect schemas, which `standard()` wraps for Elysia
+without coupling the package to it; the dashboard checks the same shapes with its own guards. A plugin
+that serves HTTP imports `@neotamia/ntplatform-sdk/http`, which needs `elysia` and `@casl/ability`
+installed next to the SDK (both are optional peer dependencies, unused by the SDK's other entry
+points). Tests live outside production code under `tests/unit`, `tests/integration` and `tests/e2e`.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

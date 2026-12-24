@@ -1,36 +1,39 @@
-import { createDatabase, createTodoRepository, runMigrations } from "@neotamia/ntplatform-database";
+import { createDatabase, runMigrations } from "@neotamia/ntplatform-database";
+import { log } from "@neotamia/ntplatform-http";
 import { sql } from "drizzle-orm";
-import { createApp } from "./app";
 import { loadApiEnv } from "./env";
-import { log } from "./logger";
+import { createHost, type Host } from "./host";
 
 const env = await loadApiEnv();
+if (!env.adminToken) log("warn", "admin.disabled");
 const { client, db } = createDatabase(env.databaseUrl);
-const app = createApp({
-  corsOrigins: env.corsOrigins,
-  todos: createTodoRepository(db),
-  isDatabaseReady: async () => {
-    try {
-      await db.execute(sql`select 1`);
-      return true;
-    } catch {
-      return false;
-    }
-  },
-});
+let host: Host | undefined;
 
 try {
   log("info", "migrations.started");
   await runMigrations(env.databaseUrl);
   log("info", "migrations.completed");
+  host = await createHost({
+    corsOrigins: env.corsOrigins,
+    adminToken: env.adminToken,
+    isReady: async () => {
+      try {
+        await db.execute(sql`select 1`);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  });
   // Elysia 2 compiles routes asynchronously and calls back only once the server is listening.
-  app.listen({ hostname: env.host, port: env.port }, () =>
+  host.app.listen({ hostname: env.host, port: env.port, idleTimeout: host.idleTimeout }, () =>
     log("info", "server.started", { host: env.host, port: env.port })
   );
 } catch (error) {
   log("error", "startup.failed", {
     errorType: error instanceof Error ? error.name : "UnknownError",
   });
+  await host?.runtime.dispose();
   await client.end();
   process.exit(1);
 }
@@ -42,7 +45,7 @@ async function shutdown(): Promise<void> {
   const deadline = setTimeout(() => process.exit(1), 25_000);
   deadline.unref();
   try {
-    await app.stop();
+    await host?.stop();
     await client.end({ timeout: 5 });
     log("info", "server.stopped");
   } catch {

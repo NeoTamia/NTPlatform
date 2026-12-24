@@ -1,0 +1,80 @@
+/**
+ * HTTP mount point the host gives plugins.
+ *
+ * A plugin lists {@link Http} in `requires` and mounts one handler per major API version in its
+ * `enable`. The host serves it under `/api/plugins/<id>/v<N>/...` and hands the handler the request
+ * with that prefix stripped, so an Elysia instance declares its routes from `/`. The mount belongs
+ * to the plugin's scope: disabling or unregistering the plugin aborts its in-flight requests,
+ * waits for them (bounded) and removes its routes, with no restart.
+ *
+ * @module
+ */
+import { Context, Data, type Effect, type Scope } from "effect";
+import type { PlatformAbility } from "../abilities";
+import type { Logger, Plugin } from "../index";
+
+/** Serves one request. An Elysia instance's `handle` is one. */
+export type Handler = (request: Request) => Response | Promise<Response>;
+
+/**
+ * A version kept for older clients. Its responses carry `Deprecation` (RFC 9745), `Sunset`
+ * (RFC 8594) and `Link` headers, including `rel="successor-version"` towards the next version the
+ * plugin mounted. After `sunset`, the version answers 410 `API_VERSION_SUNSET`.
+ */
+export interface Deprecation {
+  /** When the version was deprecated. */
+  readonly since: Date;
+  /** When the version stops answering. */
+  readonly sunset?: Date;
+  /** Where clients learn how to migrate (`rel="deprecation"`). */
+  readonly link?: string;
+  /** Where clients learn about the sunset (`rel="sunset"`). */
+  readonly sunsetLink?: string;
+}
+
+export interface MountOptions {
+  readonly deprecated?: Deprecation;
+  /**
+   * Forward the client's credentials. Off by default: the host already authenticated the caller,
+   * and {@link HttpShape.context} gives the plugin its ability. The host strips `Authorization`,
+   * `Cookie`, `Proxy-Authorization` and `X-Api-Key`, plus any header it adds to that list.
+   */
+  readonly forwardCredentials?: boolean;
+}
+
+/** What the host knows about the request a plugin handles. */
+export interface RequestContext {
+  /** Also in the forwarded request's `x-request-id` header. */
+  readonly requestId: string;
+  /** What the caller may do, as the host's authorization port decided. */
+  readonly ability: PlatformAbility;
+  /** The plugin's logger, adding `requestId` to every line. */
+  readonly log: Logger;
+}
+
+export class VersionAlreadyMounted extends Data.TaggedError("VersionAlreadyMounted")<{
+  readonly plugin: string;
+  readonly version: number;
+}> {
+  override get message(): string {
+    return `"${this.plugin}" already mounted v${this.version}`;
+  }
+}
+
+export interface HttpShape {
+  /**
+   * Serves `handler` under `/api/plugins/<plugin id>/v<version>` until the calling plugin's scope
+   * closes. `version` is the major API version, a positive integer independent of the package
+   * version.
+   */
+  readonly mount: (
+    version: number,
+    handler: Handler,
+    options?: MountOptions
+  ) => Effect.Effect<void, VersionAlreadyMounted, Scope.Scope | Plugin>;
+  /** Context of a request the host forwarded, or `undefined` for any other request. */
+  readonly context: (request: Request) => RequestContext | undefined;
+}
+
+/** HTTP mount point of the host. No plugin can provide it. */
+export class Http extends Context.Service<Http, HttpShape>()("ntplatform/Http") {}

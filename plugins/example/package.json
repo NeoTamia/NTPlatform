@@ -1,0 +1,33 @@
+{
+  "name": "@neotamia/ntplatform-plugin-example",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Example NTPlatform plugin: short-lived notes, a v1 HTTP API and a periodic cleanup.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test:coverage": "bun test --coverage tests/unit",
+    "test:unit": "bun test tests/unit",
+    "typecheck": "bun check"
+  },
+  "dependencies": {
+    "@neotamia/ntplatform-sdk": "workspace:*"
+  },
+  "peerDependencies": {
+    "@casl/ability": "catalog:",
+    "effect": "catalog:",
+    "elysia": "catalog:"
+  },
+  "devDependencies": {
+    "@casl/ability": "catalog:",
+    "@neotamia/ntplatform-config": "workspace:*",
+    "@neotamia/ntplatform-core": "workspace:*",
+    "@neotamia/ntplatform-http": "workspace:*",
+    "@types/bun": "catalog:",
+    "effect": "catalog:",
+    "elysia": "catalog:",
+    "typescript": "catalog:"
+  }
+}
