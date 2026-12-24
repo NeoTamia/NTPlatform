@@ -22,6 +22,7 @@
  *
  * @module
  */
+import { isAbsolute } from "node:path";
 import { Plugin, isPluginId, type Logger, type PluginDefinition } from "@neotamia/ntplatform-sdk";
 import {
   Cause,
@@ -43,21 +44,24 @@ import {
   Semaphore,
   Tracer,
 } from "effect";
+import { PluginMigrator } from "./migrator";
 
-export type PluginState = "registered" | "enabling" | "enabled" | "waiting" | "disabled" | "failed";
+export type PluginState = "registered" | "migrating" | "enabling" | "enabled" | "waiting" | "disabled" | "failed";
 
 /** Why a plugin is `failed`. */
 export type FailureReason =
   /** `enable` failed or died. */
   | "error"
-  /** `enable` did not finish within `enableTimeout`. */
+  /** `enable` did not finish within `enableTimeout`, or the migrations within `migrationTimeout`. */
   | "timeout"
-  /** The caller was interrupted while `enable` was running. `enableAll` retries it. */
+  /** The caller was interrupted while `enable` or the migrations were running. `enableAll` retries it. */
   | "interrupted"
   /** `enable` did not return a `Context` with every service the plugin lists in `provides`. */
   | "contract"
   /** The plugin requires, directly or not, a service that only it can bring. */
-  | "cycle";
+  | "cycle"
+  /** The plugin's migrations failed, or the host has no migrator to run them. */
+  | "migration";
 
 export interface PluginFailure {
   readonly reason: FailureReason;
@@ -140,6 +144,13 @@ export interface PluginManagerOptions<HostServices = never> {
    * fiber that makes the manager, so provide them around it (with `Layer.provide`).
    */
   readonly references?: readonly Context.Key<never, unknown>[];
+  /**
+   * How long a plugin's migrations may run before the plugin fails. Migrations are never
+   * interrupted once started: past the timeout they finish in the background, and the next enable
+   * of the plugin waits for them, at most `disableTimeout` (the migrator's own lock covers the
+   * rest). Defaults to 5 minutes.
+   */
+  readonly migrationTimeout?: Duration.Input;
 }
 
 export interface PluginManagerShape {
@@ -155,6 +166,10 @@ export interface PluginManagerShape {
    * service another plugin requires. A running plugin is restarted with it; if the new version
    * does not start, the previous one is put back and restarted, and the operation fails with
    * `ReplaceFailed`. Never interruptible.
+   *
+   * The new version's migrations run before its `enable`, and a failure in them rolls back too.
+   * Migrations only go forward: after a rollback that follows migrations that succeeded, the
+   * previous version runs on the new schema, which must therefore stay compatible with it.
    */
   readonly replace: (
     id: string,
@@ -184,7 +199,10 @@ export interface PluginManagerShape {
 }
 
 export class PluginManager extends Context.Service<PluginManager, PluginManagerShape>()("ntplatform/PluginManager") {
-  /** The manager is closed (every plugin stopped) when the layer is released. */
+  /**
+   * The manager is closed (every plugin stopped) when the layer is released. Provide a
+   * {@link PluginMigrator} to this layer when plugins declare migrations.
+   */
   static layer<HostServices = never>(options: PluginManagerOptions<HostServices> = {}): Layer.Layer<PluginManager> {
     return Layer.effect(
       PluginManager,
@@ -261,7 +279,9 @@ export const makePluginManager = <HostServices = never>(
     const lock = yield* Semaphore.make(1);
     const enableTimeout = Duration.fromInputUnsafe(options.enableTimeout ?? "10 seconds");
     const disableTimeout = Duration.fromInputUnsafe(options.disableTimeout ?? "10 seconds");
+    const migrationTimeout = Duration.fromInputUnsafe(options.migrationTimeout ?? "5 minutes");
     const logger = options.logger ?? consoleLogger;
+    const migrator = yield* Effect.serviceOption(PluginMigrator);
     let closed = false;
 
     /** One operation at a time, never cancelled halfway (see the module documentation). */
@@ -431,7 +451,46 @@ export const makePluginManager = <HostServices = never>(
         }
       });
 
-    const enableEntry = (entry: Entry, op: Operation): Effect.Effect<void> =>
+    /**
+     * Runs the plugin's migrations, if it declares any, in the `migrating` state and in the host
+     * runtime. They are tracked like a cleanup and never interrupted, so a migration is never cut
+     * halfway: the timeout and an interrupted caller only stop waiting, and the next activation of
+     * the plugin waits for them. Returns whether the plugin may be enabled.
+     */
+    const migrateEntry = (entry: Entry, op: Operation): Effect.Effect<boolean> =>
+      Effect.gen(function* () {
+        const folder = entry.definition.migrations;
+        if (folder === undefined) return true;
+        setState(entry, "migrating");
+        if (Option.isNone(migrator)) {
+          fail(entry, "migration", "declares migrations, but the host has no migrator");
+          return false;
+        }
+        const migration = migrator.value.migrate({ pluginId: entry.definition.id, folder });
+        const running = yield* startCleanup(entry, Effect.uninterruptible(migration));
+        const outcome = yield* op
+          .restore(Effect.timeoutOption(Fiber.await(running.fiber), migrationTimeout))
+          .pipe(Effect.exit);
+        if (Exit.isFailure(outcome)) {
+          op.interrupted = true;
+          fail(entry, "interrupted", "the caller was interrupted while the migrations were running");
+          return false;
+        }
+        if (Option.isNone(outcome.value)) {
+          fail(entry, "timeout", `migrations did not finish within ${Duration.format(migrationTimeout)}`);
+          return false;
+        }
+        const exit = outcome.value.value;
+        if (Exit.isFailure(exit)) {
+          fail(entry, "migration", describe(Cause.squash(exit.cause)));
+          return false;
+        }
+        entry.log.info("plugin migrated");
+        return true;
+      });
+
+    /** `migrate: false` skips the migrations, for a version whose migrations already ran. */
+    const enableEntry = (entry: Entry, op: Operation, { migrate = true } = {}): Effect.Effect<void> =>
       Effect.gen(function* () {
         if (op.interrupted || entry.state === "enabled") return;
         // An interruption that arrived outside the waits stops here, before anything starts.
@@ -451,6 +510,7 @@ export const makePluginManager = <HostServices = never>(
         }
 
         yield* awaitCleanups(cleanup => cleanup.pluginId === entry.definition.id, entry.log);
+        if (migrate && !(yield* migrateEntry(entry, op))) return;
         setState(entry, "enabling");
         const scope = yield* Scope.make();
         // `definePlugin` checked at compile time that `enable` only needs Scope, Plugin and the
@@ -580,6 +640,10 @@ export const makePluginManager = <HostServices = never>(
           }
         }
         if (!Effect.isEffect(definition.enable)) return yield* invalid("enable must be an Effect");
+        const { migrations } = definition;
+        if (migrations !== undefined && (typeof migrations !== "string" || !isAbsolute(migrations))) {
+          return yield* invalid("migrations must be an absolute path");
+        }
         for (const service of definition.provides) {
           const { key } = service;
           if (IMPLICIT_SERVICES.has(key)) return yield* invalid(`"${key}" is reserved to the host`);
@@ -663,7 +727,8 @@ export const makePluginManager = <HostServices = never>(
                 return yield* new ReplaceFailed({ id, reason, restored: false });
               }
               setState(entry, "registered");
-              yield* enableEntry(entry, op);
+              // The previous version's migrations ran when it was enabled.
+              yield* enableEntry(entry, op, { migrate: false });
               yield* startWaiting(op);
               return yield* new ReplaceFailed({ id, reason, restored: toStatus(entry).state === "enabled" });
             }

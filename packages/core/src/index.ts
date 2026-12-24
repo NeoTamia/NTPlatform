@@ -13,3 +13,4 @@ export {
   type PluginState,
   type PluginStatus,
 } from "./manager";
+export { MigrationFailed, PluginMigrator, type PluginMigrations, type PluginMigratorShape } from "./migrator";
