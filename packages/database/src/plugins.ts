@@ -43,6 +43,8 @@ export interface PluginMigrationRun extends Omit<PluginMigrations, "timeout"> {
   readonly timeout?: Duration.Input;
   /** Called once the lock is held, before the migrations run (see `migrateLocked`). */
   readonly onLocked?: (backendPid: number) => Promise<void>;
+  /** Cancels the run when aborted (see `migrateLocked`). */
+  readonly signal?: AbortSignal;
 }
 
 /**
@@ -64,22 +66,37 @@ export async function runPluginMigrations(databaseUrl: string, run: PluginMigrat
     lockTimeout: Duration.toMillis(timeout) / 2,
     searchPath: schema,
     ...(run.onLocked === undefined ? {} : { onLocked: run.onLocked }),
+    ...(run.signal === undefined ? {} : { signal: run.signal }),
   });
 }
 
-/** The {@link PluginMigrator} port, backed by Drizzle's migrator. */
+/**
+ * The {@link PluginMigrator} port, backed by Drizzle's migrator. Interrupting a run cancels it
+ * (see `migrateLocked`), and the interruption ends once its session has: rolled back, unlocked.
+ */
 export function pluginMigratorLayer(databaseUrl: string): Layer.Layer<PluginMigrator> {
   return Layer.succeed(PluginMigrator, {
     migrate: plugin =>
-      Effect.tryPromise({
-        try: () => runPluginMigrations(databaseUrl, plugin),
-        catch: error =>
-          error instanceof LockWaitTimeout
-            ? new MigrationLocked({ pluginId: plugin.pluginId, waited: Duration.millis(error.waitedMs) })
-            : new MigrationFailed({ pluginId: plugin.pluginId, cause: databaseCause(error) }),
+      Effect.callback<void, MigrationFailed | MigrationLocked>((resume, signal) => {
+        const run = runPluginMigrations(databaseUrl, { ...plugin, signal });
+        run.then(
+          () => resume(Effect.void),
+          (error: unknown) =>
+            resume(
+              Effect.fail(
+                error instanceof LockWaitTimeout
+                  ? new MigrationLocked({ pluginId: plugin.pluginId, waited: Duration.millis(error.waitedMs) })
+                  : new MigrationFailed({ pluginId: plugin.pluginId, cause: databaseCause(error) })
+              )
+            )
+        );
+        // Run on interruption, once the signal aborted: waits for the cancelled run to end.
+        return Effect.promise(() => run.then(constVoid, constVoid));
       }),
   });
 }
+
+const constVoid = (): void => {};
 
 export interface PluginDatabaseOptions {
   /** Connections of each plugin's pool. Defaults to 2. */
