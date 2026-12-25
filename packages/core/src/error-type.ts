@@ -62,25 +62,48 @@ export function errorType(error: unknown): string {
 }
 
 /**
- * Log fields as the host's default loggers write them: an `Error` among them, tagged or not, in an
- * array or a plain object at any depth, becomes `{ errorType }`. Neither its message nor a tagged
- * error's fields (which its `toJSON` would write) leave the host. Other values are kept as they are.
+ * Log fields as the host's default loggers write them: an `Error` among them, tagged or not, at any
+ * depth, becomes `{ errorType }`. Neither its message nor a tagged error's fields (which its `toJSON`
+ * would write) leave the host. Objects are rebuilt from their own enumerable properties, without
+ * their `toJSON`: an `Exit`, a `Cause`, an `Option` or a class instance that holds an error would
+ * otherwise write it. A `Map` becomes its entries, a `Set` its values, a cycle `"[Circular]"`.
+ * Fields that hold no object are returned as they are.
  */
 export function withoutErrors<A>(value: A): A {
+  if (typeof value !== "object" || value === null) return value;
+  try {
+    if (Object.getPrototypeOf(value) === Object.prototype && Object.values(value).every(isScalar)) return value;
+  } catch {
+    // A proxy or a getter: the full walk below handles it.
+  }
   return strip(value, new Set()) as A;
 }
 
-function strip(value: unknown, seen: Set<unknown>): unknown {
+/** A function is not one: a `toJSON` among the fields would be called. */
+const isScalar = (value: unknown): boolean =>
+  value === null || (typeof value !== "object" && typeof value !== "function");
+
+/** `path` holds the objects from the root to `value`: a shared object is walked each time. */
+function strip(value: unknown, path: Set<object>): unknown {
   if (typeof value !== "object" || value === null) return value;
   try {
     if (value instanceof Error) return { errorType: errorType(value) };
-    // A cycle is left to `JSON.stringify`, which reports it as it would without this.
-    if (seen.has(value)) return value;
-    seen.add(value);
-    if (Array.isArray(value)) return value.map(item => strip(item, seen));
-    const prototype: unknown = Object.getPrototypeOf(value);
-    if (prototype !== Object.prototype && prototype !== null) return value;
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, strip(item, seen)]));
+    if (value instanceof Date) return value;
+    if (path.has(value)) return "[Circular]";
+    path.add(value);
+    try {
+      if (Array.isArray(value)) return value.map(item => strip(item, path));
+      if (value instanceof Map) return [...value].map(([key, item]) => [strip(key, path), strip(item, path)]);
+      if (value instanceof Set) return [...value].map(item => strip(item, path));
+      // Without its functions, which JSON does not write: a `toJSON` among them would be called.
+      return Object.fromEntries(
+        Object.entries(value)
+          .filter(([, item]) => typeof item !== "function")
+          .map(([key, item]) => [key, strip(item, path)])
+      );
+    } finally {
+      path.delete(value);
+    }
   } catch {
     return { errorType: UNKNOWN_ERROR_TYPE };
   }
