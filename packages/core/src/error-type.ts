@@ -27,14 +27,20 @@ export const KNOWN_ERROR_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 /** A tag reads as an identifier: anything else is shown as the generic type. */
-const TAG = /^[A-Z][A-Za-z0-9]{0,63}$/u;
+const TAG = /^[A-Z][A-Za-z0-9]{0,47}$/u;
+
+/**
+ * Runs that read as data rather than as a name: a number (an id, a timestamp) or an access key id
+ * (`AKIA...`). A tag with one is shown as the generic type.
+ */
+const DATA_LIKE = /\d{8}|[A-Z]{12}/u;
 
 /** The type of an error that is not an `Error` and has no tag (a thrown string, a plain object). */
 export const UNKNOWN_ERROR_TYPE = "UnknownError";
 
 /**
  * The type of an error, safe to log and to serve: the `_tag` of a tagged error when it reads as an
- * identifier, the class name of an `Error` when it is a known one, `Error` for any other `Error`,
+ * identifier (at most 48 letters and digits, with no long run of digits or capitals), the class name of an `Error` when it is a known one, `Error` for any other `Error`,
  * and {@link UNKNOWN_ERROR_TYPE} for anything else, or when reading the error throws. Never throws.
  */
 export function errorType(error: unknown): string {
@@ -43,7 +49,7 @@ export function errorType(error: unknown): string {
   try {
     if (typeof error === "object" && error !== null && "_tag" in error) {
       const tag: unknown = error["_tag"];
-      if (typeof tag === "string" && TAG.test(tag)) return tag;
+      if (typeof tag === "string" && TAG.test(tag) && !DATA_LIKE.test(tag)) return tag;
     }
     if (error instanceof Error) {
       const name: unknown = error.name;

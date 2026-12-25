@@ -41,3 +41,18 @@ test("never throws, whatever reading the error does", () => {
   expect(errorType(prototypeTrap)).toBe("UnknownError");
   expect(errorType(tagGetter)).toBe("UnknownError");
 });
+
+/** A standard error that carries a tag. */
+const tagged = (tag: string) => Object.assign(new Error(secret), { _tag: tag });
+
+test("shows a tag that reads as data as the generic type", () => {
+  class Named extends Data.TaggedError("StoreUnreachable")<{}> {}
+  expect(errorType(new Named())).toBe("StoreUnreachable");
+  expect(errorType(tagged("A".repeat(48)))).toBe("Error");
+  expect(errorType(tagged(`Token${"x".repeat(44)}`))).toBe("Error");
+  expect(errorType(tagged("Token12345678"))).toBe("Error");
+  expect(errorType(tagged("Token1234567"))).toBe("Token1234567");
+  expect(errorType(tagged("AKIAIOSFODNN7EXAMPLE"))).toBe("Error");
+  expect(errorType(tagged("HTTPTimeoutError"))).toBe("HTTPTimeoutError");
+  expect(errorType({ _tag: "Token12345678" })).toBe("UnknownError");
+});

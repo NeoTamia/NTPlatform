@@ -113,8 +113,8 @@ layers. See [Docker deployment](deploy/README.md#plugins) for the image.
 The host never logs nor serves the text of what a plugin's code throws (its message, its stack, its
 class name unless the language or the runtime defines it): it may carry a path, a secret or user
 data. A failed plugin's status in `GET /api/v1/plugins` carries a `reason`, a message the host
-writes from it, and `errorType`: the `_tag` of a tagged error, the class of a standard one, otherwise
-`Error`. A plugin that wants to explain why it failed logs it itself, with the `log` of its `Plugin`
+writes from it, and `errorType`: the `_tag` of a tagged error (shown as is, so give it a static
+name), the class of a standard one, otherwise `Error`. A plugin that wants to explain why it failed logs it itself, with the `log` of its `Plugin`
 service and scalar fields it chose to share, before failing:
 
 ```ts
