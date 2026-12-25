@@ -129,9 +129,15 @@ export default defineNuxtPlugin(nuxtApp => {
 
 ## API client
 
-`usePluginsApi()` is a typed client for the plugin admin API; every failure is thrown as an
-`ApiProblem` carrying the RFC 9457 problem document, and toasts show its title, detail and request
-id. It will become an Eden client once the admin API is merged; pages depend only on its interface.
+`usePluginsApi()` is the plugin admin API client the pages depend on. It is built on the Eden
+client of `@neotamia/ntplatform-api-client`, typed from the host's routes in
+`@neotamia/ntplatform-http`: a route whose answer changes type fails the dashboard's type check.
+Answers are still checked at runtime against the Effect schemas of `@neotamia/ntplatform-contracts`,
+because the dashboard and the host are deployed apart; one that does not match is an
+`INVALID_RESPONSE`. Every failure is thrown as an `ApiProblem` carrying the RFC 9457 problem
+document, and toasts show its title, detail and request id. A request that gets no response is a
+`NETWORK_ERROR`. An empty or relative `NUXT_PUBLIC_API_BASE_URL` is resolved against the page's
+origin.
 
 `usePlugins()` holds the statuses for the whole dashboard. Actions are optimistic, and the list is
 reloaded after each one; only the latest list response is applied. Requests time out after 10
@@ -140,3 +146,9 @@ seconds and are not retried. `DashboardPage` polls while a plugin is `enabling`,
 read plugins. A failure the host retries at its next start (`interrupted`, `locked`, `pending`) is
 shown as "Retried at the next start", with both Enable and Disable; it is not polled. The Plugins
 page reloads the list each time it opens, and has a Refresh button.
+
+An enabled plugin lists the API versions it mounted (`v1`, `v2`...) under its id, from the status's
+`versions`. A neutral badge is a live version. A light orange badge is a version deprecated from a
+later date, an orange one a deprecated version (with its sunset date when it has one), and a red one
+a version past its sunset, which the host answers with 410 Gone. A badge links to the version's
+deprecation or sunset page when the plugin gives one (http and https URLs only).
