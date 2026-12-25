@@ -108,6 +108,37 @@ describe("playground host", () => {
     ]);
   });
 
+  test("serves the packages it could not load to the admin API, without paths or causes", async () => {
+    const { root, directory, writeProbe } = await pluginsDirectory();
+    await writeProbe("stranger", "hostStranger");
+    await mkdir(join(directory, "@acme", "broken"), { recursive: true });
+    await writeFile(join(directory, "@acme", "broken", "package.json"), '{ "name": ');
+    const request = await start({ discovery: { directory, allow: {}, logger: silent } });
+
+    const response = await request("/api/v1/plugin-load-failures", { headers: admin });
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { package: string; since: string }[];
+    // Both failed in the same discovery: the order of their dates is the order of the listing.
+    expect(body.toSorted((left, right) => left.package.localeCompare(right.package))).toEqual([
+      expect.objectContaining({
+        source: "directory",
+        package: "@acme/broken",
+        error: "InvalidManifest",
+        message: "Invalid plugin package: package.json is missing or is not valid JSON",
+      }),
+      expect.objectContaining({
+        source: "directory",
+        package: "stranger",
+        pluginId: "stranger",
+        error: "NotAllowed",
+        message: 'Plugin "stranger" is not on the allowlist: its code was not run',
+      }),
+    ]);
+    for (const { since } of body) expect(Number.isNaN(Date.parse(since))).toBe(false);
+    expect(JSON.stringify(body)).not.toContain(root);
+    expect((await request("/api/v1/plugin-load-failures")).status).toBe(403);
+  });
+
   test("serves the example plugin until an admin disables it", async () => {
     const request = await start();
     const created = await request("/api/plugins/example/v1/notes", {
