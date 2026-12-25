@@ -9,6 +9,7 @@ interface PluginStatus {
   failure?: {
     reason: "error" | "timeout" | "interrupted" | "contract" | "cycle" | "migration" | "locked" | "pending";
     message: string;
+    errorType?: string;
   };
   waitingFor?: string[];
   suspendedBy?: string;
@@ -44,7 +45,12 @@ test("lists the plugins with their state", async ({ page }) => {
   await mockPluginsApi(page, [
     { id: "hello", name: "Hello", state: "enabled" },
     { id: "greeter", name: "Greeter", state: "waiting", waitingFor: ["Database"], suspendedBy: "postgres" },
-    { id: "broken", name: "Broken", state: "failed", failure: { reason: "error", message: "Connection refused" } },
+    {
+      id: "broken",
+      name: "Broken",
+      state: "failed",
+      failure: { reason: "error", message: "enable failed (TypeError)", errorType: "TypeError" },
+    },
   ]);
   await page.goto("/");
 
@@ -54,7 +60,7 @@ test("lists the plugins with their state", async ({ page }) => {
   await expect(row(page, "greeter").getByTestId("plugin-state")).toHaveText("Waiting");
   await expect(row(page, "greeter")).toContainText("Waiting for Database.");
   await expect(row(page, "greeter")).toContainText("It was running until postgres was disabled.");
-  await expect(row(page, "broken").getByTestId("plugin-failure")).toHaveText("Startup error: Connection refused");
+  await expect(row(page, "broken").getByTestId("plugin-failure")).toHaveText("Startup error (TypeError)");
 });
 
 test("lists the packages the host could not load, below the plugins", async ({ page }) => {
@@ -282,9 +288,7 @@ test("offers both actions for a failure retried automatically", async ({ page })
   await page.goto("/plugins");
 
   await expect(row(page, "audit").getByTestId("plugin-state")).toHaveText("Retried automatically");
-  await expect(row(page, "audit").getByTestId("plugin-failure")).toHaveText(
-    "Another host is migrating it: host b holds the lock"
-  );
+  await expect(row(page, "audit").getByTestId("plugin-failure")).toHaveText("Another host is migrating it");
   await expect(page.getByRole("button", { name: "Enable Audit" })).toBeVisible();
   await page.getByRole("button", { name: "Disable Audit" }).click();
   await expect(row(page, "audit").getByTestId("plugin-state")).toHaveText("Disabled");

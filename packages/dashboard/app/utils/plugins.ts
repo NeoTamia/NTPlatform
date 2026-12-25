@@ -7,6 +7,7 @@ import {
   type ApiVersion,
   type FailureReason,
   type PluginLoadError,
+  type PluginFailure,
   type PluginLoadFailure,
   type PluginState,
   type PluginStatus,
@@ -35,7 +36,16 @@ export const isPluginStatusList: (value: unknown) => value is readonly PluginSta
 export const isPluginLoadFailureList: (value: unknown) => value is readonly PluginLoadFailure[] =
   Schema.is(PluginLoadFailureListSchema);
 
-/** Short label for a failure reason; the failure message gives the detail. */
+/**
+ * What the Plugins page says about a failure: the label of its reason, and the type of the error
+ * the plugin failed with. Never the failure's message: a host from before it was written by the
+ * host serves the text of what the plugin threw, which may carry a secret.
+ */
+export function failureText({ reason, errorType }: PluginFailure): string {
+  return errorType === undefined ? failureLabel(reason) : `${failureLabel(reason)} (${errorType})`;
+}
+
+/** Short label for a failure reason. */
 export function failureLabel(reason: FailureReason): string {
   switch (reason) {
     case "error":

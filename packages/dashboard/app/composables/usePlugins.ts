@@ -1,6 +1,6 @@
 import type { Ref } from "vue";
 import {
-  failureLabel,
+  failureText,
   isRetryableFailure,
   optimisticStatus,
   type PluginAction,
@@ -112,9 +112,7 @@ export function usePlugins(): PluginsState {
           color: retried ? "neutral" : "error",
           icon: retried ? "i-lucide-rotate-cw" : "i-lucide-circle-alert",
           title: retried ? `${next.name} will be retried automatically` : `${next.name} failed to start`,
-          ...(next.failure === undefined
-            ? {}
-            : { description: `${failureLabel(next.failure.reason)}: ${next.failure.message}` }),
+          ...(next.failure === undefined ? {} : { description: failureText(next.failure) }),
         });
       } else if (next.state === "waiting") {
         // Not an error: the plugin starts by itself once the services it requires are available.

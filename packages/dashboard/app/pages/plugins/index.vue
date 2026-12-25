@@ -3,7 +3,7 @@
   import { useAbility } from "@casl/vue";
   import type { AppAbility } from "../../utils/ability";
   import {
-    failureLabel,
+    failureText,
     isPluginBusy,
     isRetryableFailure,
     pluginActionsFor,
@@ -131,7 +131,7 @@
               :class="isRetryableFailure(plugin.failure.reason) ? 'text-toned' : 'text-error'"
               data-testid="plugin-failure"
             >
-              <span class="font-medium">{{ failureLabel(plugin.failure.reason) }}:</span> {{ plugin.failure.message }}
+              {{ failureText(plugin.failure) }}
             </p>
           </div>
 

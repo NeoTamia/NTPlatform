@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   describeApiVersion,
   failureLabel,
+  failureText,
   isPluginLoadFailureList,
   isPluginStatus,
   isPluginStatusList,
@@ -128,6 +129,13 @@ describe("plugin status", () => {
     expect(failureLabel("migration")).toBe("Migration failed");
     expect(failureLabel("locked")).toBe("Another host is migrating it");
     expect(failureLabel("pending")).toBe("Migration still running");
+  });
+
+  test("describes a failure by its reason and error type, never by its message", () => {
+    expect(failureText({ reason: "error", message: "/run/secrets/token-XYZ", errorType: "TypeError" })).toBe(
+      "Startup error (TypeError)"
+    );
+    expect(failureText({ reason: "timeout", message: "/run/secrets/token-XYZ" })).toBe("Startup timed out");
   });
 
   test("picks the action a toggle performs", () => {
