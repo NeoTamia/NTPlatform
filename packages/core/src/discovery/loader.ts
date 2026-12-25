@@ -45,12 +45,13 @@
  *   `enable` wrote before failing (a crash log) is compared with the package as the loader saw
  *   it once the start failed, so it retries nothing; a start the loader did not run (the host's
  *   `enableAll`, `retryFailedPlugins`, an admin's `enable`) is not seen, so such a file retries
- *   it once more. An edit retries it after the first `retryDelay`, a new
- *   file after the growing delay; a version whose code keeps writing new contents to a code file
- *   once it failed is retried at that pace;
+ *   it once more. An edit of a file the version read retries it after the first `retryDelay`;
+ *   other code that changes or appears (a module it imports lazily, code it generates) waits the
+ *   growing delay, so a version whose code keeps writing a code file once it failed is retried at
+ *   that pace, at most once a minute;
  * - every automatic retry, and every reload of a stale version, waits a delay that grows with the
- *   failures in a row (`retryDelay`), but an edit of a version that failed to start waits only
- *   the first delay, counted from the last failure;
+ *   failures in a row (`retryDelay`), but an edit of a file that a version that failed to start
+ *   read waits only the first delay, counted from the last failure;
  * - a package uninstalled with `uninstall` stays uninstalled until its `package.json` changes or
  *   is touched, or until it is installed again;
  * - files outside the package directory (`plugins/_shared/util.ts`) and in its `node_modules`
@@ -1168,7 +1169,7 @@ export const makePluginLoader = (
       failure: PluginFailure,
       changed: readonly string[],
       rescan: boolean
-    ): Effect.Effect<"edited" | "appeared" | undefined> =>
+    ): Effect.Effect<"edited" | "changed" | "appeared" | undefined> =>
       Effect.gen(function* () {
         const { path, root } = entry.package;
         const baseline = entry.failedStart?.failure === failure ? entry.failedStart : undefined;
@@ -1181,21 +1182,26 @@ export const makePluginLoader = (
           : changedFiles(path, root, changed);
         // Read when it is compared: modules the version imported since it loaded count too.
         const loaded = new Set(yield* entry.module.files);
-        let appeared = false;
+        let other: "changed" | "appeared" | undefined;
         for (const file of candidates) {
           if (!LOADABLE.test(file) || ignored(file, root)) continue;
+          const read = loaded.has(file) || entry.snapshot.read.has(file);
           // Code, or a file the version read: data its code may keep writing once it failed (a
           // timer, a detached fiber, an enable that timed out) retries nothing.
-          if (!CODE.test(file) && !loaded.has(file) && !entry.snapshot.read.has(file)) continue;
+          if (!CODE.test(file) && !read) continue;
           const earlier = before.get(file);
           if (earlier !== undefined) {
-            if ((yield* digestNow(file, root)) !== earlier) return "edited";
+            if ((yield* digestNow(file, root)) === earlier) continue;
+            // Someone's edit of what it runs; other code (a lazy import, generated code) may be
+            // what its own code keeps writing.
+            if (read) return "edited";
+            other = "changed";
           } else if (!existing.has(file) && (yield* files.isFile(file))) {
             // A file the attempt created itself (in `existing`) is its own output, not a fix.
-            appeared = true;
+            other ??= "appeared";
           }
         }
-        return appeared ? "appeared" : undefined;
+        return other;
       });
 
     /**
@@ -1226,9 +1232,9 @@ export const makePluginLoader = (
     /**
      * Whether changes call for an upgrade of an installed package, and how long it waits first:
      * not at all for someone's edit of a file the running version read; the first retry delay for
-     * an edit of a version that failed to start (someone's fix, or what the plugin's own code
-     * keeps writing); the growing delay for what the plugin itself may cause (files it creates,
-     * files it rewrote before failing to start, a version that changed while it loaded).
+     * an edit of a file that a version that failed to start read (someone's fix); the growing
+     * delay for what the plugin itself may cause (other code it changes or creates, files it
+     * rewrote before failing to start, a version that changed while it loaded).
      */
     const upgradeFor = (
       entry: Installed,
@@ -1243,6 +1249,7 @@ export const makePluginLoader = (
           // Not the loaded snapshot: `enable` may have rewritten a module it read before failing.
           if (entry.stale === true && (yield* changedCode(entry, changed, rescan))) return "growing";
           if (yield* moved(path, entry.snapshot, changed, rescan)) return "short";
+          // Only an edit of what it read waits the first delay: other code may be its own output.
           const why = yield* changedSinceStart(entry, failure, changed, rescan);
           return why === undefined ? undefined : why === "edited" ? "short" : "growing";
         }

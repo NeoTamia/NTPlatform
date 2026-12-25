@@ -719,26 +719,53 @@ describe("a plugin whose lazy import fails in enable (#13)", () => {
     expect(Number(Reflect.get(globalThis, attempts))).toBeLessThanOrEqual(2);
   });
 
-  test("someone's edit retries it after the short delay, however often it failed", async () => {
+  test("someone's edit of a module it read retries it after the short delay, however often it failed", async () => {
     const attempts = "editAttempts";
-    await lazyBroken(
-      "edited",
-      `Reflect.set(globalThis, "${attempts}", (Reflect.get(globalThis, "${attempts}") ?? 0) + 1);`
-    );
+    await writePackage(join(paths.plugins, "edited"), {
+      "package.json": manifest("edited"),
+      "src/mode.ts": `export const mode = "broken 0";`,
+      "src/plugin.ts": recorder("edited", {
+        prelude: `import { mode } from "./mode";`,
+        body: `${counter(attempts)}
+    if (mode.startsWith("broken")) throw new Error(mode);`,
+      }),
+    });
     const { run, state, watch } = await setup({ retryDelay: "100 millis" });
     await run(loader => loader.discover);
     await run((_, manager) => manager.enableAll);
     await watch();
-    const part = join(paths.plugins, "edited", "src", "part.ts");
+    const mode = join(paths.plugins, "edited", "src", "mode.ts");
     // Five edits that do not fix it: the growing delay would now be 1.6 seconds.
     for (let round = 1; round <= 5; round++) {
       // oxlint-disable-next-line no-await-in-loop -- one failed attempt per edit, on purpose.
-      await writeFile(part, `export const part = ${";".repeat(round)};`);
+      await writeFile(mode, `export const mode = "broken ${round}";`);
       // oxlint-disable-next-line no-await-in-loop -- same.
       await eventually(() => Reflect.get(globalThis, attempts) === round + 1);
     }
-    await writeFile(part, `export const part = "fixed";`);
+    await writeFile(mode, `export const mode = "fixed";`);
     await eventually(async () => (await state("edited")) === "enabled", Date.now() + 800);
+  });
+
+  test("code its code keeps writing once it failed retries it with the growing delay", async () => {
+    const imports = "cacheImports";
+    await writePackage(join(paths.plugins, "caching"), {
+      "package.json": manifest("caching"),
+      "src/part.ts": `export const part = ;`,
+      "src/plugin.ts": recorder("caching", {
+        prelude: `${counter(imports)}
+import { writeFileSync } from "node:fs";
+setInterval(() => writeFileSync(new URL("../cache.js", import.meta.url), "export const at = " + Date.now() + ";"), 20);`,
+        body: `const { part } = yield* Effect.promise(() => import("./part"));\n    void part;`,
+      }),
+    });
+    const { run, watch } = await setup({ retryDelay: "100 millis", watchMaxWait: "100 millis" });
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    await watch();
+    await Bun.sleep(4000);
+    // 0, 100, 200, 400, 800, 1600 ms apart: about 7 imports, not one per retry delay (about 30).
+    const imported = Number(Reflect.get(globalThis, imports));
+    expect(imported >= 3 && imported <= 9).toBe(true);
   });
 
   test("a plugin disabled by hand while the watcher waits for the lock is not upgraded", async () => {
