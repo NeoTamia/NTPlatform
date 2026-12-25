@@ -50,7 +50,7 @@ import {
   Semaphore,
   Tracer,
 } from "effect";
-import { errorType } from "./error-type";
+import { errorType, withoutErrors } from "./error-type";
 import { MigrationFailed, MigrationLocked, PluginMigrator } from "./migrator";
 
 export type PluginState = "registered" | "migrating" | "enabling" | "enabled" | "waiting" | "disabled" | "failed";
@@ -183,7 +183,10 @@ export interface PluginManagerOptions<HostServices = never> {
    * ...). No plugin can provide a service the host already provides.
    */
   readonly services?: Context.Context<HostServices>;
-  /** Logger of each plugin. Defaults to JSON lines on the console. */
+  /**
+   * Logger of each plugin. Defaults to JSON lines on the console, where an `Error` among the
+   * fields, tagged or not, is written as `{ errorType }` (see `withoutErrors`).
+   */
   readonly logger?: (pluginId: string) => Logger;
   /** How long `enable` may run before the plugin fails. Defaults to 10 seconds. */
   readonly enableTimeout?: Duration.Input;
@@ -1253,6 +1256,8 @@ function holds(context: Context.Context<never>, key: string): boolean {
 
 function consoleLogger(pluginId: string): Logger {
   const write = (level: "info" | "warn" | "error") => (message: string, data?: Readonly<Record<string, unknown>>) =>
-    console[level](JSON.stringify({ time: new Date().toISOString(), level, plugin: pluginId, message, ...data }));
+    console[level](
+      JSON.stringify({ time: new Date().toISOString(), level, plugin: pluginId, message, ...withoutErrors(data) })
+    );
   return { info: write("info"), warn: write("warn"), error: write("error") };
 }

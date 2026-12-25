@@ -60,3 +60,28 @@ export function errorType(error: unknown): string {
   }
   return UNKNOWN_ERROR_TYPE;
 }
+
+/**
+ * Log fields as the host's default loggers write them: an `Error` among them, tagged or not, in an
+ * array or a plain object at any depth, becomes `{ errorType }`. Neither its message nor a tagged
+ * error's fields (which its `toJSON` would write) leave the host. Other values are kept as they are.
+ */
+export function withoutErrors<A>(value: A): A {
+  return strip(value, new Set()) as A;
+}
+
+function strip(value: unknown, seen: Set<unknown>): unknown {
+  if (typeof value !== "object" || value === null) return value;
+  try {
+    if (value instanceof Error) return { errorType: errorType(value) };
+    // A cycle is left to `JSON.stringify`, which reports it as it would without this.
+    if (seen.has(value)) return value;
+    seen.add(value);
+    if (Array.isArray(value)) return value.map(item => strip(item, seen));
+    const prototype: unknown = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null) return value;
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, strip(item, seen)]));
+  } catch {
+    return { errorType: UNKNOWN_ERROR_TYPE };
+  }
+}

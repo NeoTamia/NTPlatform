@@ -104,7 +104,7 @@ import {
   type ServiceConflict,
   UnknownPlugin,
 } from "../manager";
-import { errorType } from "../error-type";
+import { errorType, withoutErrors } from "../error-type";
 import {
   FileSystemError,
   ImportFailed,
@@ -1624,7 +1624,13 @@ function isWithin(path: string, directory: string): boolean {
 
 const writeLog = (level: "info" | "warn" | "error") => (message: string, data?: Readonly<Record<string, unknown>>) =>
   console[level](
-    JSON.stringify({ time: new Date().toISOString(), level, component: "plugin-loader", message, ...data })
+    JSON.stringify({
+      time: new Date().toISOString(),
+      level,
+      component: "plugin-loader",
+      message,
+      ...withoutErrors(data),
+    })
   );
 
 const consoleLogger: Logger = { info: writeLog("info"), warn: writeLog("warn"), error: writeLog("error") };

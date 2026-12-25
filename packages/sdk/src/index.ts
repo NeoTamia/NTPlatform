@@ -19,6 +19,9 @@ import { Context, Effect, type Scope } from "effect";
  * The type of a tagged error is its `_tag`, shown as is in the logs and the admin API: give it a
  * static name (`StoreUnreachable`), never one built from data. A tag longer than 48 characters, or
  * with a run of 8 digits or 12 capitals, shows as `Error`.
+ *
+ * The host's default logger writes an `Error` among the fields, tagged or not and at any depth, as
+ * `{ errorType }`: neither its message nor a tagged error's fields are written.
  */
 export interface Logger {
   info(message: string, data?: Readonly<Record<string, unknown>>): void;
