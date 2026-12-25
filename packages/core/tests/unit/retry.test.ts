@@ -180,6 +180,19 @@ describe("periodic retry", () => {
     );
   });
 
+  test("retries again once a plugin is enabled by hand after a stop", async () => {
+    const { state: lock, migrator } = lockable();
+    await withRetry(migrator, manager =>
+      Effect.gen(function* () {
+        yield* manager.disableAll;
+        yield* manager.enable("notes");
+        expect(lock.runs).toBe(2);
+        yield* TestClock.adjust("30 seconds");
+        expect(lock.runs).toBe(3);
+      })
+    );
+  });
+
   test("does nothing once the manager is closed", async () => {
     const { state: lock, migrator } = lockable();
     await withRetry(migrator, manager =>

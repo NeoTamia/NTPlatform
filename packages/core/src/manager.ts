@@ -249,15 +249,15 @@ export interface PluginManagerShape {
    * Enables again the plugins that failed for a reason that may pass (`interrupted`, `locked`,
    * `pending`), then the plugins waiting for them, and returns the ids it tried. A plugin disabled
    * explicitly is never retried, nor one whose migrations still run, and nothing else is enabled.
-   * After `disableAll`, it does nothing until `enableAll` runs: a retry never restarts a plugin
-   * while the host stops. When no plugin is due, it returns at
+   * After `disableAll`, it does nothing until `enableAll` or `enable` runs: a retry never restarts
+   * a plugin while the host stops. When no plugin is due, it returns at
    * once, without waiting for the operation that runs. Once the manager is closed it does nothing.
    * `retryFailedPlugins` calls it periodically.
    */
   readonly retryFailed: (options?: RetryFailedOptions) => Effect.Effect<readonly string[]>;
   /**
    * Stops every plugin, dependents first, without recording it as an explicit disable. Until the
-   * next `enableAll`, `retryFailed` starts nothing.
+   * next `enableAll` or `enable`, `retryFailed` starts nothing.
    */
   readonly disableAll: Effect.Effect<void>;
   /**
@@ -363,7 +363,7 @@ export const makePluginManager = <HostServices = never>(
     /** Milliseconds on the monotonic clock: a wall-clock change does not age or rejuvenate failures. */
     const elapsedMillis = () => Number(clock.monotonicTimeNanosUnsafe() / 1_000_000n);
     let closed = false;
-    /** Set by `disableAll`, cleared by `enableAll`: `retryFailed` starts nothing in between. */
+    /** Set by `disableAll`, cleared by `enableAll` or `enable`: `retryFailed` starts nothing in between. */
     let stopping = false;
 
     /**
@@ -915,6 +915,8 @@ export const makePluginManager = <HostServices = never>(
         serialized(op =>
           Effect.gen(function* () {
             const entry = yield* find(id);
+            // Starting a plugin by hand means the host runs again.
+            stopping = false;
             yield* enableEntry(entry, op);
             yield* startWaiting(op);
             return toStatus(entry);
