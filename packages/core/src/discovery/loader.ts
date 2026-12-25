@@ -49,7 +49,7 @@
  *
  * @module
  */
-import { join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import type { Logger, PluginDefinition } from "@neotamia/ntplatform-sdk";
 import { declaresPlugin, decodePluginPackage } from "@neotamia/ntplatform-sdk/manifest";
 import {
@@ -321,6 +321,26 @@ export const makePluginLoader = (
       });
     };
 
+    /** Forgets what `path` failed with: it loaded, or no longer declares a back-end plugin. */
+    const forget = (path: string) => {
+      failures.delete(path);
+      attempts.delete(path);
+      backoff.delete(path);
+    };
+
+    /**
+     * After a listing of `source` that worked: forgets the failure of the source itself, and those
+     * of its `@scope` directories that this listing read. A scope has no package of its own, so
+     * nothing else would ever clear them.
+     */
+    const forgetListed = (source: string, problems: readonly LoadFailure[]) => {
+      const failing = new Set(problems.map(problem => problem.path));
+      for (const path of failures.keys()) {
+        const scope = dirname(path) === source && basename(path).startsWith("@");
+        if ((path === source || scope) && !failing.has(path)) failures.delete(path);
+      }
+    };
+
     /** Released once a release that outlived the manager's timeout had time to finish. */
     const retire = (module: LoadedModule): Effect.Effect<void> =>
       Effect.gen(function* () {
@@ -546,7 +566,11 @@ export const makePluginLoader = (
         (read, before) =>
           Effect.gen(function* () {
             const candidate = yield* readCandidate(path);
-            if (Option.isNone(candidate)) return Option.none();
+            if (Option.isNone(candidate)) {
+              // A dashboard-only package now, or no plugin at all: what it failed with is over.
+              forget(path);
+              return Option.none();
+            }
             const { id, root } = candidate.value;
             const registered = Option.isSome(yield* Effect.option(manager.status(id)));
             if (registered || installed.has(id)) return yield* new DuplicatePlugin({ id });
@@ -860,6 +884,7 @@ export const makePluginLoader = (
           failed.push({ path: source.path, error: listed.failure });
           continue;
         }
+        forgetListed(source.path, listed.success.problems);
         failed.push(...listed.success.problems);
         for (const path of listed.success.paths) {
           // The same package can be both in the directory and a dependency of the host, and a
@@ -960,6 +985,7 @@ export const makePluginLoader = (
           ? yield* Effect.result(listDirectory(directory))
           : Result.succeed<{ readonly paths: string[]; readonly problems: LoadFailure[] }>({ paths: [], problems: [] });
         if (Result.isFailure(listed)) return report({ path: directory, error: listed.failure }, { quiet: true });
+        forgetListed(directory, listed.success.problems);
         listed.success.problems.forEach(problem => report(problem, { quiet: true }));
         const present = new Set(listed.success.paths);
         const rescan = changes.includes("");
