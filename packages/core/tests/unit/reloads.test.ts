@@ -865,6 +865,34 @@ setInterval(() => {
     await eventually(async () => (await state("ticking")) === "enabled");
   });
 
+  test("a start outside the loader ends the failures that were said once", async () => {
+    const fails = "outsideFails";
+    Reflect.set(globalThis, fails, true);
+    await pluginPackage(join(paths.plugins, "outside"), "outside", {
+      body: `if (Reflect.get(globalThis, "${fails}")) throw new Error("not now");`,
+    });
+    const { logs, run, state, watch } = await setup({ retryDelay: "50 millis" });
+    const said = () => logs.filter(log => log.message === "plugin upgraded but did not start").length;
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    await watch();
+    await codeFile("outside", "one");
+    await eventually(() => said() === 1);
+    await codeFile("outside", "two");
+    await Bun.sleep(300);
+    expect(said()).toBe(1);
+    // An admin starts it, then it fails again outside the loader: a new run of failures.
+    Reflect.set(globalThis, fails, false);
+    await run((_, manager) => manager.enable("outside"));
+    expect(await state("outside")).toBe("enabled");
+    Reflect.set(globalThis, fails, true);
+    await run((_, manager) => manager.disable("outside"));
+    await run((_, manager) => manager.enable("outside"));
+    expect(await state("outside")).toBe("failed");
+    await codeFile("outside", "three");
+    await eventually(() => said() === 2);
+  });
+
   test("a plugin disabled by hand is not started by a fix", async () => {
     await lazyBroken("lazy");
     const { run, state, watch } = await setup();
@@ -909,6 +937,9 @@ setInterval(() => {
     });
   }
 });
+
+/** Writes an empty module `src/<name>.ts` in a package of the plugins directory. */
+const codeFile = (id: string, name: string) => writeFile(join(paths.plugins, id, "src", `${name}.ts`), "export {};");
 
 /** Top-level code that counts the imports of a module in `globalThis[name]`. */
 const counter = (name: string) => `Reflect.set(globalThis, "${name}", (Reflect.get(globalThis, "${name}") ?? 0) + 1);`;

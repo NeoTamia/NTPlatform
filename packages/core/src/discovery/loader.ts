@@ -92,6 +92,7 @@ import {
 import {
   DuplicatePlugin,
   type InvalidPlugin,
+  type PluginFailure,
   PluginManager,
   type PluginStatus,
   ReplaceFailed,
@@ -297,6 +298,11 @@ interface Installed {
 interface Baseline {
   readonly digests: ReadonlyMap<string, string>;
   readonly existing: ReadonlySet<string>;
+  /**
+   * The failure it was taken after, as the manager holds it: each failure is a new object, so
+   * another start since (an admin's, the host's), whether it worked or not, makes it stale.
+   */
+  readonly failure: PluginFailure;
 }
 
 /** What the manifest tells about a package, before any of its code runs. */
@@ -324,8 +330,11 @@ export const makePluginLoader = (
     const held = new Map<string, string>();
     /** Modules of versions that stopped, released after `releaseDelay`. */
     const retiring = new Map<LoadedModule, Fiber.Fiber<void>>();
-    /** Plugins whose upgrades keep failing to start, said once: by plugin id. */
-    const failingToStart = new Set<string>();
+    /**
+     * Plugins whose upgrades keep failing to start, said once: the failure the last one left, by
+     * plugin id. Another failure before the next upgrade means the plugin was started meanwhile.
+     */
+    const failingToStart = new Map<string, PluginFailure>();
     /** Retries of upgrades held back by migrations, by plugin id. */
     const retries = new Map<string, Fiber.Fiber<void>>();
     /** Set once the loader's scope closed: no operation runs any more. */
@@ -734,28 +743,34 @@ export const makePluginLoader = (
     /**
      * Whether the plugin is `failed` for a reason the manager does not retry on its own (its
      * `enable` failed, timed out, broke its contract...; `RETRYABLE` ones are the manager's, and
-     * the loader's own migration retries): only new code can start it. One disabled
-     * by hand is `disabled`, not `failed`.
+     * the loader's own migration retries): only new code can start it. One disabled by hand is
+     * `disabled`, not `failed`. The failure as the manager holds it, or none.
      */
-    const failedToStart = (id: string): Effect.Effect<boolean> =>
+    const startFailure = (id: string): Effect.Effect<PluginFailure | undefined> =>
       Effect.map(Effect.option(manager.status(id)), status => {
-        if (Option.isNone(status) || status.value.state !== "failed") return false;
-        const reason = status.value.failure?.reason;
-        return reason !== undefined && !RETRYABLE.has(reason);
+        if (Option.isNone(status) || status.value.state !== "failed") return undefined;
+        const failure = status.value.failure;
+        return failure !== undefined && !RETRYABLE.has(failure.reason) ? failure : undefined;
       });
 
     /**
      * After the loader started a version: whether it failed to start, and if so the package as it
-     * is now, which `changedSinceStart` compares with. Kept only if that version still runs: an
-     * upgrade may have replaced it meanwhile (the watcher's `enable` runs outside the lock).
+     * is now, which `changedSinceStart` compares with. A version that started drops what an earlier
+     * failure recorded. Kept only if that version still runs: an upgrade may have replaced it
+     * meanwhile (the watcher's `enable` runs outside the lock).
      */
     const noteStart = (id: string): Effect.Effect<boolean> =>
       Effect.gen(function* () {
-        if (!(yield* failedToStart(id))) {
+        const failure = yield* startFailure(id);
+        const entry = installed.get(id);
+        if (failure === undefined) {
           failingToStart.delete(id);
+          if (entry?.failedStart !== undefined) {
+            const { failedStart: _, ...started } = entry;
+            installed.set(id, started);
+          }
           return false;
         }
-        const entry = installed.get(id);
         if (!entry) return true;
         const { root } = entry.package;
         const all = yield* files.listFiles(root);
@@ -767,8 +782,9 @@ export const makePluginLoader = (
           digests.set(file, yield* digestNow(file, root));
         }
         const now = installed.get(id);
-        if (now?.module === entry.module)
-          installed.set(id, { ...now, failedStart: { digests, existing: new Set(all) } });
+        if (now?.module === entry.module) {
+          installed.set(id, { ...now, failedStart: { digests, existing: new Set(all), failure } });
+        }
         return true;
       });
 
@@ -932,13 +948,15 @@ export const makePluginLoader = (
               // longer, as a version that fails to load does.
               if (yield* noteStart(id)) {
                 if (stale.length === 0) yield* backOff(path);
-                // Said once while it keeps failing; the manager logs each failure, with its cause.
-                if (!failingToStart.has(id)) {
-                  const status = yield* Effect.option(manager.status(id));
-                  const reason = Option.isSome(status) ? status.value.failure?.reason : undefined;
-                  log.warn("plugin upgraded but did not start", { plugin: id, path, reason });
-                  failingToStart.add(id);
+                // Said once while it keeps failing (the failure before this upgrade is the one the
+                // last upgrade left); the manager logs each failure, with its cause.
+                const failure = yield* startFailure(id);
+                const failedBefore = Option.isSome(previous) ? previous.value.failure : undefined;
+                const said = failingToStart.get(id);
+                if (said === undefined || said !== failedBefore) {
+                  log.warn("plugin upgraded but did not start", { plugin: id, path, reason: failure?.reason });
                 }
+                if (failure !== undefined) failingToStart.set(id, failure);
               } else {
                 if (stale.length === 0) backoff.delete(path);
                 log.info("plugin upgraded", { plugin: id, path });
@@ -1141,17 +1159,19 @@ export const makePluginLoader = (
      * A data file that only its code reads with `fs` does not count: its fix needs an `upgrade`
      * or an `enable`. Compared with the package
      * as the loader saw it once the start failed, so that what `enable` wrote before failing does
-     * not count; when someone else started it (the host's `enableAll`), with the package as it was
-     * before the load, and as the import left it.
+     * not count; when someone else started it (the host's `enableAll`, an admin's `enable`) or it
+     * started since, with the package as it was before the load, and as the import left it.
      */
     const changedSinceStart = (
       entry: Installed,
+      failure: PluginFailure,
       changed: readonly string[],
       rescan: boolean
     ): Effect.Effect<"edited" | "appeared" | undefined> =>
       Effect.gen(function* () {
         const { path, root } = entry.package;
-        const { digests: before, existing } = entry.failedStart ?? {
+        const baseline = entry.failedStart?.failure === failure ? entry.failedStart : undefined;
+        const { digests: before, existing } = baseline ?? {
           digests: entry.snapshot.before,
           existing: entry.snapshot.existing,
         };
@@ -1216,12 +1236,13 @@ export const makePluginLoader = (
     ): Effect.Effect<"none" | "short" | "growing" | undefined> =>
       Effect.gen(function* () {
         const { id, path } = entry.package;
-        const failing = yield* failedToStart(id);
-        if (failing && entry.retry === undefined) {
+        const failure = yield* startFailure(id);
+        const failing = failure !== undefined;
+        if (failure !== undefined && entry.retry === undefined) {
           // Not the loaded snapshot: `enable` may have rewritten a module it read before failing.
           if (entry.stale === true && (yield* changedCode(entry, changed, rescan))) return "growing";
           if (yield* moved(path, entry.snapshot, changed, rescan)) return "short";
-          const why = yield* changedSinceStart(entry, changed, rescan);
+          const why = yield* changedSinceStart(entry, failure, changed, rescan);
           return why === undefined ? undefined : why === "edited" ? "short" : "growing";
         }
         // A failed upgrade: `worthRetrying` tells, as for a package that failed to load.
