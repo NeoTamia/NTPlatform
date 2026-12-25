@@ -62,11 +62,13 @@ function flag(name: string, fallback: boolean): boolean {
 }
 
 /**
- * Plugins are denied by default, as the loader does. Outside production, a plugins directory with
- * no allowlist set trusts that directory, and it is watched: the development defaults.
+ * Plugins are denied by default, as the loader does. When NODE_ENV is `development` or `test`, a
+ * plugins directory with no allowlist set trusts that directory, and it is watched: the
+ * development defaults. Any other NODE_ENV, or none, gets the production ones.
  */
 function loadPluginsEnv(): PluginsEnv {
-  const production = process.env.NODE_ENV === "production";
+  // Only an explicit development or test environment: a host with no NODE_ENV is not one.
+  const development = process.env.NODE_ENV === "development" || process.env.NODE_ENV === "test";
   const configured = process.env.PLUGINS_DIR?.trim();
   // Relative to the working directory: apps/api under `bun run dev`.
   const directory = configured ? resolve(configured) : undefined;
@@ -74,13 +76,13 @@ function loadPluginsEnv(): PluginsEnv {
   const paths = list("PLUGINS_ALLOW_PATHS")?.map(path => resolve(path));
   const invalid = ids?.find(id => !isPluginId(id));
   if (invalid !== undefined) throw new Error(`PLUGINS_ALLOW_IDS contains an invalid plugin id: ${invalid}`);
-  const trustDirectory = !production && ids === undefined && paths === undefined && directory !== undefined;
+  const trustDirectory = development && ids === undefined && paths === undefined && directory !== undefined;
   const retrySeconds = Number(process.env.PLUGINS_RETRY_SECONDS?.trim() || "30");
   if (!Number.isFinite(retrySeconds) || retrySeconds <= 0) throw new Error("PLUGINS_RETRY_SECONDS must be positive");
   return {
     directory,
     allow: { ids: ids ?? [], paths: trustDirectory ? [directory] : (paths ?? []) },
-    watch: flag("PLUGINS_WATCH", !production),
+    watch: flag("PLUGINS_WATCH", development),
     retrySeconds,
   };
 }

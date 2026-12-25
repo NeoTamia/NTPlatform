@@ -87,6 +87,11 @@ describe("API environment", () => {
     });
   });
 
+  test("denies every plugin and does not watch by default without NODE_ENV", async () => {
+    setEnv({ PLUGINS_DIR: "/srv/plugins" });
+    expect((await loadApiEnv()).plugins).toMatchObject({ allow: { ids: [], paths: [] }, watch: false });
+  });
+
   test("denies every plugin and does not watch by default in production", async () => {
     setEnv({ NODE_ENV: "production", PLUGINS_DIR: "/app/plugins" });
     expect((await loadApiEnv()).plugins).toMatchObject({
