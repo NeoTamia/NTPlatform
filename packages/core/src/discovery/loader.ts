@@ -160,6 +160,12 @@ export interface LoadFailure {
   readonly error: InstallError | UpgradeError | FileSystemError;
 }
 
+/** A failure as `failures` keeps it. */
+export interface RecordedLoadFailure extends LoadFailure {
+  /** When the package started failing with this kind of error: a retry that fails alike keeps it. */
+  readonly since: Date;
+}
+
 export interface DiscoveryReport {
   /** Plugins registered by this discovery, in the `registered` state. */
   readonly installed: readonly PluginStatus[];
@@ -184,7 +190,7 @@ export interface PluginLoaderShape {
   readonly uninstall: (id: string) => Effect.Effect<void, UnknownPlugin>;
   readonly packages: Effect.Effect<readonly InstalledPackage[]>;
   /** The last failure of each package path that failed and has not loaded since. */
-  readonly failures: Effect.Effect<readonly LoadFailure[]>;
+  readonly failures: Effect.Effect<readonly RecordedLoadFailure[]>;
   /**
    * Watches the plugins directory until the scope closes: a new package is installed, a package
    * whose loaded files changed is upgraded, a removed one uninstalled. Does nothing without a
@@ -258,7 +264,7 @@ export const makePluginLoader = (
     const modules = yield* ModuleImporter;
     const log = options.logger ?? consoleLogger;
     const installed = new Map<string, Installed>();
-    const failures = new Map<string, LoadFailure>();
+    const failures = new Map<string, RecordedLoadFailure>();
     /** What the last failed attempt read, for each package path that is not installed. */
     const attempts = new Map<string, Snapshot>();
     /** Failed attempts in a row, and when the last one ended, for each package path. */
@@ -303,8 +309,9 @@ export const makePluginLoader = (
      */
     const report = (failure: LoadFailure, { quiet = false } = {}) => {
       const { path, error } = failure;
-      const repeated = failures.get(path)?.error.name === error.name;
-      failures.set(path, failure);
+      const previous = failures.get(path);
+      const repeated = previous?.error.name === error.name;
+      failures.set(path, { ...failure, since: repeated ? previous.since : new Date() });
       if (quiet && repeated) return;
       log.warn("plugin not loaded", {
         path,
