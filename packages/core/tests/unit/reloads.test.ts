@@ -857,3 +857,76 @@ describe("a plugin whose lazy import fails in enable (#13)", () => {
     });
   }
 });
+
+/** Top-level code that counts the imports of a module in `globalThis[name]`. */
+const counter = (name: string) => `Reflect.set(globalThis, "${name}", (Reflect.get(globalThis, "${name}") ?? 0) + 1);`;
+
+describe("what does not retry a plugin that failed to start (#13)", () => {
+  test("a failure the manager retries itself, such as another host's migrations", async () => {
+    const imports = "lockedImports";
+    const locked: PluginMigratorShape = {
+      migrate: ({ pluginId }) => Effect.fail(new MigrationLocked({ pluginId, waited: Duration.millis(10) })),
+    };
+    await writePackage(join(paths.plugins, "notes"), {
+      "package.json": manifest("notes"),
+      "src/plugin.ts": migrating("started", join(paths.tmp, "migrations"), counter(imports)),
+    });
+    const { run, state, watch } = await setup({}, { migrator: locked });
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    expect(await run((_, manager) => manager.status("notes"))).toMatchObject({ failure: { reason: "locked" } });
+    await watch();
+    await writeFile(join(paths.plugins, "notes", "extra.json"), "{}");
+    await Bun.sleep(400);
+    expect(Reflect.get(globalThis, imports)).toBe(1);
+    expect(await state("notes")).toBe("failed");
+  });
+
+  test("a loadable file its import created", async () => {
+    const imports = "generatedImports";
+    await writePackage(join(paths.plugins, "generator"), {
+      "package.json": manifest("generator"),
+      "src/part.ts": `export const part = ;`,
+      "src/plugin.ts": recorder("generator", {
+        prelude: `${counter(imports)}
+import { writeFileSync } from "node:fs";
+writeFileSync(new URL("../generated.json", import.meta.url), "{}");`,
+        body: `const { part } = yield* Effect.promise(() => import("./part"));\n    void part;`,
+      }),
+    });
+    const { run, watch } = await setup();
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    await watch();
+    // Started by the host, so compared with what the import left.
+    await writeFile(join(paths.plugins, "generator", "generated.json"), "{}");
+    await Bun.sleep(400);
+    expect(Reflect.get(globalThis, imports)).toBe(1);
+  });
+
+  test("a file a failed upgrade recorded, which worthRetrying judges alone", async () => {
+    const imports = "markedImports";
+    await writePackage(join(paths.plugins, "marked"), {
+      "package.json": manifest("marked"),
+      "src/part.ts": `export const part = ;`,
+      "src/plugin.ts": recorder("marked", {
+        prelude: `${counter(imports)}
+import { existsSync } from "node:fs";
+if (existsSync(new URL("../broken.txt", import.meta.url))) throw new Error("marked broken");`,
+        body: `const { part } = yield* Effect.promise(() => import("./part"));\n    void part;`,
+      }),
+    });
+    const { run, watch } = await setup();
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    await watch();
+    // A new file retries it, and that upgrade fails to load.
+    await writeFile(join(paths.plugins, "marked", "broken.txt"), "yes");
+    await eventually(async () => (await run(loader => loader.failures)).length === 1);
+    expect(Reflect.get(globalThis, imports)).toBe(2);
+    // Written again as the failed upgrade read it: nothing to retry.
+    await writeFile(join(paths.plugins, "marked", "broken.txt"), "yes");
+    await Bun.sleep(400);
+    expect(Reflect.get(globalThis, imports)).toBe(2);
+  });
+});
