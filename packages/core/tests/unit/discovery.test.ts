@@ -3,6 +3,7 @@ import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { FileSystemError } from "@neotamia/ntplatform-core/discovery";
 import { Effect } from "effect";
+import { TestClock } from "effect/testing";
 import {
   manifest,
   paths,
@@ -133,27 +134,30 @@ describe("discovery", () => {
     expect(JSON.stringify(logs)).not.toContain("secret detail");
   });
 
-  test("dates a failure from its first occurrence, until the package fails another way", async () => {
+  test("dates a failure with the Clock, from its first occurrence until the package fails another way", async () => {
     const path = join(paths.plugins, "flaky");
     await writePackage(path, { "package.json": manifest("flaky"), "src/plugin.ts": "throw new Error();" });
     const { run } = await setup();
-    const before = Date.now();
-    await run(loader => loader.discover);
-    const [first] = await run(loader => loader.failures);
-    expect(first?.error.name).toBe("ImportFailed");
-    expect(first?.since.getTime()).toBeGreaterThanOrEqual(before);
-
-    await Bun.sleep(5);
-    await run(loader => loader.discover);
-    const [again] = await run(loader => loader.failures);
-    expect(again?.since).toEqual(first?.since ?? new Date(Number.NaN));
-
-    await writePackage(path, { "package.json": "{" });
-    await Bun.sleep(5);
-    await run(loader => loader.discover);
-    const [other] = await run(loader => loader.failures);
-    expect(other?.error.name).toBe("InvalidManifest");
-    expect(other?.since.getTime()).toBeGreaterThan(first?.since.getTime() ?? Number.POSITIVE_INFINITY);
+    const dates = await run(loader =>
+      Effect.gen(function* () {
+        const sinceNow = () =>
+          Effect.map(loader.failures, ([failure]) => [failure?.error.name, failure?.since.getTime()]);
+        yield* loader.discover;
+        const first = yield* sinceNow();
+        yield* TestClock.adjust("1 minute");
+        yield* loader.discover;
+        const again = yield* sinceNow();
+        yield* Effect.promise(() => writePackage(path, { "package.json": "{" }));
+        yield* TestClock.adjust("1 minute");
+        yield* loader.discover;
+        return [first, again, yield* sinceNow()];
+      }).pipe(Effect.provide(TestClock.layer()))
+    );
+    expect(dates).toEqual([
+      ["ImportFailed", 0],
+      ["ImportFailed", 0],
+      ["InvalidManifest", 120_000],
+    ]);
   });
 });
 

@@ -305,21 +305,22 @@ export const makePluginLoader = (
      * Records a failure and logs it, unless `quiet` and the same kind of failure is already
      * recorded for this path (a retry that fails again). Only the loader's own messages are logged,
      * and the class of an import's cause: the cause itself may carry anything, so it is kept in
-     * `failures` for the caller to show.
+     * `failures` for the caller to show. The date comes from the `Clock`, as the backoff's does.
      */
-    const report = (failure: LoadFailure, { quiet = false } = {}) => {
-      const { path, error } = failure;
-      const previous = failures.get(path);
-      const repeated = previous?.error.name === error.name;
-      failures.set(path, { ...failure, since: repeated ? previous.since : new Date() });
-      if (quiet && repeated) return;
-      log.warn("plugin not loaded", {
-        path,
-        error: error.name,
-        reason: error.message,
-        ...(error instanceof ImportFailed ? { cause: errorName(error.cause) } : {}),
+    const report = (failure: LoadFailure, { quiet = false } = {}): Effect.Effect<void> =>
+      Effect.map(Clock.currentTimeMillis, now => {
+        const { path, error } = failure;
+        const previous = failures.get(path);
+        const repeated = previous?.error.name === error.name;
+        failures.set(path, { ...failure, since: repeated ? previous.since : new Date(now) });
+        if (quiet && repeated) return;
+        log.warn("plugin not loaded", {
+          path,
+          error: error.name,
+          reason: error.message,
+          ...(error instanceof ImportFailed ? { cause: errorName(error.cause) } : {}),
+        });
       });
-    };
 
     /** Forgets what `path` failed with: it loaded, or no longer declares a back-end plugin. */
     const forget = (path: string) => {
@@ -657,7 +658,7 @@ export const makePluginLoader = (
               // It failed otherwise: `failures` says so, not the pending migrations any more.
               const path = pathOf();
               if (path !== undefined && failure !== undefined) {
-                report({
+                yield* report({
                   path,
                   error: new ReplaceFailed({
                     id,
@@ -677,7 +678,7 @@ export const makePluginLoader = (
             if (!(error instanceof ReplaceFailed) || (error.failure !== "locked" && error.failure !== "pending")) {
               // Another failure than the migrations': report it as an explicit upgrade would.
               const path = pathOf();
-              if (path !== undefined) report({ path, error });
+              if (path !== undefined) yield* report({ path, error });
               return;
             }
             target = error.current;
@@ -897,7 +898,7 @@ export const makePluginLoader = (
           else if (Option.isSome(added.success)) statuses.push(added.success.value);
         }
       }
-      failed.forEach(failure => report(failure));
+      yield* Effect.forEach(failed, failure => report(failure), { discard: true });
       log.info("plugins discovered", { installed: statuses.length, failed: failed.length });
       return { installed: statuses, failed };
     });
@@ -984,9 +985,9 @@ export const makePluginLoader = (
         const listed = exists
           ? yield* Effect.result(listDirectory(directory))
           : Result.succeed<{ readonly paths: string[]; readonly problems: LoadFailure[] }>({ paths: [], problems: [] });
-        if (Result.isFailure(listed)) return report({ path: directory, error: listed.failure }, { quiet: true });
+        if (Result.isFailure(listed)) return yield* report({ path: directory, error: listed.failure }, { quiet: true });
         forgetListed(directory, listed.success.problems);
-        listed.success.problems.forEach(problem => report(problem, { quiet: true }));
+        yield* Effect.forEach(listed.success.problems, problem => report(problem, { quiet: true }), { discard: true });
         const present = new Set(listed.success.paths);
         const rescan = changes.includes("");
         const absolute = [...new Set(changes)].map(change => join(directory, change));
@@ -1033,7 +1034,7 @@ export const makePluginLoader = (
                   })
                 )
               );
-              if (Result.isFailure(upgraded)) report({ path, error: upgraded.failure }, { quiet: true });
+              if (Result.isFailure(upgraded)) yield* report({ path, error: upgraded.failure }, { quiet: true });
               continue;
             }
           }
@@ -1068,7 +1069,7 @@ export const makePluginLoader = (
           }
           const added = yield* Effect.result(serialized(add(path)));
           if (Result.isFailure(added)) {
-            if (!installedThere(path, added.failure)) report({ path, error: added.failure }, { quiet: true });
+            if (!installedThere(path, added.failure)) yield* report({ path, error: added.failure }, { quiet: true });
           } else if (Option.isSome(added.success)) {
             yield* Effect.ignore(manager.enable(added.success.value.id));
           }
@@ -1220,19 +1221,17 @@ export const makePluginLoader = (
             install(resolve(path))
           )
         ).pipe(
+          // Already installed from this path (the watcher came first): not a failure of it.
           Effect.tapError(error =>
-            Effect.sync(() => {
-              // Already installed from this path (the watcher came first): not a failure of it.
-              if (!installedThere(resolve(path), error)) report({ path: resolve(path), error });
-            })
+            installedThere(resolve(path), error) ? Effect.void : report({ path: resolve(path), error })
           )
         ),
       upgrade: id =>
         serialized(upgrade(id)).pipe(
           Effect.tapError(error =>
-            Effect.sync(() => {
+            Effect.suspend(() => {
               const path = installed.get(id)?.package.path;
-              if (path !== undefined) report({ path, error });
+              return path === undefined ? Effect.void : report({ path, error });
             })
           )
         ),
