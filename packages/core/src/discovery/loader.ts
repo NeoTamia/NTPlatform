@@ -74,7 +74,7 @@
  * @module
  */
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import type { Logger, PluginDefinition } from "@neotamia/ntplatform-sdk";
+import { isPluginId, type Logger, type PluginDefinition } from "@neotamia/ntplatform-sdk";
 import { declaresPlugin, decodePluginPackage } from "@neotamia/ntplatform-sdk/manifest";
 import {
   Cause,
@@ -668,7 +668,11 @@ export const makePluginLoader = (
           Effect.mapError(error => invalid(`the default export is not a plugin definition: ${error.message}`)),
           Effect.filterOrFail(
             ({ id }) => id === candidate.id,
-            ({ id }) => invalid(`it exports plugin "${id}", package.json declares "${candidate.id}"`)
+            // The exported id is any string the module chose: quoted only when it is a plugin id.
+            ({ id }) =>
+              invalid(
+                `it exports ${isPluginId(id) ? `plugin "${id}"` : "another plugin"}, package.json declares "${candidate.id}"`
+              )
           ),
           Effect.tapError(() => module.release)
         );
