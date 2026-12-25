@@ -14,6 +14,44 @@ Dependencies live in named volumes rather than in the host checkout, so host and
 
 Concurrent API starts wait up to 60 seconds for the migration lock. Failed migrations roll back and prevent API startup. Compose restarts the failed API. The API database role needs schema migration privileges; use a separate deployment role in derived projects that require stricter privilege separation.
 
+## Plugins
+
+The API image ships the repository's plugins in `/app/plugins`, with their production dependencies
+only (the `api-plugins` stage), owned by root. The bundled API does not contain them: the loader
+imports them at runtime. The image trusts them by id (`PLUGINS_DIR=/app/plugins` and
+`PLUGINS_ALLOW_IDS=example` are set in the image; list your own plugins' ids there in a derived
+project). `PLUGINS_WATCH` is off in production, so a change of plugins means a restart.
+
+The allowlist is an OR: a package loads when its id is in `PLUGINS_ALLOW_IDS` or its real path is
+below one of `PLUGINS_ALLOW_PATHS`. That is why the image does not trust `/app/plugins` as a path: a
+directory mounted there would then be trusted as a whole, whatever ids are listed.
+
+To run other plugins, mount a directory over `/app/plugins` (read-only is enough), each package
+with its `node_modules` installed (`bun install --production` in the package), and list the ids to
+load:
+
+```yaml
+api:
+  volumes:
+    - ./plugins:/app/plugins:ro
+  environment:
+    PLUGINS_ALLOW_IDS: example,greeter
+```
+
+Only `example` and `greeter` load; any other package of the volume is refused before its code runs.
+An id is what a package claims to be, though: whoever can write to the volume can ship a package
+that claims one of them. To trust the whole volume instead, set `PLUGINS_ALLOW_PATHS: /app/plugins`.
+Whatever loads runs with the API's privileges.
+
+Stopping: on `SIGTERM` the API stops the watcher and the retries (waiting at most 5 seconds for
+them), then its plugins, within a 25 second deadline (`stop_grace_period` is 30 seconds). Plugin
+operations are never cut halfway, so one that holds the plugin manager at that moment (an admin
+`enable`, an install or an upgrade by the watcher, while the plugin's migrations run) keeps the
+plugins from stopping until it ends. Past the deadline the API exits with status 1 without having
+stopped them: their scopes do not close, but the migrations themselves are transactions, rolled
+back when the connection goes. Likewise, migrations that never end keep their plugin out of the
+automatic retries until the API restarts (logged once).
+
 ## Production
 
 1. Publish the API and web images with the OCI workflow. Pull requests build and scan without publishing. Publication requires successful format, lint, type and build checks.

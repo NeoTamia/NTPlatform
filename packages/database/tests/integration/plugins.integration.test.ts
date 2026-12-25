@@ -179,6 +179,38 @@ describe("plugin migrations", () => {
     }
   });
 
+  test("a migration that waits too long for a table another session uses fails as locked, and is retried", async () => {
+    await runPluginMigrations(databaseUrl, { pluginId: "notes", folder: migrationsOf("notes") });
+    // Another session reads the table the next migration alters, in a transaction left open.
+    const reader = await client.reserve();
+    await reader`begin`;
+    await reader`select * from plugin_notes.entries`;
+    try {
+      const run = runPluginMigrations(databaseUrl, {
+        pluginId: "notes",
+        folder: migrationsOf("notes-v2"),
+        timeout: "400 millis",
+      });
+      await expect(run).rejects.toMatchObject({ name: "LockWaitTimeout", lock: "table" });
+
+      const manager = await managerWith([notesV2(false)], { migrationTimeout: "400 millis" });
+      expect(await Effect.runPromise(manager.enable("notes"))).toMatchObject({
+        state: "failed",
+        failure: { reason: "locked" },
+      });
+      // Rolled back: the column is not there, and the migration is not recorded.
+      expect(await columnsOfNotes()).toEqual(["id", "body"]);
+      await reader`commit`;
+      expect(await Effect.runPromise(manager.retryFailed())).toEqual(["notes"]);
+      expect(await Effect.runPromise(manager.status("notes"))).toMatchObject({ state: "enabled" });
+      expect(await columnsOfNotes()).toEqual(["id", "body", "pinned"]);
+      await Effect.runPromise(manager.close);
+    } finally {
+      await reader`rollback`.catch(() => {});
+      reader.release();
+    }
+  });
+
   test("a migration fails when the connection holding its lock is lost", async () => {
     const run = runPluginMigrations(databaseUrl, {
       pluginId: "notes",

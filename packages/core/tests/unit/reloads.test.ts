@@ -240,6 +240,34 @@ describe("upgrades held back by migrations", () => {
     expect(await run(loader => loader.failures)).toEqual([]);
   });
 
+  test("a new version that a periodic retry started first is not started again, and leaves no failure", async () => {
+    const v1 = join(paths.tmp, "migrations-v1");
+    const v2 = join(paths.tmp, "migrations-v2");
+    const slow = migrator({ slowFolder: v2, millis: 300 });
+    await writePackage(join(paths.plugins, "notes"), {
+      "package.json": manifest("notes"),
+      "src/plugin.ts": migrating("v1 started", v1),
+    });
+    const { events, logs, run, state } = await setup(
+      { retryDelay: "600 millis" },
+      { migrator: slow.shape, migrationTimeout: "50 millis" }
+    );
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    await writeFile(join(paths.plugins, "notes", "src", "plugin.ts"), migrating("v2 started", v2));
+    await run(loader => Effect.flip(loader.upgrade("notes")));
+    // What `retryFailedPlugins` does on its checks, before the loader's first retry: nothing while
+    // the migrations run, then a start once they ended.
+    expect(await run((_, manager) => manager.retryFailed())).toEqual([]);
+    await eventually(async () => (await run((_, manager) => manager.retryFailed())).length > 0);
+    expect(await state("notes")).toBe("enabled");
+    // Past the loader's first retry: it saw the plugin running.
+    await Bun.sleep(800);
+    expect(count(events, "v2 started")).toBe(1);
+    expect(logs.some(log => log.message === "plugin upgrade retried")).toBe(false);
+    expect(await run(loader => loader.failures)).toEqual([]);
+  });
+
   test("retries an upgrade that another host's migrations held back", async () => {
     const v1 = join(paths.tmp, "migrations-v1");
     const v2 = join(paths.tmp, "migrations-v2");

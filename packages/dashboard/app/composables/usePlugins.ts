@@ -111,7 +111,7 @@ export function usePlugins(): PluginsState {
         toast.add({
           color: retried ? "neutral" : "error",
           icon: retried ? "i-lucide-rotate-cw" : "i-lucide-circle-alert",
-          title: retried ? `${next.name} will be retried at the next start` : `${next.name} failed to start`,
+          title: retried ? `${next.name} will be retried automatically` : `${next.name} failed to start`,
           ...(next.failure === undefined
             ? {}
             : { description: `${failureLabel(next.failure.reason)}: ${next.failure.message}` }),

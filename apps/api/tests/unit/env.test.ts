@@ -1,10 +1,22 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { loadApiEnv } from "@/env";
 
-const keys = ["DATABASE_URL", "ADMIN_TOKEN", "ADMIN_TOKEN_FILE", "CORS_ORIGINS", "NOOK_URL"] as const;
+const keys = [
+  "DATABASE_URL",
+  "ADMIN_TOKEN",
+  "ADMIN_TOKEN_FILE",
+  "CORS_ORIGINS",
+  "NOOK_URL",
+  "NODE_ENV",
+  "PLUGINS_DIR",
+  "PLUGINS_ALLOW_IDS",
+  "PLUGINS_ALLOW_PATHS",
+  "PLUGINS_WATCH",
+  "PLUGINS_RETRY_SECONDS",
+] as const;
 const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]));
 
 function setEnv(values: Partial<Record<(typeof keys)[number], string>>) {
@@ -53,5 +65,67 @@ describe("API environment", () => {
     expect(pattern.test("https://ntplatform.localhost")).toBe(false);
     expect(pattern.test("https://evil.example/https://web.ntplatform.localhost")).toBe(false);
     expect(pattern.test("http://web.ntplatform.localhost")).toBe(false);
+  });
+
+  test("discovers no plugin package without PLUGINS_DIR", async () => {
+    setEnv({ NODE_ENV: "development" });
+    expect((await loadApiEnv()).plugins).toEqual({
+      directory: undefined,
+      allow: { ids: [], paths: [] },
+      watch: true,
+      retrySeconds: 30,
+    });
+  });
+
+  test("trusts and watches the plugins directory by default outside production", async () => {
+    setEnv({ NODE_ENV: "development", PLUGINS_DIR: "../../plugins" });
+    const directory = resolve("../../plugins");
+    expect((await loadApiEnv()).plugins).toMatchObject({
+      directory,
+      allow: { ids: [], paths: [directory] },
+      watch: true,
+    });
+  });
+
+  test("denies every plugin and does not watch by default without NODE_ENV", async () => {
+    setEnv({ PLUGINS_DIR: "/srv/plugins" });
+    expect((await loadApiEnv()).plugins).toMatchObject({ allow: { ids: [], paths: [] }, watch: false });
+  });
+
+  test("denies every plugin and does not watch by default in production", async () => {
+    setEnv({ NODE_ENV: "production", PLUGINS_DIR: "/app/plugins" });
+    expect((await loadApiEnv()).plugins).toMatchObject({
+      directory: "/app/plugins",
+      allow: { ids: [], paths: [] },
+      watch: false,
+    });
+  });
+
+  test("reads the allowlist, the watch flag and the retry interval", async () => {
+    setEnv({
+      PLUGINS_DIR: "/srv/plugins",
+      PLUGINS_ALLOW_IDS: "example, greeter",
+      PLUGINS_ALLOW_PATHS: "/srv/plugins/trusted",
+      PLUGINS_WATCH: "false",
+      PLUGINS_RETRY_SECONDS: "5",
+    });
+    expect((await loadApiEnv()).plugins).toEqual({
+      directory: "/srv/plugins",
+      allow: { ids: ["example", "greeter"], paths: ["/srv/plugins/trusted"] },
+      watch: false,
+      retrySeconds: 5,
+    });
+    // Set but empty: nothing is trusted, not even the directory.
+    setEnv({ NODE_ENV: "development", PLUGINS_DIR: "/srv/plugins", PLUGINS_ALLOW_IDS: "" });
+    expect((await loadApiEnv()).plugins.allow).toEqual({ ids: [], paths: [] });
+  });
+
+  test("rejects an invalid plugin id, watch flag or retry interval", async () => {
+    setEnv({ PLUGINS_ALLOW_IDS: "Not An Id" });
+    await expect(loadApiEnv()).rejects.toThrow("PLUGINS_ALLOW_IDS contains an invalid plugin id: Not An Id");
+    setEnv({ PLUGINS_WATCH: "maybe" });
+    await expect(loadApiEnv()).rejects.toThrow("PLUGINS_WATCH must be true or false");
+    setEnv({ PLUGINS_RETRY_SECONDS: "0.5" });
+    await expect(loadApiEnv()).rejects.toThrow("PLUGINS_RETRY_SECONDS must be at least 1");
   });
 });

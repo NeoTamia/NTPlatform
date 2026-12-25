@@ -126,12 +126,12 @@ describe("plugin status", () => {
       expect(isPluginTransient(status(state))).toBe(true);
     expect(isPluginTransient(status("enabled"))).toBe(false);
     expect(isPluginTransient(status("failed", { reason: "error", message: "boom" }))).toBe(false);
-    // Retried at the next start, not sooner: nothing to poll for.
-    expect(isPluginTransient(status("failed", { reason: "locked", message: "held" }))).toBe(false);
-    expect(isPluginTransient(status("failed", { reason: "pending", message: "slow" }))).toBe(false);
+    // The host retries these on its own: polled to show the outcome.
+    expect(isPluginTransient(status("failed", { reason: "locked", message: "held" }))).toBe(true);
+    expect(isPluginTransient(status("failed", { reason: "pending", message: "slow" }))).toBe(true);
   });
 
-  test("offers both actions for a failure retried at the next start", () => {
+  test("offers both actions for a failure retried automatically", () => {
     expect(pluginActionsFor(status("failed", { reason: "locked", message: "held" }))).toEqual(["enable", "disable"]);
     expect(pluginActionsFor(status("failed", { reason: "interrupted", message: "x" }))).toEqual(["enable", "disable"]);
     expect(pluginActionsFor(status("failed", { reason: "error", message: "boom" }))).toEqual(["enable"]);

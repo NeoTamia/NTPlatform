@@ -32,7 +32,7 @@ services:
       POSTGRES_PASSWORD: app
       POSTGRES_USER: app
     ports:
-      - "${POSTGRES_HOST_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
     volumes:
       - postgres-data:/var/lib/postgresql
       - ./deploy/postgres/init-test-database.sql:/docker-entrypoint-initdb.d/10-create-test-database.sql:ro
@@ -61,8 +61,10 @@ services:
       DATABASE_URL: postgres://app:app@postgres:5432/app
       ADMIN_TOKEN: ${ADMIN_TOKEN:-}
       NODE_ENV: development
+      # Trusted and watched by default in development (see .env.example).
+      PLUGINS_DIR: /workspace/plugins
     ports:
-      - "${API_HOST_PORT:-8080}:8080"
+      - "127.0.0.1:${API_HOST_PORT:-8080}:8080"
     depends_on:
       deps:
         condition: service_completed_successfully
@@ -86,7 +88,7 @@ services:
       # Development only: `nuxt dev` sends it to the API as a bearer token (see .env.example).
       NUXT_PUBLIC_ADMIN_TOKEN: ${NUXT_PUBLIC_ADMIN_TOKEN:-}
     ports:
-      - "${WEB_HOST_PORT:-3000}:3000"
+      - "127.0.0.1:${WEB_HOST_PORT:-3000}:3000"
     depends_on:
       api:
         condition: service_healthy

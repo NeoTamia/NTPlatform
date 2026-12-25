@@ -16,7 +16,6 @@
     "@neotamia/ntplatform-core": "workspace:*",
     "@neotamia/ntplatform-database": "workspace:*",
     "@neotamia/ntplatform-http": "workspace:*",
-    "@neotamia/ntplatform-plugin-example": "workspace:*",
     "@neotamia/ntplatform-sdk": "workspace:*",
     "drizzle-orm": "catalog:",
     "effect": "catalog:",

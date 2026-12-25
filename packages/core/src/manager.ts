@@ -54,7 +54,10 @@ export type FailureReason =
   | "error"
   /** `enable` did not finish within `enableTimeout`. */
   | "timeout"
-  /** The caller was interrupted while `enable` or the migrations were running. `enableAll` retries it. */
+  /**
+   * The caller was interrupted while `enable` or the migrations were running. `enableAll` and
+   * `retryFailed` retry it.
+   */
   | "interrupted"
   /** `enable` did not return a `Context` with every service the plugin lists in `provides`. */
   | "contract"
@@ -62,15 +65,21 @@ export type FailureReason =
   | "cycle"
   /** The plugin's migrations failed, or the host has no migrator to run them. */
   | "migration"
-  /** Another host was still migrating the plugin when the wait for it ran out. `enableAll` retries it. */
+  /**
+   * Another host was still migrating the plugin when the wait for it ran out. `enableAll` and
+   * `retryFailed` retry it.
+   */
   | "locked"
   /**
    * The migrations outlived `migrationTimeout`. They are never interrupted and go on in the
-   * background; `enableAll` retries the plugin, which then waits for them.
+   * background; `enableAll` and `retryFailed` retry the plugin, which then waits for them.
    */
   | "pending";
 
-/** Failures that a later `enableAll` retries, because they say nothing about the plugin itself. */
+/**
+ * Failures that `enableAll` and `retryFailed` retry, because they say nothing about the plugin
+ * itself.
+ */
 const RETRYABLE: ReadonlySet<FailureReason> = new Set(["interrupted", "locked", "pending"]);
 
 export interface PluginFailure {
@@ -176,6 +185,28 @@ export interface PluginManagerOptions<HostServices = never> {
   readonly migrationTimeout?: Duration.Input;
 }
 
+export interface RetryFailedOptions {
+  /** Only these plugins. Defaults to every plugin. */
+  readonly ids?: readonly string[];
+  /**
+   * Only failures at least this old, so that a plugin someone else just tried again (an admin, a
+   * loader, another retry) is not tried twice in a row. Defaults to 0.
+   */
+  readonly olderThan?: Duration.Input;
+  /**
+   * Each retry of a plugin that fails again doubles `olderThan` for it, up to `max`, until it
+   * starts or is disabled. Without it, `olderThan` stays as it is.
+   */
+  readonly backoff?: { readonly max: Duration.Input };
+  /**
+   * How long a retried plugin's migrations may run before it fails as `pending` again; they go on
+   * in the background, and the next retry waits for them to end. It also bounds the migrator's
+   * wait for another host's lock (half of it, for the Drizzle migrator), so that a retry never
+   * holds the manager long. Defaults to 10 seconds, or the manager's `migrationTimeout` if shorter.
+   */
+  readonly migrationTimeout?: Duration.Input;
+}
+
 export interface PluginManagerShape {
   readonly list: Effect.Effect<readonly PluginStatus[]>;
   readonly status: (id: string) => Effect.Effect<PluginStatus, UnknownPlugin>;
@@ -214,7 +245,22 @@ export interface PluginManagerShape {
    * require them. Plugins that failed are skipped, except the ones whose enable was interrupted.
    */
   readonly enableAll: Effect.Effect<void>;
-  /** Stops every plugin, dependents first, without recording it as an explicit disable. */
+  /**
+   * Enables again the plugins that failed for a reason that may pass (`interrupted`, `locked`,
+   * `pending`), then the plugins waiting for them, and returns the ids it tried. A plugin disabled
+   * explicitly is never retried, nor one whose migrations still run on this host (logged once:
+   * migrations that never end keep the plugin out of the retries until the host restarts), and
+   * nothing else is enabled.
+   * After `disableAll`, it does nothing until `enableAll` or `enable` runs: a retry never restarts
+   * a plugin while the host stops. When no plugin is due, it returns at
+   * once, without waiting for the operation that runs. Once the manager is closed it does nothing.
+   * `retryFailedPlugins` calls it periodically.
+   */
+  readonly retryFailed: (options?: RetryFailedOptions) => Effect.Effect<readonly string[]>;
+  /**
+   * Stops every plugin, dependents first, without recording it as an explicit disable. Until the
+   * next `enableAll` or `enable`, `retryFailed` starts nothing.
+   */
   readonly disableAll: Effect.Effect<void>;
   /**
    * `disableAll`, waits for background releases, then refuses any further operation (they die).
@@ -243,6 +289,12 @@ interface Entry {
   /** False once disabled explicitly: `enableAll` and provider returns leave the plugin off. */
   wanted: boolean;
   failure?: PluginFailure;
+  /** When the plugin failed, by the manager's monotonic clock: `retryFailed` leaves recent failures. */
+  failedAt?: number;
+  /** Retries in a row that failed again, for `retryFailed`'s backoff. Reset once it runs or stops. */
+  retries?: number;
+  /** `retryFailed` logged that it leaves the plugin while its migrations run; cleared on a change. */
+  skipReported?: true;
   suspendedBy?: string;
   scope?: Scope.Closeable;
   provided?: Context.Context<never>;
@@ -266,6 +318,8 @@ interface Operation {
   readonly restore: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
   /** Set once the caller was interrupted: the remaining plugins are left as they are. */
   interrupted: boolean;
+  /** Replaces `migrationTimeout` for the migrations of this operation (a retry's). */
+  migrationTimeout?: Duration.Duration;
 }
 
 /** References of the host runtime that every plugin inherits. */
@@ -309,14 +363,23 @@ export const makePluginManager = <HostServices = never>(
     const migrationTimeout = Duration.fromInputUnsafe(options.migrationTimeout ?? "5 minutes");
     const logger = options.logger ?? consoleLogger;
     const migrator = yield* Effect.serviceOption(PluginMigrator);
+    const clock = yield* Clock.Clock;
+    /** Milliseconds on the monotonic clock: a wall-clock change does not age or rejuvenate failures. */
+    const elapsedMillis = () => Number(clock.monotonicTimeNanosUnsafe() / 1_000_000n);
     let closed = false;
+    /** Set by `disableAll`, cleared by `enableAll` or `enable`: `retryFailed` starts nothing in between. */
+    let stopping = false;
 
-    /** One operation at a time, never cancelled halfway (see the module documentation). */
-    const serialized = <A, E>(operation: (op: Operation) => Effect.Effect<A, E>): Effect.Effect<A, E> =>
+    /**
+     * One operation at a time, never cancelled halfway (see the module documentation). Once the
+     * manager is closed, the operation dies, or runs `whenClosed` instead.
+     */
+    const serialized = <A, E>(
+      operation: (op: Operation) => Effect.Effect<A, E>,
+      whenClosed: Effect.Effect<A, E> = Effect.die(new Error("The plugin manager is closed"))
+    ): Effect.Effect<A, E> =>
       lock.withPermits(1)(
-        Effect.uninterruptibleMask(restore =>
-          closed ? Effect.die(new Error("The plugin manager is closed")) : operation({ restore, interrupted: false })
-        )
+        Effect.uninterruptibleMask(restore => (closed ? whenClosed : operation({ restore, interrupted: false })))
       );
 
     /** Runs an effect with the host runtime only, never the caller's context. */
@@ -333,6 +396,9 @@ export const makePluginManager = <HostServices = never>(
     const requiredKeys = (entry: Entry) => requiredServices(entry).map(({ key }) => key);
     const missingServices = (entry: Entry) =>
       requiredKeys(entry).filter(key => !holds(hostServices, key) && enabledProvider(key) === undefined);
+    /** Whether this host still runs the plugin's migrations (possibly abandoned by a timeout). */
+    const migratingHere = (entry: Entry) =>
+      [...cleanups].some(cleanup => cleanup.migration && cleanup.pluginId === entry.definition.id);
     const dependentsOf = (provider: Entry) =>
       [...entries.values()].filter(entry => requiredKeys(entry).some(key => provides(provider, key)));
 
@@ -361,13 +427,17 @@ export const makePluginManager = <HostServices = never>(
       details: { failure?: PluginFailure; suspendedBy?: string } = {}
     ) => {
       entry.state = state;
+      if (state === "enabled" || state === "disabled" || state === "registered") delete entry.retries;
       delete entry.failure;
+      delete entry.failedAt;
+      delete entry.skipReported;
       delete entry.suspendedBy;
       Object.assign(entry, details);
     };
 
     const fail = (entry: Entry, reason: FailureReason, message: string) => {
       setState(entry, "failed", { failure: { reason, message } });
+      entry.failedAt = elapsedMillis();
       entry.log.error("plugin failed", { reason, error: message });
     };
 
@@ -497,7 +567,8 @@ export const makePluginManager = <HostServices = never>(
         const pluginId = entry.definition.id;
         // Once nobody waits for the outcome any more, the fiber itself reports it.
         const watch = { abandoned: false };
-        const migration = migrator.value.migrate({ pluginId, folder, timeout: migrationTimeout }).pipe(
+        const timeout = op.migrationTimeout ?? migrationTimeout;
+        const migration = migrator.value.migrate({ pluginId, folder, timeout }).pipe(
           Effect.onExit(exit =>
             Effect.sync(() => {
               if (!watch.abandoned) return;
@@ -511,9 +582,7 @@ export const makePluginManager = <HostServices = never>(
           )
         );
         const running = yield* startCleanup(entry, Effect.uninterruptible(migration), { migration: true });
-        const outcome = yield* op
-          .restore(Effect.timeoutOption(Fiber.await(running.fiber), migrationTimeout))
-          .pipe(Effect.exit);
+        const outcome = yield* op.restore(Effect.timeoutOption(Fiber.await(running.fiber), timeout)).pipe(Effect.exit);
         if (Exit.isFailure(outcome)) {
           watch.abandoned = true;
           op.interrupted = true;
@@ -522,7 +591,7 @@ export const makePluginManager = <HostServices = never>(
         }
         if (Option.isNone(outcome.value)) {
           watch.abandoned = true;
-          fail(entry, "pending", `migrations did not finish within ${Duration.format(migrationTimeout)}`);
+          fail(entry, "pending", `migrations did not finish within ${Duration.format(timeout)}`);
           return false;
         }
         return settleMigration(entry, outcome.value.value);
@@ -536,7 +605,7 @@ export const makePluginManager = <HostServices = never>(
       }
       const error = Cause.squash(exit.cause);
       if (error instanceof MigrationLocked) {
-        fail(entry, "locked", `${error.message} after ${Duration.format(error.waited)}; enableAll retries it`);
+        fail(entry, "locked", `${error.message} after ${Duration.format(error.waited)}; it is retried later`);
       } else {
         fail(entry, "migration", describe(error));
       }
@@ -851,6 +920,8 @@ export const makePluginManager = <HostServices = never>(
         serialized(op =>
           Effect.gen(function* () {
             const entry = yield* find(id);
+            // Starting a plugin by hand means the host runs again.
+            stopping = false;
             yield* enableEntry(entry, op);
             yield* startWaiting(op);
             return toStatus(entry);
@@ -865,6 +936,7 @@ export const makePluginManager = <HostServices = never>(
         ),
       enableAll: serialized(op =>
         Effect.gen(function* () {
+          stopping = false;
           const candidates = ordered().filter(
             entry =>
               entry.wanted && (entry.state !== "failed" || (entry.failure && RETRYABLE.has(entry.failure.reason)))
@@ -873,7 +945,63 @@ export const makePluginManager = <HostServices = never>(
           yield* startWaiting(op);
         })
       ),
-      disableAll: serialized(() => disableEverything),
+      retryFailed: (retry = {}) =>
+        Effect.suspend(() => {
+          const olderThan = Duration.toMillis(Duration.fromInputUnsafe(retry.olderThan ?? 0));
+          const maxDelay =
+            retry.backoff === undefined ? olderThan : Duration.toMillis(Duration.fromInputUnsafe(retry.backoff.max));
+          const ids = retry.ids === undefined ? undefined : new Set(retry.ids);
+          const delayOf = (entry: Entry) =>
+            retry.backoff === undefined || olderThan === 0
+              ? olderThan
+              : // Past 30 doublings the cap has long been reached; 2 ** 1024 would be Infinity.
+                Math.min(olderThan * 2 ** Math.min(entry.retries ?? 0, 30), maxDelay);
+          const dueButMigrating = (entry: Entry) =>
+            entry.wanted &&
+            entry.state === "failed" &&
+            entry.failure !== undefined &&
+            RETRYABLE.has(entry.failure.reason) &&
+            (ids === undefined || ids.has(entry.definition.id)) &&
+            elapsedMillis() - (entry.failedAt ?? 0) >= delayOf(entry);
+          // A retry while this host still migrates it would only start the same run again.
+          const due = (entry: Entry) => dueButMigrating(entry) && !migratingHere(entry);
+          for (const entry of entries.values()) {
+            if (entry.skipReported || !dueButMigrating(entry) || !migratingHere(entry)) continue;
+            // Said once: a run that never ends keeps the plugin out of the retries until a restart.
+            entry.skipReported = true;
+            entry.log.warn("plugin not retried while its migrations still run on this host");
+          }
+          // Checked again under the lock: the operation that runs may change the plugins.
+          if (closed || stopping || ![...entries.values()].some(due)) return Effect.succeed([]);
+          return serialized(
+            op =>
+              Effect.gen(function* () {
+                if (stopping) return [];
+                op.migrationTimeout =
+                  retry.migrationTimeout === undefined
+                    ? Duration.min(Duration.seconds(10), migrationTimeout)
+                    : Duration.fromInputUnsafe(retry.migrationTimeout);
+                const candidates = ordered().filter(due);
+                for (const entry of candidates) {
+                  entry.log.info("plugin retried", { reason: entry.failure?.reason });
+                  const retries = (entry.retries ?? 0) + 1;
+                  yield* enableEntry(entry, op);
+                  if (entry.state === "failed") entry.retries = retries;
+                }
+                yield* startWaiting(op);
+                return candidates.map(entry => entry.definition.id);
+              }),
+            Effect.succeed([])
+          );
+        }),
+      disableAll: serialized(() =>
+        Effect.andThen(
+          Effect.sync(() => {
+            stopping = true;
+          }),
+          disableEverything
+        )
+      ),
       close: lock.withPermits(1)(
         Effect.uninterruptible(
           Effect.suspend(() =>

@@ -7,6 +7,10 @@
   "exports": {
     ".": "./src/index.ts"
   },
+  "ntplatform": {
+    "id": "example",
+    "plugin": "./src/plugin.ts"
+  },
   "scripts": {
     "test:coverage": "bun test --coverage tests/unit",
     "test:unit": "bun test tests/unit",

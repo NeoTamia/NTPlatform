@@ -1,11 +1,13 @@
-import { createDatabase, runMigrations } from "@neotamia/ntplatform-database";
+import { createDatabase, makePluginDatabase, pluginMigratorLayer, runMigrations } from "@neotamia/ntplatform-database";
 import { log } from "@neotamia/ntplatform-http";
 import { sql } from "drizzle-orm";
+import { Duration } from "effect";
 import { loadApiEnv } from "./env";
 import { createHost, type Host } from "./host";
 
 const env = await loadApiEnv();
 if (!env.adminToken) log("warn", "admin.disabled");
+if (!env.plugins.directory) log("warn", "plugins.directory.unset");
 const { client, db } = createDatabase(env.databaseUrl);
 let host: Host | undefined;
 
@@ -16,6 +18,14 @@ try {
   host = await createHost({
     corsOrigins: env.corsOrigins,
     adminToken: env.adminToken,
+    discovery: {
+      ...(env.plugins.directory === undefined ? {} : { directory: env.plugins.directory }),
+      allow: env.plugins.allow,
+      watch: env.plugins.watch,
+    },
+    migrator: pluginMigratorLayer(env.databaseUrl),
+    database: makePluginDatabase(env.databaseUrl),
+    retryInterval: Duration.seconds(env.plugins.retrySeconds),
     isReady: async () => {
       try {
         await db.execute(sql`select 1`);

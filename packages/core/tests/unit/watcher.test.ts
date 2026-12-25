@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { mkdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { join, sep } from "node:path";
+import { FileSystemError } from "@neotamia/ntplatform-core/discovery";
 import { Effect } from "effect";
 import {
   eventually,
@@ -296,6 +297,43 @@ describe("watched directory", () => {
     // The new directory is the one watched now.
     await pluginPackage(join(paths.plugins, "later"));
     await eventually(async () => (await state("later")) === "enabled");
+  });
+
+  test("watches for a directory missing when it starts, and installs its packages once it appears", async () => {
+    await rm(paths.plugins, { recursive: true });
+    const { logs, state, watch } = await setup();
+    await watch();
+    expect(logs.some(log => log.message === "plugin directory missing, watching for it")).toBe(true);
+    await mkdir(paths.plugins);
+    await pluginPackage(join(paths.plugins, "late"));
+    await eventually(async () => (await state("late")) === "enabled");
+    expect(logs.map(log => log.message)).toContain("plugin watcher armed");
+    expect(logs.map(log => log.message)).not.toContain("plugin watcher armed again");
+  });
+
+  test("reports once a system watch it cannot set, and watches once it can", async () => {
+    await rm(paths.plugins, { recursive: true });
+    const refused = { now: true };
+    const { logs, state, watch } = await setup(
+      {},
+      {
+        files: shape => ({
+          ...shape,
+          watch: (directory, listener) =>
+            refused.now
+              ? Effect.fail(new FileSystemError({ path: directory, cause: new Error("ENOSPC") }))
+              : shape.watch(directory, listener),
+        }),
+      }
+    );
+    await watch();
+    await mkdir(paths.plugins);
+    // Several checks fail to set it; the failure is reported once.
+    await Bun.sleep(300);
+    expect(logs.filter(log => log.message === "plugin watcher could not be set")).toHaveLength(1);
+    refused.now = false;
+    await pluginPackage(join(paths.plugins, "late"));
+    await eventually(async () => (await state("late")) === "enabled");
   });
 
   test("watches a removed directory again once it is created again", async () => {

@@ -51,22 +51,23 @@ export function failureLabel(reason: FailureReason): string {
 }
 
 /**
- * Failures the host retries at its next start (`enableAll`), like the core's: not an error to fix.
- * Nothing retries them sooner, so the dashboard does not poll for them; the admin may enable the
- * plugin now or disable it.
+ * Failures the host retries on its own, like the core's (`retryFailedPlugins`, which the dashboard
+ * assumes the host runs): not an error to fix. The dashboard polls while a plugin is in one, to show the outcome;
+ * the admin may enable the plugin now or disable it.
  */
 export function isRetryableFailure(reason: FailureReason): boolean {
   return reason === "interrupted" || reason === "locked" || reason === "pending";
 }
 
 /** Statuses that change without an action: the dashboard polls while a plugin is in one. */
-export function isPluginTransient({ state }: PluginStatus): boolean {
+export function isPluginTransient({ state, failure }: PluginStatus): boolean {
+  if (state === "failed") return failure !== undefined && isRetryableFailure(failure.reason);
   return state === "enabling" || state === "migrating" || state === "waiting";
 }
 
 /**
- * Actions the Plugins page offers. A failure the host retries at its next start offers both: retry
- * now, or stop it from being retried.
+ * Actions the Plugins page offers. A failure the host retries on its own offers both: retry now,
+ * or stop it from being retried.
  */
 export function pluginActionsFor({ state, failure }: PluginStatus): readonly PluginAction[] {
   if (state === "failed" && failure !== undefined && isRetryableFailure(failure.reason)) return ["enable", "disable"];

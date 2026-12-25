@@ -9,8 +9,8 @@ export interface PollingOptions {
 }
 
 /**
- * Refreshes the plugin list while a plugin is `enabling`, `migrating` or `waiting`, since those
- * states change without any action. The delay backs off while nothing changes and starts over
+ * Refreshes the plugin list while a plugin is `enabling`, `migrating` or `waiting`, or failed for a
+ * reason the host retries on its own, since those states change without any action. The delay backs off while nothing changes and starts over
  * when a state does. Polling pauses while the page is hidden or the user may not read plugins, and
  * stops for good with the calling component (DashboardPage).
  */

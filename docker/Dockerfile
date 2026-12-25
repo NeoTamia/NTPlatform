@@ -29,9 +29,28 @@ RUN apt-get update \
 FROM workspace AS api-build
 RUN bun --filter @neotamia/ntplatform-api build
 
+# The plugins the image ships, with their production dependencies only. The bundled API does not
+# contain them: the loader imports them from PLUGINS_DIR at runtime. What only type checking reads
+# goes: declaration files, source maps, Effect's TypeScript sources, and TypeScript itself (a peer
+# of Elysia that nothing imports at runtime).
+FROM workspace AS api-plugins
+RUN rm -rf node_modules apps/*/node_modules packages/*/node_modules plugins/*/node_modules \
+    && bun install --frozen-lockfile --ignore-scripts --production --filter './plugins/*' \
+    && cd node_modules/.bun \
+    && rm -rf typescript@* @typescript+* bun-types@* @types+* effect@*/node_modules/effect/src \
+    && find . -type f \( -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' -o -name '*.map' \) -delete
+
 FROM runtime AS api
 COPY --from=api-build --chown=bun:bun /app/apps/api/dist ./dist
 COPY --from=api-build --chown=bun:bun /app/packages/database/migrations ./migrations
+# The workspace packages the plugins link to (the SDK) and the store their links point to. Owned by
+# root: the API reads the plugins' code and never writes it.
+COPY --from=api-plugins /app/node_modules ./node_modules
+COPY --from=api-plugins /app/packages/sdk ./packages/sdk
+COPY --from=api-plugins /app/plugins ./plugins
+# The image trusts the plugins it ships by id: a directory mounted over /app/plugins is not trusted
+# as a whole, only the ids listed (see deploy/README.md). List the ids of your own plugins here.
+ENV PLUGINS_DIR=/app/plugins PLUGINS_ALLOW_IDS=example
 USER bun
 EXPOSE 8080
 CMD ["bun", "dist/index.js"]

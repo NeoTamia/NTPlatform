@@ -188,7 +188,8 @@ export interface PluginLoaderShape {
   /**
    * Watches the plugins directory until the scope closes: a new package is installed, a package
    * whose loaded files changed is upgraded, a removed one uninstalled. Does nothing without a
-   * `directory`.
+   * `directory`. A directory that does not exist yet is logged and watched for: its packages are
+   * installed once it appears. Fails only when the system watch cannot be set.
    */
   readonly watch: Effect.Effect<void, FileSystemError, Scope.Scope>;
 }
@@ -601,18 +602,25 @@ export const makePluginLoader = (
             installed.set(id, rest);
           };
           for (let round = 1; round <= MIGRATION_RETRIES; round++) {
-            yield* Effect.sleep(Math.min(retryDelay * 2 ** (round - 1), MAX_RETRY_DELAY));
+            const delay = Math.min(retryDelay * 2 ** (round - 1), MAX_RETRY_DELAY);
+            yield* Effect.sleep(delay);
             if (closed || !installed.has(id)) return;
             if (target === "new") {
               // Only a plugin that still waits for those migrations: one disabled by hand stays so.
               const before = yield* Effect.option(manager.status(id));
+              if (Option.isSome(before) && before.value.state === "enabled") return settled();
               const waiting =
                 Option.isSome(before) && before.value.state === "failed" ? before.value.failure : undefined;
               if (waiting?.reason !== "locked" && waiting?.reason !== "pending") return;
               log.warn("plugin upgrade retried", { plugin: id, round });
-              const status = yield* serialized(manager.enable(id)).pipe(Effect.option);
+              // Under the manager's lock, and only if nobody (a periodic `retryFailedPlugins`, an
+              // admin) tried it again while this round waited: never twice in a row. Half the
+              // delay, since a timer may fire a little early.
+              const retried = yield* serialized(manager.retryFailed({ ids: [id], olderThan: delay / 2 }));
+              const status = yield* Effect.option(manager.status(id));
               if (Option.isNone(status)) return;
               if (status.value.state === "enabled") return settled();
+              if (retried.length === 0 && status.value.state !== "failed") return;
               const failure = status.value.state === "failed" ? status.value.failure : undefined;
               if (failure?.reason === "locked" || failure?.reason === "pending") continue;
               // It failed otherwise: `failures` says so, not the pending migrations any more.
@@ -1078,9 +1086,14 @@ export const makePluginLoader = (
       });
       yield* Effect.addFinalizer(() => disarm);
 
+      /** Whether a system watch was ever set, and whether the last attempt to set one failed. */
+      const arming = { done: false, failing: false };
       const identity = yield* files.identity(directory);
-      if (Option.isNone(identity)) return yield* new FileSystemError({ path: directory, cause: "missing" });
-      yield* arm(identity.value);
+      // Not there yet: the checks below set the watch once it appears, and rescan it.
+      if (Option.isSome(identity)) {
+        yield* arm(identity.value);
+        arming.done = true;
+      } else log.warn("plugin directory missing, watching for it", { directory });
 
       /**
        * A system watch follows the directory it was set on: renamed away or removed, it reports
@@ -1102,11 +1115,19 @@ export const makePluginLoader = (
           Queue.offerUnsafe(changes, "");
         }
         if (Option.isNone(now)) return;
-        const armedAgain = yield* Effect.result(arm(now.value));
-        if (Result.isSuccess(armedAgain)) {
-          log.info("plugin watcher armed again", { directory });
-          Queue.offerUnsafe(changes, "");
+        const set = yield* Effect.result(arm(now.value));
+        if (Result.isFailure(set)) {
+          // Tried again at each check (EACCES, ENOSPC...): reported once until it works.
+          if (!arming.failing) {
+            log.warn("plugin watcher could not be set", { directory, error: errorName(set.failure.cause) });
+          }
+          arming.failing = true;
+          return;
         }
+        log.info(arming.done ? "plugin watcher armed again" : "plugin watcher armed", { directory });
+        arming.done = true;
+        arming.failing = false;
+        Queue.offerUnsafe(changes, "");
       });
       yield* Effect.forkScoped(Effect.repeat(follow, Schedule.spaced(recheck)));
 

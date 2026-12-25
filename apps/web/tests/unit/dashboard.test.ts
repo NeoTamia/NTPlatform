@@ -466,7 +466,7 @@ describe("review follow-ups", () => {
     );
     const wrapper = await mountRoute("/plugins");
 
-    expect(stateOf(wrapper, "audit")).toBe("Retried at the next start");
+    expect(stateOf(wrapper, "audit")).toBe("Retried automatically");
     // Retry now, or stop it from being retried.
     expect(wrapper.find("button[aria-label='Enable Audit']").exists()).toBe(true);
     expect(wrapper.find("button[aria-label='Disable Audit']").exists()).toBe(true);
@@ -476,7 +476,7 @@ describe("review follow-ups", () => {
 
     await button(wrapper, "Enable Db").trigger("click");
     await flushPromises();
-    expect(toasts()).toContain("Db will be retried at the next start");
+    expect(toasts()).toContain("Db will be retried automatically");
     expect(toasts()).not.toContain("Db failed to start");
   });
 

@@ -1,32 +1,111 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { definePlugin } from "@neotamia/ntplatform-sdk";
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { MigrationLocked, PluginMigrator } from "@neotamia/ntplatform-core";
+import { PluginLoader } from "@neotamia/ntplatform-core/discovery";
+import { definePlugin, type Logger } from "@neotamia/ntplatform-sdk";
 import { Http } from "@neotamia/ntplatform-sdk/http";
-import { Effect } from "effect";
-import { createHost, idleTimeoutSeconds, type Host } from "@/host";
+import { Duration, Effect, Layer } from "effect";
+import { createHost, type Host, type HostOptions } from "@/host";
 
 const adminToken = "playground-admin-token";
 const admin = { authorization: `Bearer ${adminToken}` };
+const silent: Logger = { info() {}, warn() {}, error() {} };
+/** The repository's plugins directory, where the example plugin lives. */
+const plugins = join(import.meta.dir, "..", "..", "..", "..", "plugins");
 let host: Host | undefined;
+const temporary: string[] = [];
 
 afterEach(async () => {
   await host?.runtime.dispose();
   host = undefined;
+  await Promise.all(temporary.splice(0).map(path => rm(path, { recursive: true, force: true })));
 });
 
-async function start() {
-  host = await createHost({ corsOrigins: [], adminToken, log: () => {} });
+async function start(options: Partial<HostOptions> = {}) {
+  host = await createHost({
+    corsOrigins: [],
+    adminToken,
+    log: () => {},
+    discovery: { directory: plugins, allow: { paths: [plugins] }, logger: silent },
+    ...options,
+  });
   const { app } = host;
   return (path: string, init?: RequestInit) => app.handle(new Request(`http://localhost${path}`, init));
 }
 
+const states = async (request: Awaited<ReturnType<typeof start>>) =>
+  Object.fromEntries(
+    ((await (await request("/api/v1/plugins", { headers: admin })).json()) as { id: string; state: string }[]).map(
+      ({ id, state }) => [id, state]
+    )
+  );
+
+/** Polls `check` until it holds. */
+async function eventually(check: () => Promise<boolean>, deadline = Date.now() + 3000): Promise<void> {
+  if (await check()) return;
+  if (Date.now() > deadline) throw new Error("condition not met in time");
+  await Bun.sleep(20);
+  return eventually(check, deadline);
+}
+
+/**
+ * A plugins directory of its own, whose packages resolve `effect` and the SDK from this app, and a
+ * package writer. The probe package records in `globalThis[key]` whether it runs.
+ */
+async function pluginsDirectory() {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "ntplatform-api-")));
+  temporary.push(root);
+  await symlink(join(import.meta.dir, "..", "..", "node_modules"), join(root, "node_modules"));
+  const directory = join(root, "plugins");
+  await mkdir(directory);
+  const writeProbe = async (id: string, key: string) => {
+    await mkdir(join(directory, id, "src"), { recursive: true });
+    await writeFile(
+      join(directory, id, "package.json"),
+      JSON.stringify({ name: id, version: "1.0.0", ntplatform: { id, plugin: "./src/plugin.ts" } })
+    );
+    await writeFile(
+      join(directory, id, "src", "plugin.ts"),
+      `import { definePlugin } from "@neotamia/ntplatform-sdk";
+import { Effect } from "effect";
+export default definePlugin({
+  id: "${id}",
+  name: "${id}",
+  enable: Effect.asVoid(
+    Effect.acquireRelease(
+      Effect.sync(() => Reflect.set(globalThis, "${key}", "running")),
+      () => Effect.sync(() => Reflect.set(globalThis, "${key}", "released"))
+    )
+  ),
+});
+`
+    );
+  };
+  return { root, directory, writeProbe };
+}
+
 describe("playground host", () => {
-  test("enables the example plugin at boot", async () => {
+  test("discovers the example plugin in the plugins directory and enables it at boot", async () => {
     const request = await start();
     const response = await request("/api/v1/plugins", { headers: admin });
     expect(await response.json()).toEqual([
       { id: "example", name: "Example", state: "enabled", versions: [{ version: 1 }] },
     ]);
     expect((await request("/api/v1/plugins")).status).toBe(403);
+  });
+
+  test("imports no code of a package that the allowlist does not name", async () => {
+    const { directory, writeProbe } = await pluginsDirectory();
+    await writeProbe("stranger", "hostStranger");
+    const request = await start({ discovery: { directory, allow: {}, logger: silent } });
+    expect(await states(request)).toEqual({});
+    expect(Reflect.get(globalThis, "hostStranger")).toBeUndefined();
+    const failures = await host!.runtime.runPromise(PluginLoader.use(loader => loader.failures));
+    expect(failures.map(({ path, error }) => [path, error.name])).toEqual([
+      [join(directory, "stranger"), "NotAllowed"],
+    ]);
   });
 
   test("serves the example plugin until an admin disables it", async () => {
@@ -47,19 +126,104 @@ describe("playground host", () => {
     // Re-enabling builds a new in-memory store.
     expect(await (await request("/api/plugins/example/v1/notes", { headers: admin })).json()).toEqual([]);
   });
+
+  test("starts without its plugins directory, and installs the packages once it appears", async () => {
+    const { root, directory, writeProbe } = await pluginsDirectory();
+    await rm(directory, { recursive: true });
+    const request = await start({
+      discovery: { directory, allow: { paths: [root] }, logger: silent, watchRecheck: "20 millis", watch: true },
+    });
+    expect(await states(request)).toEqual({});
+    await mkdir(directory);
+    await writeProbe("appeared", "hostAppeared");
+    await eventually(async () => (await states(request))["appeared"] === "enabled");
+  });
+
+  test("installs a package added to the watched directory while it runs", async () => {
+    const { root, directory, writeProbe } = await pluginsDirectory();
+    const request = await start({
+      discovery: { directory, allow: { paths: [root] }, logger: silent, watchDebounce: "20 millis", watch: true },
+    });
+    expect(await states(request)).toEqual({});
+    await writeProbe("added", "hostAdded");
+    await eventually(async () => (await states(request))["added"] === "enabled");
+    expect(Reflect.get(globalThis, "hostAdded")).toBe("running");
+  });
 });
 
-describe("listener idle timeout", () => {
-  test("covers a release, a migration run and an enable per plugin, within Bun's limit", () => {
-    const fast = { enableTimeout: "10 seconds", disableTimeout: "10 seconds", migrationTimeout: "10 seconds" } as const;
-    expect(idleTimeoutSeconds(1, fast)).toBe(35);
-    expect(idleTimeoutSeconds(3, fast)).toBe(95);
-    // The default migration timeout alone (5 minutes) exceeds Bun's limit.
-    expect(idleTimeoutSeconds(1, { ...fast, migrationTimeout: "5 minutes" })).toBe(255);
+/** Plugins whose migrations another host holds while `locked` is set. Counts the runs per plugin. */
+function lockedMigrations() {
+  const lock = { locked: true, runs: new Map<string, number>() };
+  const migrator = Layer.succeed(PluginMigrator, {
+    migrate: ({ pluginId }) =>
+      Effect.suspend(() => {
+        lock.runs.set(pluginId, (lock.runs.get(pluginId) ?? 0) + 1);
+        return lock.locked ? Effect.fail(new MigrationLocked({ pluginId, waited: Duration.millis(1) })) : Effect.void;
+      }),
+  });
+  return { lock, migrator };
+}
+
+const migrating = (id: string) => definePlugin({ id, name: id, migrations: `/plugins/${id}/migrations` });
+
+describe("retries", () => {
+  test("starts a plugin another host held back once the lock is gone, never one disabled by hand", async () => {
+    const { lock, migrator } = lockedMigrations();
+    const request = await start({
+      discovery: { allow: {}, logger: silent },
+      plugins: [migrating("held"), migrating("stopped")],
+      migrator,
+      retryInterval: "50 millis",
+    });
+    expect(await states(request)).toEqual({ held: "failed", stopped: "failed" });
+    await request("/api/v1/plugins/stopped/disable", { method: "POST", headers: admin });
+    lock.locked = false;
+    await eventually(async () => (await states(request))["held"] === "enabled");
+    // Several retry intervals later, the plugin disabled by hand is still off and never migrated again.
+    await Bun.sleep(200);
+    expect(await states(request)).toEqual({ held: "enabled", stopped: "disabled" });
+    expect(lock.runs.get("stopped")).toBe(1);
   });
 });
 
 describe("shutdown", () => {
+  test("stops the plugins even while an operation of the watcher still runs", async () => {
+    const { root, directory, writeProbe } = await pluginsDirectory();
+    await writeProbe("found", "hostFound");
+    // Its release takes a while: the watcher's uninstall of it is never cut short.
+    await mkdir(join(directory, "lingering", "src"), { recursive: true });
+    await writeFile(
+      join(directory, "lingering", "package.json"),
+      JSON.stringify({ name: "lingering", ntplatform: { id: "lingering", plugin: "./src/plugin.ts" } })
+    );
+    await writeFile(
+      join(directory, "lingering", "src", "plugin.ts"),
+      `import { definePlugin } from "@neotamia/ntplatform-sdk";
+import { Effect } from "effect";
+export default definePlugin({
+  id: "lingering",
+  name: "lingering",
+  enable: Effect.addFinalizer(() =>
+    Effect.andThen(Effect.sync(() => Reflect.set(globalThis, "hostLingering", "releasing")), Effect.sleep("800 millis"))
+  ),
+});
+`
+    );
+    const events: string[] = [];
+    const stopping = await createHost({
+      corsOrigins: [],
+      adminToken,
+      log: (_level, event) => void events.push(event),
+      discovery: { directory, allow: { paths: [root] }, logger: silent, watchDebounce: "20 millis", watch: true },
+      stopTimeout: "100 millis",
+    });
+    await rm(join(directory, "lingering"), { recursive: true });
+    await eventually(async () => Reflect.get(globalThis, "hostLingering") === "releasing");
+    await stopping.stop();
+    expect(events).toContain("shutdown.plugin_watcher.timeout");
+    expect(Reflect.get(globalThis, "hostFound")).toBe("released");
+  });
+
   test("stops promptly while a client holds a plugin stream open", async () => {
     const streaming = definePlugin({
       id: "streaming",

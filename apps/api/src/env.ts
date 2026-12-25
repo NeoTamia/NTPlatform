@@ -1,3 +1,18 @@
+import { resolve } from "node:path";
+import { isPluginId } from "@neotamia/ntplatform-sdk";
+
+/** Where the API discovers plugin packages, and which ones it trusts. */
+export interface PluginsEnv {
+  /** Absolute path of the plugins directory; without one, no package is discovered. */
+  directory: string | undefined;
+  /** Plugin ids and absolute paths the host loads; anything else is refused. */
+  allow: { ids: string[]; paths: string[] };
+  /** Whether packages are installed, upgraded and uninstalled as the directory changes. */
+  watch: boolean;
+  /** Seconds between two retries of the plugins whose failure may pass (`locked`, `pending`...). */
+  retrySeconds: number;
+}
+
 export interface ApiEnv {
   host: string;
   port: number;
@@ -5,6 +20,7 @@ export interface ApiEnv {
   databaseUrl: string;
   /** Bearer token that grants every permission. Without it, the admin API denies every request. */
   adminToken: string | undefined;
+  plugins: PluginsEnv;
 }
 
 // A leading `*.` allows any subdomain depth, for example worktree-isolated
@@ -25,6 +41,50 @@ async function readSecret(name: string): Promise<string | undefined> {
   const file = process.env[`${name}_FILE`];
   if (!file) return undefined;
   return (await Bun.file(file).text()).trim();
+}
+
+/** A comma-separated list, or undefined when the variable is not set at all. */
+function list(name: string): string[] | undefined {
+  const value = process.env[name];
+  if (value === undefined) return undefined;
+  return value
+    .split(",")
+    .map(entry => entry.trim())
+    .filter(Boolean);
+}
+
+function flag(name: string, fallback: boolean): boolean {
+  const value = process.env[name]?.trim().toLowerCase();
+  if (value === undefined || value === "") return fallback;
+  if (["true", "1", "yes"].includes(value)) return true;
+  if (["false", "0", "no"].includes(value)) return false;
+  throw new Error(`${name} must be true or false`);
+}
+
+/**
+ * Plugins are denied by default, as the loader does. When NODE_ENV is `development` or `test`, a
+ * plugins directory with no allowlist set trusts that directory, and it is watched: the
+ * development defaults. Any other NODE_ENV, or none, gets the production ones.
+ */
+function loadPluginsEnv(): PluginsEnv {
+  // Only an explicit development or test environment: a host with no NODE_ENV is not one.
+  const development = process.env.NODE_ENV === "development" || process.env.NODE_ENV === "test";
+  const configured = process.env.PLUGINS_DIR?.trim();
+  // Relative to the working directory: apps/api under `bun run dev`.
+  const directory = configured ? resolve(configured) : undefined;
+  const ids = list("PLUGINS_ALLOW_IDS");
+  const paths = list("PLUGINS_ALLOW_PATHS")?.map(path => resolve(path));
+  const invalid = ids?.find(id => !isPluginId(id));
+  if (invalid !== undefined) throw new Error(`PLUGINS_ALLOW_IDS contains an invalid plugin id: ${invalid}`);
+  const trustDirectory = development && ids === undefined && paths === undefined && directory !== undefined;
+  const retrySeconds = Number(process.env.PLUGINS_RETRY_SECONDS?.trim() || "30");
+  if (!Number.isFinite(retrySeconds) || retrySeconds < 1) throw new Error("PLUGINS_RETRY_SECONDS must be at least 1");
+  return {
+    directory,
+    allow: { ids: ids ?? [], paths: trustDirectory ? [directory] : (paths ?? []) },
+    watch: flag("PLUGINS_WATCH", development),
+    retrySeconds,
+  };
 }
 
 export async function loadApiEnv(): Promise<ApiEnv> {
@@ -58,5 +118,6 @@ export async function loadApiEnv(): Promise<ApiEnv> {
     corsOrigins,
     databaseUrl,
     adminToken,
+    plugins: loadPluginsEnv(),
   };
 }

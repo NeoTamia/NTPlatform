@@ -203,7 +203,7 @@ describe("migrations that outlive their wait", () => {
       state: "failed",
       failure: {
         reason: "locked",
-        message: "another host was still migrating the plugin after 25ms; enableAll retries it",
+        message: "another host was still migrating the plugin after 25ms; it is retried later",
       },
     });
     locked = false;
