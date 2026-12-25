@@ -9,6 +9,8 @@ interface PluginStatus {
   failure?: {
     reason: "error" | "timeout" | "interrupted" | "contract" | "cycle" | "migration" | "locked" | "pending";
     message: string;
+    hostMessage?: true;
+    errorType?: string;
   };
   waitingFor?: string[];
   suspendedBy?: string;
@@ -44,7 +46,12 @@ test("lists the plugins with their state", async ({ page }) => {
   await mockPluginsApi(page, [
     { id: "hello", name: "Hello", state: "enabled" },
     { id: "greeter", name: "Greeter", state: "waiting", waitingFor: ["Database"], suspendedBy: "postgres" },
-    { id: "broken", name: "Broken", state: "failed", failure: { reason: "error", message: "Connection refused" } },
+    {
+      id: "broken",
+      name: "Broken",
+      state: "failed",
+      failure: { reason: "error", message: "enable failed (TypeError)", hostMessage: true, errorType: "TypeError" },
+    },
   ]);
   await page.goto("/");
 
@@ -54,7 +61,9 @@ test("lists the plugins with their state", async ({ page }) => {
   await expect(row(page, "greeter").getByTestId("plugin-state")).toHaveText("Waiting");
   await expect(row(page, "greeter")).toContainText("Waiting for Database.");
   await expect(row(page, "greeter")).toContainText("It was running until postgres was disabled.");
-  await expect(row(page, "broken").getByTestId("plugin-failure")).toHaveText("Startup error: Connection refused");
+  await expect(row(page, "broken").getByTestId("plugin-failure")).toHaveText(
+    "Startup error: enable failed (TypeError)"
+  );
 });
 
 test("lists the packages the host could not load, below the plugins", async ({ page }) => {

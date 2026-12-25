@@ -14,7 +14,7 @@ import {
   type PluginLoadFailure,
   type PluginStatus,
 } from "@neotamia/ntplatform-contracts";
-import { PluginManager, UnknownPlugin, type PluginStatus as ManagerStatus } from "@neotamia/ntplatform-core";
+import { PluginManager, UnknownPlugin, errorType, type PluginStatus as ManagerStatus } from "@neotamia/ntplatform-core";
 import { isPluginId } from "@neotamia/ntplatform-sdk";
 import { pluginSubject, type PlatformAbility } from "@neotamia/ntplatform-sdk/abilities";
 import { makeRunner, problemErrors, requestIdOf, type Deprecation } from "@neotamia/ntplatform-sdk/http";
@@ -112,7 +112,7 @@ export function createHttpApp(options: HttpAppOptions) {
   const requests = new WeakMap<Request, { requestId: string; startedAt: number }>();
   const run = makeRunner(runtime, {
     onDefect: (cause, context) =>
-      log("error", "request.failed", { requestId: requestIdOf(context), errorType: errorTypeOf(Cause.squash(cause)) }),
+      log("error", "request.failed", { requestId: requestIdOf(context), errorType: errorType(Cause.squash(cause)) }),
   });
 
   /** A status with the API versions the plugin mounted. */
@@ -158,8 +158,7 @@ export function createHttpApp(options: HttpAppOptions) {
     })
     .use(
       problemErrors({
-        onUnexpected: (error, requestId) =>
-          log("error", "request.failed", { requestId, errorType: errorTypeOf(error) }),
+        onUnexpected: (error, requestId) => log("error", "request.failed", { requestId, errorType: errorType(error) }),
       })
     )
     .onAfterResponse(({ request: incoming, responseValue, route, set }) => {
@@ -392,8 +391,4 @@ function describeVersion({ version, deprecated }: MountedVersion): ApiVersion {
       ...(sunsetLink ? { sunsetLink } : {}),
     },
   };
-}
-
-function errorTypeOf(error: unknown): string {
-  return error instanceof Error ? error.name : "UnknownError";
 }

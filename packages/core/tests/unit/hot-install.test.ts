@@ -253,15 +253,16 @@ describe("upgrade", () => {
     expect((await run(loader => loader.failures))[0]?.error.message).toContain("did not restart either");
   });
 
-  test("keeps the date of a failed upgrade whose plugin fails with another text each time", async () => {
+  test("keeps the date of a failed upgrade whose plugin fails with another error each time", async () => {
     const key = "ntplatformVaryingStarts";
     await writePackage(join(paths.plugins, "varying"), {
       "package.json": manifest("varying"),
-      // Each load gets its number: the first one runs, every later one fails with its number.
+      // Each load gets its number: the first one runs, every later one fails, with another error
+      // type than the load before (the type is what the manager's message names).
       "src/plugin.ts": recorder("varying", {
         prelude: `const load = (Reflect.get(globalThis, "${key}") ?? 0) + 1;
         Reflect.set(globalThis, "${key}", load);`,
-        body: `if (load > 1) yield* Effect.fail(new Error("load " + load));`,
+        body: `if (load > 1) yield* Effect.fail(load % 2 === 0 ? new TypeError("load") : new RangeError("load"));`,
       }),
     });
     const { run } = await setup();

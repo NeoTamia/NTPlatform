@@ -74,7 +74,7 @@
  * @module
  */
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import type { Logger, PluginDefinition } from "@neotamia/ntplatform-sdk";
+import { isPluginId, type Logger, type PluginDefinition } from "@neotamia/ntplatform-sdk";
 import { declaresPlugin, decodePluginPackage } from "@neotamia/ntplatform-sdk/manifest";
 import {
   Cause,
@@ -104,6 +104,7 @@ import {
   type ServiceConflict,
   UnknownPlugin,
 } from "../manager";
+import { errorType, withoutErrors } from "../error-type";
 import {
   FileSystemError,
   ImportFailed,
@@ -134,7 +135,11 @@ export interface PluginLoaderOptions {
   /** `package.json` of the host: its `dependencies` that declare a plugin are loaded too. */
   readonly hostPackage?: string;
   readonly allow: PluginAllowlist;
-  /** Defaults to JSON lines on the console. */
+  /**
+   * Defaults to JSON lines on the console, where an `Error` among the fields is written as
+   * `{ errorType }` (see `withoutErrors`). A logger given here gets the fields as they are: pass
+   * them through `withoutErrors` before writing them.
+   */
   readonly logger?: Logger;
   /**
    * How long importing a plugin module may take before it fails. Defaults to 30 seconds. It covers
@@ -372,10 +377,10 @@ export const makePluginLoader = (
     /**
      * Records a failure and logs it, unless `quiet` and the same kind of failure is already
      * recorded for this path (a retry that fails again). The log carries the error's message, which
-     * is the loader's or the manager's own text except for a failed upgrade: a `ReplaceFailed`'s
-     * reason is the message the new version's `enable` failed with, as the manager reports it. Of an
-     * import's cause, only its class is logged: the cause itself may carry anything, so it is kept
-     * in `failures` for the caller to decide. The date comes from the `Clock`, as the backoff's does.
+     * is the loader's or the manager's own text (a `ReplaceFailed`'s reason is the manager's
+     * failure message, never what the new version threw). Of what the plugin's code threw, only
+     * its type is logged (see `errorType`): an import's cause may carry anything, so it is kept in
+     * `failures` for the caller to decide. The date comes from the `Clock`, as the backoff's does.
      */
     const report = (failure: LoadFailure, { quiet = false } = {}): Effect.Effect<void> =>
       Effect.map(Clock.currentTimeMillis, now => {
@@ -390,7 +395,8 @@ export const makePluginLoader = (
           path,
           error: error.name,
           reason: error.message,
-          ...(error instanceof ImportFailed ? { cause: errorName(error.cause) } : {}),
+          ...(error instanceof ImportFailed ? { cause: errorType(error.cause) } : {}),
+          ...(error instanceof ReplaceFailed && error.errorType !== undefined ? { errorType: error.errorType } : {}),
         });
       });
 
@@ -630,7 +636,7 @@ export const makePluginLoader = (
       Effect.gen(function* () {
         const module = yield* modules
           .load(candidate.module, error =>
-            log.error("plugin module error", { plugin: candidate.id, error: errorName(error) })
+            log.error("plugin module error", { plugin: candidate.id, error: errorType(error) })
           )
           .pipe(
             Effect.timeoutOrElse({
@@ -666,7 +672,11 @@ export const makePluginLoader = (
           Effect.mapError(error => invalid(`the default export is not a plugin definition: ${error.message}`)),
           Effect.filterOrFail(
             ({ id }) => id === candidate.id,
-            ({ id }) => invalid(`it exports plugin "${id}", package.json declares "${candidate.id}"`)
+            // The exported id is any string the module chose: quoted only when it is a plugin id.
+            ({ id }) =>
+              invalid(
+                `it exports ${isPluginId(id) ? `plugin "${id}"` : "another plugin"}, package.json declares "${candidate.id}"`
+              )
           ),
           Effect.tapError(() => module.release)
         );
@@ -856,6 +866,7 @@ export const makePluginLoader = (
                     restored: false,
                     current: "new",
                     failure: failure.reason,
+                    ...(failure.errorType === undefined ? {} : { errorType: failure.errorType }),
                   }),
                 });
               }
@@ -1391,7 +1402,7 @@ export const makePluginLoader = (
         // The watcher must outlive a defect in one batch.
         Effect.catchCause(cause =>
           Effect.sync(() =>
-            log.error("plugin watcher batch failed", { directory, error: errorName(Cause.squash(cause)) })
+            log.error("plugin watcher batch failed", { directory, error: errorType(Cause.squash(cause)) })
           )
         )
       );
@@ -1411,7 +1422,7 @@ export const makePluginLoader = (
           Queue.offerUnsafe(changes, path);
         },
         onClose: (error?: FileSystemError) => {
-          log.error("plugin watcher stopped", { directory, ...(error ? { error: errorName(error.cause) } : {}) });
+          log.error("plugin watcher stopped", { directory, ...(error ? { error: errorType(error.cause) } : {}) });
           // The next check sets the watch again, even on the same directory.
           if (armed) armed.stale = true;
           Queue.offerUnsafe(changes, "");
@@ -1466,7 +1477,7 @@ export const makePluginLoader = (
         if (Result.isFailure(set)) {
           // Tried again at each check (EACCES, ENOSPC...): reported once until it works.
           if (!arming.failing) {
-            log.warn("plugin watcher could not be set", { directory, error: errorName(set.failure.cause) });
+            log.warn("plugin watcher could not be set", { directory, error: errorType(set.failure.cause) });
           }
           arming.failing = true;
           return;
@@ -1571,9 +1582,9 @@ export const makePluginLoader = (
   });
 
 /**
- * What a failure says, as far as its date goes. A `ReplaceFailed`'s reason is the text the new
- * version's `enable` failed with, which may change at each attempt (a time, a counter): its
- * outcome is what stays the same.
+ * What a failure says, as far as its date goes. A `ReplaceFailed`'s reason is the manager's
+ * message for the new version's failure, which may change at each attempt (a duration, the
+ * services it waits for): its outcome is what stays the same.
  */
 function signature(error: LoadFailure["error"]): string {
   if (error instanceof ReplaceFailed) {
@@ -1615,14 +1626,10 @@ function isWithin(path: string, directory: string): boolean {
   return path === directory || path.startsWith(directory.endsWith(sep) ? directory : directory + sep);
 }
 
-/** Name of an unexpected error, without its message, which may carry arbitrary data. */
-function errorName(error: unknown): string {
-  return error instanceof Error ? error.name : typeof error;
-}
-
-const writeLog = (level: "info" | "warn" | "error") => (message: string, data?: Readonly<Record<string, unknown>>) =>
-  console[level](
-    JSON.stringify({ time: new Date().toISOString(), level, component: "plugin-loader", message, ...data })
-  );
+const writeLog = (level: "info" | "warn" | "error") => (message: string, data?: Readonly<Record<string, unknown>>) => {
+  const line = { time: new Date().toISOString(), level, component: "plugin-loader", message };
+  // The loader's fields first in the line, and last to be set: no field can replace them.
+  console[level](JSON.stringify(Object.assign({ ...line }, withoutErrors(data), line)));
+};
 
 const consoleLogger: Logger = { info: writeLog("info"), warn: writeLog("warn"), error: writeLog("error") };

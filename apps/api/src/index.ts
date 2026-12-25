@@ -1,4 +1,5 @@
 import { createDatabase, makePluginDatabase, pluginMigratorLayer, runMigrations } from "@neotamia/ntplatform-database";
+import { errorType } from "@neotamia/ntplatform-core";
 import { log } from "@neotamia/ntplatform-http";
 import { sql } from "drizzle-orm";
 import { Duration } from "effect";
@@ -40,9 +41,7 @@ try {
     log("info", "server.started", { host: env.host, port: env.port })
   );
 } catch (error) {
-  log("error", "startup.failed", {
-    errorType: error instanceof Error ? error.name : "UnknownError",
-  });
+  log("error", "startup.failed", { errorType: errorType(error) });
   await host?.runtime.dispose();
   await client.end();
   process.exit(1);

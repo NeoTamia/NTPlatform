@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   describeApiVersion,
   failureLabel,
+  failureText,
   isPluginLoadFailureList,
   isPluginStatus,
   isPluginStatusList,
@@ -128,6 +129,33 @@ describe("plugin status", () => {
     expect(failureLabel("migration")).toBe("Migration failed");
     expect(failureLabel("locked")).toBe("Another host is migrating it");
     expect(failureLabel("pending")).toBe("Migration still running");
+  });
+
+  test("describes a failure with the host's message, never with an older host's plugin text", () => {
+    const secret = "/run/secrets/token-XYZ";
+    const recent = { hostMessage: true } as const;
+    expect(
+      failureText({ ...recent, reason: "error", message: "enable failed (TypeError)", errorType: "TypeError" })
+    ).toBe("Startup error: enable failed (TypeError)");
+    // The host's own messages of these reasons, without an error type.
+    const stopping = "the new version is still stopping; enable the plugin again once it has";
+    expect(failureText({ ...recent, reason: "error", message: stopping })).toBe(`Startup error: ${stopping}`);
+    const noMigrator = "declares migrations, but the host has no migrator";
+    expect(failureText({ ...recent, reason: "migration", message: noMigrator })).toBe(
+      `Migration failed: ${noMigrator}`
+    );
+    expect(failureText({ reason: "cycle", message: "dependency cycle: a -> b -> a" })).toBe(
+      "Dependency cycle: dependency cycle: a -> b -> a"
+    );
+    expect(failureText({ reason: "timeout", message: "enable did not finish within 10s" })).toBe(
+      "Startup timed out: enable did not finish within 10s"
+    );
+    // An older host: no marker, so the message may be the plugin's text.
+    expect(failureText({ reason: "error", message: secret })).toBe("Startup error");
+    expect(failureText({ reason: "migration", message: secret, errorType: "MigrationFailed" })).toBe(
+      "Migration failed"
+    );
+    expect(failureText({ reason: "locked", message: "" })).toBe("Another host is migrating it");
   });
 
   test("picks the action a toggle performs", () => {

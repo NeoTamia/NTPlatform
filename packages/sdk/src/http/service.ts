@@ -52,6 +52,23 @@ export interface RequestContext {
   readonly log: Logger;
 }
 
+/**
+ * The deprecation given to `mount` has a date that is not one, or a sunset before it starts. The
+ * mount dies with it: the plugin's code is wrong, and the plugin fails with this type.
+ */
+export class InvalidDeprecation extends Data.TaggedError("InvalidDeprecation")<{
+  readonly version: number;
+  readonly field: "since" | "sunset";
+  /** `invalid`: not a date. `before-since`: the sunset comes before the deprecation. */
+  readonly problem: "invalid" | "before-since";
+}> {
+  override get message(): string {
+    return this.problem === "invalid"
+      ? `v${this.version}: \`deprecated.${this.field}\` is not a valid date`
+      : `v${this.version}: \`deprecated.sunset\` is before \`deprecated.since\``;
+  }
+}
+
 export class VersionAlreadyMounted extends Data.TaggedError("VersionAlreadyMounted")<{
   readonly plugin: string;
   readonly version: number;

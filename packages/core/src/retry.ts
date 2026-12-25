@@ -16,6 +16,7 @@
  * @module
  */
 import { Duration, Effect, Layer, Schedule, type Scope } from "effect";
+import { errorType } from "./error-type";
 import { PluginManager } from "./manager";
 
 export interface PluginRetryOptions {
@@ -49,8 +50,8 @@ export const retryFailedPlugins = (
         ...(options.migrationTimeout === undefined ? {} : { migrationTimeout: options.migrationTimeout }),
       })
       .pipe(
-        // A defect in one check is logged; the next check runs as planned.
-        Effect.catchDefect(defect => Effect.logError("plugin retry check failed", defect))
+        // A defect in one check is logged, by its type only; the next check runs as planned.
+        Effect.catchDefect(defect => Effect.logError("plugin retry check failed", { errorType: errorType(defect) }))
       );
     yield* Effect.forkScoped(check.pipe(Effect.repeat(Schedule.spaced(interval)), Effect.asVoid));
   });

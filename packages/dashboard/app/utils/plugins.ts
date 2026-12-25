@@ -7,6 +7,7 @@ import {
   type ApiVersion,
   type FailureReason,
   type PluginLoadError,
+  type PluginFailure,
   type PluginLoadFailure,
   type PluginState,
   type PluginStatus,
@@ -35,7 +36,20 @@ export const isPluginStatusList: (value: unknown) => value is readonly PluginSta
 export const isPluginLoadFailureList: (value: unknown) => value is readonly PluginLoadFailure[] =
   Schema.is(PluginLoadFailureListSchema);
 
-/** Short label for a failure reason; the failure message gives the detail. */
+/**
+ * What the Plugins page says about a failure: the label of its reason, then the host's message
+ * (the members of a cycle, the services not provided, a timeout's duration). For `error` and
+ * `migration`, a host from before `hostMessage` put the text of what the plugin threw in the
+ * message, which may carry a secret: without the marker, only the label is shown.
+ */
+export function failureText({ reason, message, hostMessage }: PluginFailure): string {
+  const label = failureLabel(reason);
+  const fromPlugin = reason === "error" || reason === "migration";
+  if ((fromPlugin && hostMessage !== true) || message === "") return label;
+  return `${label}: ${message}`;
+}
+
+/** Short label for a failure reason. */
 export function failureLabel(reason: FailureReason): string {
   switch (reason) {
     case "error":

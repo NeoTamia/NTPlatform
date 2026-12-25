@@ -90,7 +90,7 @@ describe("lifecycle", () => {
     expect(events).toEqual(["open first", "open second", "close second", "close first"]);
   });
 
-  test("a failing enable releases what it acquired and reports the error", async () => {
+  test("a failing enable releases what it acquired and reports the error by its type", async () => {
     const events: string[] = [];
     const plugin = definePlugin({
       id: "a",
@@ -103,7 +103,7 @@ describe("lifecycle", () => {
     const { run } = await managerWith([plugin]);
     expect(await run(m => m.enable("a"))).toMatchObject({
       state: "failed",
-      failure: { reason: "error", message: "boom: socket closed" },
+      failure: { reason: "error", message: "enable failed (Error)", errorType: "Error" },
     });
     expect(events).toEqual(["released"]);
   });
@@ -668,6 +668,7 @@ describe("second review", () => {
     expect((await run(m => m.status("not-context"))).failure).toEqual({
       reason: "contract",
       message: "enable returned something that is not a Context",
+      hostMessage: true,
     });
     expect(await state("after")).toBe("enabled");
   });
@@ -848,7 +849,7 @@ describe("replace", () => {
     });
     const error = await run(m => Effect.flip(m.replace("commands", broken)));
     expect(error.message).toBe(
-      'The new version of "commands" did not start (v2 is broken); the previous version runs again'
+      'The new version of "commands" did not start (enable failed (Error)); the previous version runs again'
     );
     expect(await state("commands")).toBe("enabled");
     expect(await state("greeter")).toBe("enabled");

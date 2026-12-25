@@ -99,9 +99,27 @@ describe("migrations", () => {
     await run(manager.register(plugin));
     expect(await run(manager.enable("notes"))).toMatchObject({
       state: "failed",
-      failure: { reason: "migration", message: "migrations failed: syntax error" },
+      failure: { reason: "migration", message: "migrations failed", errorType: "MigrationFailed" },
     });
     expect(enabled).toBe(false);
+  });
+
+  test("a failed migration names the SQLSTATE of the database's answer, and only one", async () => {
+    const states = new Map([
+      ["coded", "42704"],
+      ["odd", "/run/secrets/token-XYZ"],
+    ]);
+    const manager = await managerWith(() => ({
+      migrate: ({ pluginId }) =>
+        Effect.fail(new MigrationFailed({ pluginId, cause: new Error("x"), sqlState: states.get(pluginId) ?? "" })),
+    }));
+    await run(Effect.forEach(states.keys(), id => manager.register(definePlugin({ id, name: id, migrations }))));
+    expect(await run(manager.enable("coded"))).toMatchObject({
+      failure: { reason: "migration", message: "migrations failed (42704)", errorType: "MigrationFailed" },
+    });
+    expect(await run(manager.enable("odd"))).toMatchObject({
+      failure: { reason: "migration", message: "migrations failed", errorType: "MigrationFailed" },
+    });
   });
 
   test("a plugin with migrations fails when the host has no migrator", async () => {
@@ -235,10 +253,11 @@ describe("replace", () => {
     const error = await run(Effect.flip(manager.replace("notes", notes("Notes v2", migrationsV2))));
     expect(error).toMatchObject({
       _tag: "ReplaceFailed",
-      reason: "migrations failed: syntax error",
+      reason: "migrations failed",
       restored: true,
       current: "previous",
       failure: "migration",
+      errorType: "MigrationFailed",
     });
     expect(await run(manager.status("notes"))).toEqual({ id: "notes", name: "Notes", state: "enabled" });
     expect(slow.runs).toEqual([migrations, migrationsV2]);
@@ -266,7 +285,7 @@ describe("replace", () => {
     await run(manager.register(notes()));
     await run(manager.enable("notes"));
     const error = await run(Effect.flip(manager.replace("notes", notes("Notes v2", migrationsV2))));
-    expect(error).toMatchObject({ _tag: "ReplaceFailed", reason: "migrations failed: syntax error", restored: true });
+    expect(error).toMatchObject({ _tag: "ReplaceFailed", reason: "migrations failed", restored: true });
     expect(await run(manager.status("notes"))).toEqual({ id: "notes", name: "Notes", state: "enabled" });
   });
 

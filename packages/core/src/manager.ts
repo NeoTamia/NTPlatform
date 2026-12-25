@@ -50,7 +50,8 @@ import {
   Semaphore,
   Tracer,
 } from "effect";
-import { MigrationLocked, PluginMigrator } from "./migrator";
+import { errorType, withoutErrors } from "./error-type";
+import { MigrationFailed, MigrationLocked, PluginMigrator } from "./migrator";
 
 export type PluginState = "registered" | "migrating" | "enabling" | "enabled" | "waiting" | "disabled" | "failed";
 
@@ -90,7 +91,21 @@ export const RETRYABLE: ReadonlySet<FailureReason> = new Set(["interrupted", "lo
 
 export interface PluginFailure {
   readonly reason: FailureReason;
+  /**
+   * What happened, as the host words it: never the text of what the plugin threw, which may carry
+   * a path, a secret or user data. A plugin that wants to explain a failure logs it itself.
+   */
   readonly message: string;
+  /**
+   * Always true: says that `message` is the host's own text. A host from before it put the text
+   * of what the plugin threw in the message of `error` and `migration` failures.
+   */
+  readonly hostMessage: true;
+  /**
+   * The type of what the plugin's code failed with (see {@link errorType}), when it failed with an
+   * error: `enable`'s for `error`, the migrator's for `migration`.
+   */
+  readonly errorType?: string;
 }
 
 export interface PluginStatus {
@@ -140,6 +155,10 @@ export class ServiceConflict extends Data.TaggedError("ServiceConflict")<{
  */
 export class ReplaceFailed extends Data.TaggedError("ReplaceFailed")<{
   readonly id: string;
+  /**
+   * The host's own text: the new version's failure message (never what its code threw, see
+   * {@link PluginFailure.message}), or the services it waits for.
+   */
   readonly reason: string;
   readonly restored: boolean;
   /**
@@ -149,6 +168,8 @@ export class ReplaceFailed extends Data.TaggedError("ReplaceFailed")<{
   readonly current: "previous" | "new";
   /** Why the new version failed, when it failed rather than waited for a service. */
   readonly failure?: FailureReason;
+  /** The type of what the new version's code failed with, as {@link PluginFailure.errorType}. */
+  readonly errorType?: string;
 }> {
   override get message(): string {
     const outcome =
@@ -167,7 +188,12 @@ export interface PluginManagerOptions<HostServices = never> {
    * ...). No plugin can provide a service the host already provides.
    */
   readonly services?: Context.Context<HostServices>;
-  /** Logger of each plugin. Defaults to JSON lines on the console. */
+  /**
+   * Logger of each plugin. Defaults to JSON lines on the console, where an `Error` among the
+   * fields, tagged or not, is written as `{ errorType }` (see `withoutErrors`), and the host's
+   * fields (`time`, `level`, `plugin`, `message`) win over the plugin's. A host that gives its own
+   * logger gets the plugin's fields as they are: it must pass them through `withoutErrors` itself.
+   */
   readonly logger?: (pluginId: string) => Logger;
   /** How long `enable` may run before the plugin fails. Defaults to 10 seconds. */
   readonly enableTimeout?: Duration.Input;
@@ -518,10 +544,17 @@ export const makePluginManager = <HostServices = never>(
       Object.assign(entry, details);
     };
 
-    const fail = (entry: Entry, reason: FailureReason, message: string) => {
-      setState(entry, "failed", { failure: { reason, message } });
+    /** `message` is the host's own text; the plugin's error only shows through its `type`. */
+    const fail = (entry: Entry, reason: FailureReason, message: string, type?: string) => {
+      const failure = {
+        reason,
+        message,
+        hostMessage: true as const,
+        ...(type === undefined ? {} : { errorType: type }),
+      };
+      setState(entry, "failed", { failure });
       entry.failedAt = elapsedMillis();
-      entry.log.error("plugin failed", { reason, error: message });
+      entry.log.error("plugin failed", { reason, detail: message, ...(type === undefined ? {} : { errorType: type }) });
     };
 
     /**
@@ -633,7 +666,7 @@ export const makePluginManager = <HostServices = never>(
             timeout: Duration.format(disableTimeout),
           });
         } else if (Exit.isFailure(outcome.value)) {
-          entry.log.error("plugin release failed", { error: describe(Cause.squash(outcome.value.cause)) });
+          entry.log.error("plugin release failed", { errorType: errorType(Cause.squash(outcome.value.cause)) });
         }
       });
 
@@ -665,7 +698,7 @@ export const makePluginManager = <HostServices = never>(
               else if (Cause.hasInterruptsOnly(exit.cause)) entry.log.info("plugin migrations cancelled");
               else {
                 entry.log.error("plugin migrations failed in the background", {
-                  error: describe(Cause.squash(exit.cause)),
+                  errorType: errorType(Cause.squash(exit.cause)),
                 });
               }
             })
@@ -710,7 +743,12 @@ export const makePluginManager = <HostServices = never>(
       if (error instanceof MigrationLocked) {
         fail(entry, "locked", `${error.message} after ${Duration.format(error.waited)}; it is retried later`);
       } else {
-        fail(entry, "migration", describe(error));
+        const type = errorType(error);
+        // The migrator's own error says what the database answered by its SQLSTATE only; another
+        // error is a defect, shown by its type.
+        const code = error instanceof MigrationFailed ? sqlStateOf(error) : undefined;
+        const detail = error instanceof MigrationFailed ? (code === undefined ? "" : ` (${code})`) : ` (${type})`;
+        fail(entry, "migration", `migrations failed${detail}`, type);
       }
       return false;
     };
@@ -805,7 +843,8 @@ export const makePluginManager = <HostServices = never>(
         const exit = outcome.value.value;
         if (Exit.isFailure(exit)) {
           yield* release(entry, scope, exit);
-          return fail(entry, "error", describe(Cause.squash(exit.cause)));
+          const type = errorType(Cause.squash(exit.cause));
+          return fail(entry, "error", `enable failed (${type})`, type);
         }
         const value = exit.value;
         if (value !== undefined && !Context.isContext(value)) {
@@ -1047,7 +1086,7 @@ export const makePluginManager = <HostServices = never>(
                 reason,
                 restored: false,
                 current: "new",
-                ...(entry.failure ? { failure: entry.failure.reason } : {}),
+                ...failureOf(entry.failure),
               });
             }
             if (entry.state !== "enabled") {
@@ -1057,7 +1096,7 @@ export const makePluginManager = <HostServices = never>(
                       .map(key => `"${key}"`)
                       .join(", ")}`
                   : (entry.failure?.message ?? "it failed");
-              const failure = entry.state === "failed" && entry.failure ? { failure: entry.failure.reason } : {};
+              const failure = entry.state === "failed" ? failureOf(entry.failure) : {};
               /**
                * The host stops: nothing restarts. The new version stays once its migrations
                * started, since they may have committed before their cancellation took effect
@@ -1068,7 +1107,7 @@ export const makePluginManager = <HostServices = never>(
                 const current = op.migrated ? "new" : "previous";
                 if (current === "previous") entry.definition = previous;
                 if (entry.state !== "failed") fail(entry, "interrupted", "the host stopped during the upgrade");
-                const stoppedBy = entry.failure ? { failure: entry.failure.reason } : {};
+                const stoppedBy = failureOf(entry.failure);
                 return new ReplaceFailed({ id, reason, restored: false, current, ...stoppedBy });
               };
               if (halting()) return yield* stoppedDuringUpgrade();
@@ -1212,35 +1251,27 @@ export const makePluginManager = <HostServices = never>(
     };
   });
 
+/** A SQLSTATE is five letters or digits: anything else a migrator put there is not shown. */
+function sqlStateOf({ sqlState }: MigrationFailed): string | undefined {
+  return typeof sqlState === "string" && /^[0-9A-Z]{5}$/u.test(sqlState) ? sqlState : undefined;
+}
+
+/** The fields of a `ReplaceFailed` that describe the new version's failure. */
+function failureOf(failure: PluginFailure | undefined): { failure?: FailureReason; errorType?: string } {
+  if (failure === undefined) return {};
+  return { failure: failure.reason, ...(failure.errorType === undefined ? {} : { errorType: failure.errorType }) };
+}
+
 /** Membership, not `Context.getOption`, which also finds `Context.Reference` defaults. */
 function holds(context: Context.Context<never>, key: string): boolean {
   return context.mapUnsafe.has(key);
 }
 
-/** Message of an error and of its causes. */
-function describe(error: unknown): string {
-  const messages: string[] = [];
-  const seen = new Set<unknown>();
-  for (let current: unknown = error; current !== undefined && current !== null && !seen.has(current);) {
-    seen.add(current);
-    const message = current instanceof Error ? current.message || current.name : stringify(current);
-    if (message) messages.push(message);
-    current = current instanceof Error ? current.cause : undefined;
-  }
-  return messages.length > 0 ? messages.join(": ") : "unknown error";
-}
-
-function stringify(value: unknown): string {
-  if (typeof value !== "object") return String(value);
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return Object.prototype.toString.call(value);
-  }
-}
-
 function consoleLogger(pluginId: string): Logger {
-  const write = (level: "info" | "warn" | "error") => (message: string, data?: Readonly<Record<string, unknown>>) =>
-    console[level](JSON.stringify({ time: new Date().toISOString(), level, plugin: pluginId, message, ...data }));
+  const write = (level: "info" | "warn" | "error") => (message: string, data?: Readonly<Record<string, unknown>>) => {
+    const own = { time: new Date().toISOString(), level, plugin: pluginId, message };
+    // The host's fields first in the line, and last to be set: a plugin cannot log as another.
+    console[level](JSON.stringify(Object.assign({ ...own }, withoutErrors(data), own)));
+  };
   return { info: write("info"), warn: write("warn"), error: write("error") };
 }

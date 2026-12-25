@@ -15,7 +15,7 @@ import type {
   PluginLoadFailure,
   PluginLoadSource,
 } from "@neotamia/ntplatform-contracts";
-import type { ReplaceFailed } from "@neotamia/ntplatform-core";
+import { KNOWN_ERROR_NAMES, type ReplaceFailed } from "@neotamia/ntplatform-core";
 import { ImportTimeout, type RecordedLoadFailure } from "@neotamia/ntplatform-core/discovery";
 
 /** Where the loader looks for packages, as given to it, and what it installed. */
@@ -27,21 +27,6 @@ export interface LoadFailureSources {
   /** Directories of the installed packages (`loader.packages`): their failures are `installed`. */
   readonly installed?: readonly string[];
 }
-
-/**
- * Classes of an import's cause that are shown by name: the runtime's and the language's. Any other
- * name is the module's own choice, and could say anything.
- */
-const KNOWN_CAUSES: ReadonlySet<string> = new Set([
-  "BuildMessage",
-  "ResolveMessage",
-  "SyntaxError",
-  "TypeError",
-  "ReferenceError",
-  "RangeError",
-  "AggregateError",
-  "Error",
-]);
 
 /** Longest message served: a reason quoting a large manifest value stays readable. */
 const MAX_MESSAGE_LENGTH = 500;
@@ -124,7 +109,10 @@ function pluginIdOf(error: LoaderError): string | undefined {
   }
 }
 
-/** The loader's message without the paths it names; an import's cause shows by its class only. */
+/**
+ * The loader's message without the paths it names. An import's cause shows by its class only, and
+ * only when it is the language's or the runtime's: any other name is the module's own choice.
+ */
 function messageOf(error: LoaderError): string {
   switch (error["_tag"]) {
     case "InvalidManifest":
@@ -134,7 +122,7 @@ function messageOf(error: LoaderError): string {
     case "ImportFailed": {
       const { cause } = error;
       if (cause instanceof ImportTimeout) return `Cannot import the plugin module: ${cause.message}`;
-      const known = cause instanceof Error && KNOWN_CAUSES.has(cause.name);
+      const known = cause instanceof Error && KNOWN_ERROR_NAMES.has(cause.name);
       return `Cannot import the plugin module (${known ? cause.name : "it threw an error"})`;
     }
     case "InvalidPluginExport":
@@ -153,10 +141,10 @@ function messageOf(error: LoaderError): string {
 }
 
 /**
- * The outcome of an upgrade that did not start. Not `error.message`: its reason is the message of
- * whatever the new version's `enable` threw, which may name a secret file or a connection string.
+ * The outcome of an upgrade that did not start, from its fields. Not `error.message`, whose reason
+ * is the manager's text: written for a log line, it may name what the new version waits for.
  */
-function replaceMessage({ id, failure, current, restored }: ReplaceFailed): string {
+function replaceMessage({ id, failure, errorType, current, restored }: ReplaceFailed): string {
   const outcome =
     current === "new"
       ? "the new version stays in place until its migrations finish"
@@ -165,7 +153,8 @@ function replaceMessage({ id, failure, current, restored }: ReplaceFailed): stri
         : "the previous version did not restart either";
   // Without a failure, the new version waited for services, or its start was cut short before it
   // ran (it stayed registered or disabled): the manager does not say which.
-  const why = failure === undefined ? "" : ` (${reasonText(failure)})`;
+  const type = errorType === undefined ? "" : ` with ${errorType}`;
+  const why = failure === undefined ? "" : ` (${reasonText(failure)}${type})`;
   return `The new version of "${id}" did not start${why}; ${outcome}`;
 }
 

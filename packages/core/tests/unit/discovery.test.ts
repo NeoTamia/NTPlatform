@@ -117,6 +117,22 @@ describe("discovery", () => {
     expect(await state("good")).toBe("registered");
   });
 
+  test("quotes the id a module exports only when it is a plugin id", async () => {
+    const secret = "/run/secrets/token-XYZ";
+    await writePackage(join(paths.plugins, "pretender"), {
+      "package.json": manifest("pretender"),
+      // A plain object: `definePlugin` would refuse the id at import.
+      "src/plugin.ts": `import { Effect } from "effect";
+export default { id: ${JSON.stringify(secret)}, name: "x", requires: [], provides: [], enable: Effect.void };`,
+    });
+    const { logs, run } = await setup();
+    const report = await run(loader => loader.discover);
+    expect(report.failed.map(({ error }) => error.message)).toEqual([
+      expect.stringContaining('it exports another plugin, package.json declares "pretender"'),
+    ]);
+    expect(JSON.stringify(logs)).not.toContain(secret);
+  });
+
   test("keeps the cause of an import failure for the caller, and logs only its class", async () => {
     await writePackage(join(paths.plugins, "throws"), {
       "package.json": manifest("throws"),

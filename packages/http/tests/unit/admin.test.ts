@@ -65,7 +65,7 @@ describe("admin API", () => {
       id: "broken",
       name: "Broken",
       state: "failed",
-      failure: { reason: "error", message: "no database" },
+      failure: { reason: "error", message: "enable failed (Error)", hostMessage: true, errorType: "Error" },
     });
   });
 

@@ -26,6 +26,16 @@ function plugin(
   });
 }
 
+/** A plugin handler whose response stream fails at its first read. */
+const failing = () => () =>
+  new Response(
+    new ReadableStream<Uint8Array>({
+      pull() {
+        throw new Error("upstream broke");
+      },
+    })
+  );
+
 /** Echoes what the plugin received. */
 const echo =
   (http: Http["Service"], version: number): Handler =>
@@ -348,6 +358,34 @@ describe("forwarding", () => {
     expect(await response.text()).toBe("HELLO STREAMING WORLD");
   });
 
+  test("a failed response stream ends its request even when the plugin's logger throws", async () => {
+    const host = makeHost({
+      routes: { drainTimeout: "5 seconds" },
+      manager: {
+        logger: () => ({
+          info: () => {},
+          warn: () => {},
+          error: () => {
+            throw new Error("the logger is broken");
+          },
+        }),
+      },
+    });
+    await host.manager(m => Effect.andThen(m.register(plugin("demo", failing)), m.enable("demo")));
+    const response = await host.request("/api/plugins/demo/v1/events", { headers: admin });
+    // Without a reason, not with the logger's error: the request ends as with a working logger.
+    expect(
+      await response.text().then(
+        () => "read",
+        (reason: unknown) => reason
+      )
+    ).toBeUndefined();
+    // Nothing is in flight any more: the release does not wait for the drain deadline.
+    const started = performance.now();
+    await host.manager(m => m.disable("demo"));
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
   test("a client abort reaches the handler", async () => {
     const aborted = Promise.withResolvers<string>();
     const started = Promise.withResolvers<void>();
@@ -435,12 +473,9 @@ describe("forwarding", () => {
     ]);
     expect(broken).toMatchObject({
       state: "failed",
-      failure: { message: "v1: `deprecated.since` is not a valid date" },
+      failure: { reason: "error", message: "enable failed (InvalidDeprecation)", errorType: "InvalidDeprecation" },
     });
-    expect(early).toMatchObject({
-      state: "failed",
-      failure: { message: "v1: `deprecated.sunset` is before `deprecated.since`" },
-    });
+    expect(early).toMatchObject({ state: "failed", failure: { reason: "error", errorType: "InvalidDeprecation" } });
     const list = await host.request("/api/v1/plugins", { headers: admin });
     expect(list.status).toBe(200);
   });
@@ -497,7 +532,11 @@ describe("forwarding", () => {
     const status = await manager(m => m.enable("demo"));
     expect(status).toMatchObject({
       state: "failed",
-      failure: { reason: "error", message: '"demo" already mounted v1' },
+      failure: {
+        reason: "error",
+        message: "enable failed (VersionAlreadyMounted)",
+        errorType: "VersionAlreadyMounted",
+      },
     });
   });
 

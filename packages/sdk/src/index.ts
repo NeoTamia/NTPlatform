@@ -11,7 +11,18 @@
 import { isAbsolute } from "node:path";
 import { Context, Effect, type Scope } from "effect";
 
-/** Structured logger given to each plugin, already tagged with the plugin id. */
+/**
+ * Structured logger given to each plugin, already tagged with the plugin id. It is how a plugin
+ * explains a failure: the host logs and serves only the type of what a plugin's code throws, never
+ * its message. Log scalar fields the plugin chose to share, never a raw error or a secret.
+ *
+ * The type of a tagged error is its `_tag`, shown as is in the logs and the admin API: give it a
+ * static name (`StoreUnreachable`), never one built from data. A tag longer than 48 characters, or
+ * with a run of 8 digits or 12 capitals, shows as `Error`.
+ *
+ * The host's default logger writes an `Error` among the fields, tagged or not and at any depth, as
+ * `{ errorType }`: neither its message nor a tagged error's fields are written.
+ */
 export interface Logger {
   info(message: string, data?: Readonly<Record<string, unknown>>): void;
   warn(message: string, data?: Readonly<Record<string, unknown>>): void;

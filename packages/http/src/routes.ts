@@ -14,9 +14,11 @@
  *
  * @module
  */
+import { errorType } from "@neotamia/ntplatform-core";
 import { Plugin, type Logger } from "@neotamia/ntplatform-sdk";
 import type { PlatformAbility } from "@neotamia/ntplatform-sdk/abilities";
 import {
+  InvalidDeprecation,
   VersionAlreadyMounted,
   type Deprecation,
   type Handler,
@@ -141,7 +143,8 @@ export const makePluginRoutes = (options: PluginRoutesOptions = {}): PluginRoute
           track(
             response,
             AbortSignal.any([request.signal, controller.signal.aborted ? expired.signal : controller.signal]),
-            finish
+            finish,
+            error => log.error("plugin stream failed", { requestId, errorType: errorType(error) })
           ),
         (error: unknown) => {
           finish();
@@ -233,13 +236,17 @@ export const makePluginRoutes = (options: PluginRoutesOptions = {}): PluginRoute
 
 const isValidDate = (date: Date) => date instanceof Date && Number.isFinite(date.getTime());
 
-/** Dies on dates that would make the headers and the admin API meaningless. */
+/**
+ * Dies on dates that would make the headers and the admin API meaningless, with a tagged error:
+ * the plugin then fails with a type that says what is wrong.
+ */
 function validateDeprecation(version: number, { since, sunset }: Deprecation): void {
-  if (!isValidDate(since)) throw new RangeError(`v${version}: \`deprecated.since\` is not a valid date`);
-  if (sunset !== undefined && !isValidDate(sunset))
-    throw new RangeError(`v${version}: \`deprecated.sunset\` is not a valid date`);
+  if (!isValidDate(since)) throw new InvalidDeprecation({ version, field: "since", problem: "invalid" });
+  if (sunset !== undefined && !isValidDate(sunset)) {
+    throw new InvalidDeprecation({ version, field: "sunset", problem: "invalid" });
+  }
   if (sunset !== undefined && sunset.getTime() < since.getTime()) {
-    throw new RangeError(`v${version}: \`deprecated.sunset\` is before \`deprecated.since\``);
+    throw new InvalidDeprecation({ version, field: "sunset", problem: "before-since" });
   }
 }
 
@@ -247,8 +254,20 @@ function validateDeprecation(version: number, { since, sunset }: Deprecation): v
  * Follows a response until its body is fully sent or cancelled, then calls `finish`. When `signal`
  * aborts (the client went away, or the mount closed), the body is cancelled: the server may never
  * read it, and a stream the handler keeps open (SSE) must not outlive the plugin.
+ *
+ * A body that fails (an upstream an SSE relays broke) errors the response without a reason: the
+ * client sees a cut connection, as for any failed stream, and the runtime prints nothing. Bun
+ * prints the error a stream fails with (its message, stack and source line), and the plugin's
+ * may say anything; even the host's own would be a line that is not JSON at each failed stream.
+ * Closing the stream instead would make a cut download read as complete. `failed` gets the
+ * plugin's error, to log its type.
  */
-function track(response: Response, signal: AbortSignal, finish: () => void): Response {
+function track(
+  response: Response,
+  signal: AbortSignal,
+  finish: () => void,
+  failed: (error: unknown) => void
+): Response {
   if (!response.body) {
     finish();
     return response;
@@ -282,7 +301,13 @@ function track(response: Response, signal: AbortSignal, finish: () => void): Res
           done();
         } else controller.enqueue(chunk.value);
       } catch (error) {
-        controller.error(error);
+        if (finished) return;
+        try {
+          failed(error);
+        } catch {
+          // A logger that throws must not decide how the stream ends: it still ends as below.
+        }
+        controller.error(undefined);
         done();
       }
     },
