@@ -185,6 +185,30 @@ describe("a plugin's error text", () => {
     expectNoSecret(views.plugins, views.loadFailures);
   });
 
+  test("stays out of the logs and the answer when a reload through the admin API fails", async () => {
+    const { root, directory, write } = await pluginsDirectory();
+    await write("reloaded", pluginSource("reloaded", "Effect.void"));
+    const request = await start({ discovery: { directory, allow: { paths: [root] } } });
+    const reload = () => request("/api/v1/plugins/reloaded/reload", { method: "POST", headers: admin });
+
+    await write("reloaded", pluginSource("reloaded", `Effect.fail(new Leak(${JSON.stringify(secret)}))`));
+    const started = await reload();
+    expect(started.status).toBe(409);
+    const startBody = await started.text();
+    expect(JSON.parse(startBody)).toMatchObject({ code: "PLUGIN_RELOAD_FAILED", loadError: "ReplaceFailed" });
+
+    await write("reloaded", `${leakSource}\nthrow new Leak(${JSON.stringify(secret)});\n`);
+    const imported = await reload();
+    const importBody = await imported.text();
+    expect(JSON.parse(importBody)).toMatchObject({
+      code: "PLUGIN_RELOAD_FAILED",
+      loadError: "ImportFailed",
+      detail: "Cannot import the plugin module (it threw an error)",
+    });
+    const views = await adminViews(request);
+    expectNoSecret(startBody, importBody, views.plugins, views.loadFailures);
+  });
+
   test("stays out of the logs and the load failures when its module throws on import", async () => {
     const { root, directory, write } = await pluginsDirectory();
     await write("throwing", `${leakSource}\nthrow new Leak(${JSON.stringify(secret)});\n`);

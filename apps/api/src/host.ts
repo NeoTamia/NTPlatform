@@ -12,6 +12,7 @@ import {
   RequestAbilities,
   createHttpApp,
   describeLoadFailures,
+  describeReloadFailure,
   log as defaultLog,
   makePluginRoutes,
   type Log,
@@ -156,6 +157,12 @@ export async function createHost(options: HostOptions) {
     loadFailures: Effect.map(Effect.all([loader.failures, loader.packages]), ([failures, packages]) =>
       describeLoadFailures(failures, { ...discovery, installed: packages.map(({ path }) => path) })
     ),
+    // The loader's `upgrade`: reloads what an operator changed outside the package.
+    reloadPlugin: id =>
+      Effect.gen(function* () {
+        const path = (yield* loader.packages).find(each => each.id === id)?.path ?? "";
+        return yield* loader.upgrade(id).pipe(Effect.mapError(error => describeReloadFailure(error, path, discovery)));
+      }),
     corsOrigins: options.corsOrigins,
     ...(options.isReady ? { isReady: options.isReady } : {}),
     log,

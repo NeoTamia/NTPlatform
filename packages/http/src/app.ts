@@ -11,6 +11,7 @@ import { cors } from "@elysia/cors";
 import {
   PluginIdParamsStandard,
   type ApiVersion,
+  type PluginLoadError,
   type PluginLoadFailure,
   type PluginStatus,
 } from "@neotamia/ntplatform-contracts";
@@ -44,6 +45,19 @@ export class ApiVersionSunset extends Data.TaggedError("ApiVersionSunset")<{
 }> {}
 /** The plugin was being disabled or replaced while the request reached it; the client should retry. */
 export class PluginStopping extends Data.TaggedError("PluginStopping")<{}> {}
+/** The host loads no plugin from packages: nothing can load a plugin's code again. */
+export class ReloadUnavailable extends Data.TaggedError("ReloadUnavailable")<{}> {}
+/** The plugin was not installed from a package (the host's code registered it): it has no code to load again. */
+export class PluginNotReloadable extends Data.TaggedError("PluginNotReloadable")<{}> {}
+/**
+ * The plugin's code could not be loaded again, or its new version did not start. `description` is
+ * the host's text, as `/api/v1/plugin-load-failures` writes it, never the plugin's own.
+ */
+export class PluginReloadFailed extends Data.TaggedError("PluginReloadFailed")<{
+  /** The loader's error. */
+  readonly error: PluginLoadError;
+  readonly description: string;
+}> {}
 
 export interface HttpAppOptions {
   /** Provides the plugin manager and the authorization port. */
@@ -63,6 +77,12 @@ export interface HttpAppOptions {
    * into the contract. Without it, `/api/v1/plugin-load-failures` answers an empty list.
    */
   readonly loadFailures?: Effect.Effect<readonly PluginLoadFailure[]>;
+  /**
+   * Loads the code of a plugin the loader installed again and swaps it in: the loader's `upgrade`,
+   * its failures described by `describeReloadFailure`. Without it, `POST /api/v1/plugins/:id/reload`
+   * answers 501 `RELOAD_UNAVAILABLE`.
+   */
+  readonly reloadPlugin?: (id: string) => Effect.Effect<ManagerStatus, PluginNotReloadable | PluginReloadFailed>;
 }
 
 /** `/api/plugins/<id>/<version>/<rest>`, on the raw path: ids and versions are never decoded. */
@@ -109,6 +129,7 @@ export function createHttpApp(options: HttpAppOptions) {
   const now = options.now ?? (() => new Date());
   const retryAfter = String(options.retryAfterSeconds ?? 5);
   const loadFailures = options.loadFailures ?? Effect.succeed([]);
+  const reloadPlugin = options.reloadPlugin;
   const requests = new WeakMap<Request, { requestId: string; startedAt: number }>();
   const run = makeRunner(runtime, {
     onDefect: (cause, context) =>
@@ -227,6 +248,32 @@ export function createHttpApp(options: HttpAppOptions) {
               Effect.map(withVersions)
             ),
             { Forbidden: 403, UnknownPlugin: 404 }
+          )
+        )
+        // Loads the plugin's code from its package again: what a person runs after changing a file
+        // the loader does not watch (outside the package, in its `node_modules`). Allowed to whoever
+        // may enable the plugin, since it restarts it. The upgrade runs to its end, as an enable does.
+        .post("/:id/reload", { params: PluginIdParamsStandard }, context =>
+          run(
+            context,
+            authorizedStatus(context.request, "enable", context.params.id).pipe(
+              Effect.flatMap(
+                (): Effect.Effect<ManagerStatus, ReloadUnavailable | PluginNotReloadable | PluginReloadFailed> =>
+                  reloadPlugin === undefined ? Effect.fail(new ReloadUnavailable()) : reloadPlugin(context.params.id)
+              ),
+              Effect.map(withVersions)
+            ),
+            {
+              Forbidden: 403,
+              UnknownPlugin: 404,
+              ReloadUnavailable: 501,
+              PluginNotReloadable: 409,
+              PluginReloadFailed: {
+                status: 409,
+                detail: error => error.description,
+                extensions: error => ({ loadError: error.error }),
+              },
+            }
           )
         )
     )

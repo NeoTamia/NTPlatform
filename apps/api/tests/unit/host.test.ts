@@ -155,6 +155,49 @@ describe("playground host", () => {
     expect(await states(request)).toEqual({ probe: "enabled" });
   });
 
+  test("reloads an installed plugin through the admin API after a change outside its package", async () => {
+    const { root, directory } = await pluginsDirectory();
+    // A module outside the package, which the loader never watches.
+    await mkdir(join(root, "shared"));
+    await writeFile(join(root, "shared", "word.ts"), `export const word = "one";`);
+    await mkdir(join(directory, "reloaded", "src"), { recursive: true });
+    await writeFile(
+      join(directory, "reloaded", "package.json"),
+      JSON.stringify({ name: "reloaded", version: "1.0.0", ntplatform: { id: "reloaded", plugin: "./src/plugin.ts" } })
+    );
+    const source = `import { definePlugin } from "@neotamia/ntplatform-sdk";
+import { Effect } from "effect";
+import { word } from "../../../shared/word.ts";
+export default definePlugin({ id: "reloaded", name: "reloaded", enable: Effect.asVoid(Effect.sync(() => Reflect.set(globalThis, "hostReloaded", word))) });
+`;
+    await writeFile(join(directory, "reloaded", "src", "plugin.ts"), source);
+    const request = await start({
+      discovery: { directory, allow: { paths: [directory] }, logger: silent },
+      plugins: [definePlugin({ id: "builtin", name: "Builtin" })],
+    });
+    expect(Reflect.get(globalThis, "hostReloaded")).toBe("one");
+    const reload = (id: string) => request(`/api/v1/plugins/${id}/reload`, { method: "POST", headers: admin });
+
+    await writeFile(join(root, "shared", "word.ts"), `export const word = "two";`);
+    const reloaded = await reload("reloaded");
+    expect(reloaded.status).toBe(200);
+    expect(await reloaded.json()).toMatchObject({ id: "reloaded", state: "enabled" });
+    expect(Reflect.get(globalThis, "hostReloaded")).toBe("two");
+
+    await writeFile(join(directory, "reloaded", "src", "plugin.ts"), "export default ;");
+    const failed = await reload("reloaded");
+    expect(failed.status).toBe(409);
+    const body = await failed.json();
+    expect(body).toMatchObject({ code: "PLUGIN_RELOAD_FAILED", loadError: "ImportFailed" });
+    expect(JSON.stringify(body)).not.toContain(root);
+    expect(await states(request)).toMatchObject({ reloaded: "enabled" });
+
+    const builtin = await reload("builtin");
+    expect(builtin.status).toBe(409);
+    expect(await builtin.json()).toMatchObject({ code: "PLUGIN_NOT_RELOADABLE" });
+    expect((await request("/api/v1/plugins/reloaded/reload", { method: "POST" })).status).toBe(403);
+  });
+
   test("serves the example plugin until an admin disables it", async () => {
     const request = await start();
     const created = await request("/api/plugins/example/v1/notes", {
