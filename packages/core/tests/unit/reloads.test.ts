@@ -741,6 +741,52 @@ describe("a plugin whose lazy import fails in enable (#13)", () => {
     await eventually(async () => (await state("edited")) === "enabled", Date.now() + 800);
   });
 
+  test("a plugin disabled by hand while the watcher waits for the lock is not upgraded", async () => {
+    const imports = "waitedImports";
+    await writePackage(join(paths.plugins, "waited"), {
+      "package.json": manifest("waited"),
+      "src/part.ts": `export const part = ;`,
+      "src/plugin.ts": recorder("waited", {
+        prelude: `Reflect.set(globalThis, "${imports}", (Reflect.get(globalThis, "${imports}") ?? 0) + 1);`,
+        body: `const { part } = yield* Effect.promise(() => import("./part"));\n    void part;`,
+      }),
+    });
+    // A package whose import holds the loader's lock until the test lets it go.
+    const hold = Promise.withResolvers<void>();
+    Reflect.set(globalThis, "holdLock", () => hold.promise);
+    const slow = await pluginPackage(join(paths.tmp, "slow"), "slow", {
+      prelude: `await Reflect.get(globalThis, "holdLock")();`,
+    });
+    const decided = Promise.withResolvers<void>();
+    const { run, state, watch } = await setup(
+      {},
+      {
+        files: bun => ({
+          ...bun,
+          isFile: path => {
+            if (path.endsWith("note.json")) decided.resolve();
+            return bun.isFile(path);
+          },
+        }),
+      }
+    );
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    expect(await state("waited")).toBe("failed");
+    await watch();
+    const installing = run(loader => loader.install(slow));
+    // A new loadable file: the watcher decides to retry, then waits for the lock.
+    await writeFile(join(paths.plugins, "waited", "note.json"), "{}");
+    await decided.promise;
+    await Bun.sleep(50);
+    await run((_, manager) => manager.disable("waited"));
+    hold.resolve();
+    await installing;
+    await Bun.sleep(300);
+    expect(Reflect.get(globalThis, imports)).toBe(1);
+    expect(await state("waited")).toBe("disabled");
+  });
+
   test("a plugin disabled by hand is not started by a fix", async () => {
     await lazyBroken("lazy");
     const { run, state, watch } = await setup();

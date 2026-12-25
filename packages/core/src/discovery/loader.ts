@@ -1232,14 +1232,15 @@ export const makePluginLoader = (
             const candidate = yield* Effect.result(readCandidate(path));
             const replaced = Result.isSuccess(candidate) && Option.getOrUndefined(candidate.success)?.id !== id;
             if (!replaced) {
-              // Decided again under the lock: an explicit `upgrade` of the same change may have run
-              // meanwhile. An invalid manifest fails the upgrade and keeps the running version.
+              // Decided again under the lock, always: an explicit `upgrade` of the same change may
+              // have run meanwhile, or an admin may have enabled or disabled the plugin. An invalid
+              // manifest fails the upgrade and keeps the running version.
               const upgraded = yield* Effect.result(
                 serialized(
                   Effect.gen(function* () {
                     const now = installed.get(id);
                     if (now === undefined) return;
-                    if (now.module !== entry.module && (yield* upgradeFor(now, absolute, rescan)) === undefined) return;
+                    if ((yield* upgradeFor(now, absolute, rescan)) === undefined) return;
                     yield* upgrade(id);
                   })
                 )
