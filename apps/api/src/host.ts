@@ -5,7 +5,7 @@
  *
  * @module
  */
-import { PluginManager, type PluginMigrator, retryFailedPlugins } from "@neotamia/ntplatform-core";
+import { PluginManager, type PluginMigrator, errorType, retryFailedPlugins } from "@neotamia/ntplatform-core";
 import { PluginLoader, type PluginLoaderOptions } from "@neotamia/ntplatform-core/discovery";
 import { bunPluginLoader } from "@neotamia/ntplatform-core/discovery/bun";
 import {
@@ -133,7 +133,9 @@ export async function createHost(options: HostOptions) {
           // As `discover` does for a directory it cannot read: logged, and the API goes on. A
           // directory that does not exist yet is watched for by the loader itself.
           yield* Scope.provide(loader.watch, background).pipe(
-            Effect.catch(error => Effect.sync(() => log("error", "plugins.watch.failed", { errorType: error.name })))
+            Effect.catch(error =>
+              Effect.sync(() => log("error", "plugins.watch.failed", { errorType: errorType(error) }))
+            )
           );
         }
         yield* Scope.provide(
