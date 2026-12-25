@@ -43,6 +43,15 @@ An id is what a package claims to be, though: whoever can write to the volume ca
 that claims one of them. To trust the whole volume instead, set `PLUGINS_ALLOW_PATHS: /app/plugins`.
 Whatever loads runs with the API's privileges.
 
+Stopping: on `SIGTERM` the API stops the watcher and the retries (waiting at most 5 seconds for
+them), then its plugins, within a 25 second deadline (`stop_grace_period` is 30 seconds). Plugin
+operations are never cut halfway, so one that holds the plugin manager at that moment (an admin
+`enable`, an install or an upgrade by the watcher, while the plugin's migrations run) keeps the
+plugins from stopping until it ends. Past the deadline the API exits with status 1 without having
+stopped them: their scopes do not close, but the migrations themselves are transactions, rolled
+back when the connection goes. Likewise, migrations that never end keep their plugin out of the
+automatic retries until the API restarts (logged once).
+
 ## Production
 
 1. Publish the API and web images with the OCI workflow. Pull requests build and scan without publishing. Publication requires successful format, lint, type and build checks.
