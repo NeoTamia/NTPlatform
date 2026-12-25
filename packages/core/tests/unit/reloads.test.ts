@@ -1,0 +1,559 @@
+/**
+ * Reloads that must happen, or must not, once a package failed, migrates, or writes files of its own.
+ */
+import { describe, expect, test } from "bun:test";
+import { rename, rm, utimes, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { MigrationFailed, MigrationLocked, ReplaceFailed, type PluginMigratorShape } from "@neotamia/ntplatform-core";
+import { Cause, Duration, Effect, Exit, Scope } from "effect";
+import {
+  eventually,
+  greeterSource,
+  manifest,
+  paths,
+  pluginPackage,
+  recorder,
+  setup,
+  stopped,
+  ticker,
+  useTemporaryDirectory,
+  writeGreeter,
+  writePackage,
+} from "./support/plugins";
+
+useTemporaryDirectory();
+
+const count = (events: readonly string[], event: string) => events.filter(each => each === event).length;
+const greeterFile = (file: string) => join(paths.plugins, "greeter", "src", file);
+
+/** A loader with the greeter discovered, enabled and watched. */
+async function watchedGreeter(options: Parameters<typeof setup>[0] = {}) {
+  await writeGreeter("hello");
+  const harness = await setup(options);
+  await harness.run(loader => loader.discover);
+  await harness.run((_, manager) => manager.enableAll);
+  await harness.watch();
+  return harness;
+}
+
+describe("a package that failed", () => {
+  test("loads once the file with the error is fixed", async () => {
+    const { state, watch } = await setup();
+    await watch();
+    await writePackage(join(paths.plugins, "typo"), {
+      "package.json": manifest("typo"),
+      "src/plugin.ts": "export default definePlugin({ id: ",
+    });
+    await eventually(async () => (await state("typo")) === "absent");
+    await Bun.sleep(100);
+    await pluginPackage(join(paths.plugins, "typo"));
+    await eventually(async () => (await state("typo")) === "enabled");
+  });
+
+  test("loads once an import that timed out is fixed", async () => {
+    const { run, state, watch } = await setup({ loadTimeout: "100 millis" });
+    await watch();
+    await pluginPackage(join(paths.plugins, "stuck"), "stuck", { prelude: "await new Promise(() => {});" });
+    await eventually(async () => (await run(loader => loader.failures)).length === 1);
+    await pluginPackage(join(paths.plugins, "stuck"));
+    await eventually(async () => (await state("stuck")) === "enabled");
+  });
+
+  test("retries when its package.json is touched, for a cause outside the package", async () => {
+    const { run, state, watch } = await setup();
+    await watch();
+    // It imports a file outside the package, which the watcher does not see appear.
+    await pluginPackage(join(paths.plugins, "outside"), "outside", { prelude: 'import "../../../shared/util.ts";' });
+    await eventually(async () => (await run(loader => loader.failures)).length === 1);
+    await writePackage(join(paths.tmp, "shared"), { "util.ts": "export {};" });
+    await Bun.sleep(100);
+    expect(await state("outside")).toBe("absent");
+    const later = new Date(Date.now() + 1000);
+    await utimes(join(paths.plugins, "outside", "package.json"), later, later);
+    await eventually(async () => (await state("outside")) === "enabled");
+  });
+
+  test("upgrades once a file that only the failed version read is fixed", async () => {
+    const { events, run, watch } = await watchedGreeter();
+    void watch;
+    await writePackage(join(paths.plugins, "greeter"), {
+      "src/broken.ts": "export const greeting = ;",
+      "src/plugin.ts": greeterSource().replace('from "./greeting"', 'from "./broken"'),
+    });
+    await eventually(async () => (await run(loader => loader.failures)).length === 1);
+    await writeFile(greeterFile("broken.ts"), `export const greeting = "mended";`);
+    await eventually(() => events.includes("greeter open mended"));
+  });
+});
+
+describe("files a package writes itself", () => {
+  test("a plugin that regenerates a file it imports, with the same contents, is not reloaded again and again", async () => {
+    await writePackage(join(paths.plugins, "regen"), {
+      "package.json": manifest("regen"),
+      "src/config.ts": `export const config = 1;`,
+      "src/label.ts": `export const label = "one";`,
+      "src/plugin.ts": recorder("regen", {
+        prelude: `import { config } from "./config";\nimport { label } from "./label";\nimport { writeFileSync } from "node:fs";\nvoid config;`,
+        body: `writeFileSync(new URL("./config.ts", import.meta.url), "export const config = 1;");
+        probe.record("regen " + label);`,
+      }),
+    });
+    const { events, run, watch } = await setup();
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    await watch();
+
+    await writeFile(join(paths.plugins, "regen", "src", "label.ts"), `export const label = "two";`);
+    await eventually(() => events.includes("regen two"));
+    // The outcome: the new code runs, and the reloads stop.
+    await Bun.sleep(300);
+    const settled = count(events, "regen open");
+    await Bun.sleep(500);
+    expect(count(events, "regen open")).toBe(settled);
+    expect(settled).toBeLessThanOrEqual(3);
+    expect(events.findLast(event => event.startsWith("regen ") && event !== "regen open")).toBe("regen two");
+  });
+
+  test("new files of a running version retry a failed upgrade with a growing delay, reported once", async () => {
+    const attempts = "growingAttempts";
+    await writePackage(join(paths.plugins, "writer"), {
+      "package.json": manifest("writer"),
+      "src/plugin.ts": recorder("writer", {
+        body: `
+        const { writeFileSync, mkdirSync } = yield* Effect.promise(() => import("node:fs"));
+        const root = new URL("..", import.meta.url).pathname;
+        mkdirSync(root + "cache", { recursive: true });
+        let n = 0;
+        yield* Effect.forkScoped(Effect.forever(Effect.andThen(Effect.sync(() => {
+          n++;
+          writeFileSync(root + "cache/" + n + ".json", "{}");
+          writeFileSync(root + "cache/" + n + ".txt", "");
+        }), Effect.sleep("20 millis"))));`,
+      }),
+    });
+    const { logs, run, watch } = await setup({ retryDelay: "300 millis", watchMaxWait: "100 millis" });
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    await watch();
+
+    await writeFile(
+      join(paths.plugins, "writer", "src", "plugin.ts"),
+      `Reflect.set(globalThis, "${attempts}", (Reflect.get(globalThis, "${attempts}") ?? 0) + 1);\nthrow new Error("broken");`
+    );
+    await eventually(() => Reflect.get(globalThis, attempts) === 1);
+    await Bun.sleep(1200);
+    const tried = Reflect.get(globalThis, attempts);
+    expect(typeof tried === "number" && tried >= 2 && tried <= 4).toBe(true);
+    const warnings = logs.filter(log => log.message === "plugin not loaded");
+    expect(warnings).toHaveLength(1);
+  });
+});
+
+/**
+ * A migrator whose first run of `slowFolder` takes `millis` (a retry finds the migrations applied),
+ * and whose first run of `lockedFolder` is locked by another host.
+ */
+function migrator({ slowFolder = "", millis = 0, lockedFolder = "", failsAfterLock = false } = {}) {
+  const runs: string[] = [];
+  let locked = false;
+  const shape: PluginMigratorShape = {
+    migrate: ({ pluginId, folder }) =>
+      Effect.gen(function* () {
+        runs.push(folder);
+        if (folder === lockedFolder && !locked) {
+          locked = true;
+          return yield* new MigrationLocked({ pluginId, waited: Duration.millis(10) });
+        }
+        if (folder === lockedFolder && failsAfterLock) {
+          return yield* new MigrationFailed({ pluginId, cause: new Error("syntax error") });
+        }
+        if (folder === slowFolder && runs.filter(run => run === folder).length === 1) yield* Effect.sleep(millis);
+      }),
+  };
+  return { runs, shape };
+}
+
+const migrating = (label: string, folder: string, prelude = "") =>
+  recorder("notes", { fields: `migrations: "${folder}",`, prelude, body: `probe.record("${label}");` });
+
+test("files a running version writes that cannot be imported (.log, .bin) do not retry a failed upgrade", async () => {
+  const attempts = "textAttempts";
+  await writePackage(join(paths.plugins, "texter"), {
+    "package.json": manifest("texter"),
+    "src/plugin.ts": recorder("texter", {
+      body: `
+      const { writeFileSync, mkdirSync } = yield* Effect.promise(() => import("node:fs"));
+      const root = new URL("..", import.meta.url).pathname;
+      let n = 0;
+      yield* Effect.forkScoped(Effect.forever(Effect.andThen(Effect.sync(() => {
+        writeFileSync(root + "note-" + ++n + ".log", "");
+        mkdirSync(root + "data", { recursive: true });
+        writeFileSync(root + "data/upload-" + n + ".bin", "");
+      }), Effect.sleep("20 millis"))));`,
+    }),
+  });
+  const { run, watch } = await setup({ retryDelay: "50 millis", watchMaxWait: "100 millis" });
+  await run(loader => loader.discover);
+  await run((_, manager) => manager.enableAll);
+  await watch();
+
+  await writeFile(
+    join(paths.plugins, "texter", "src", "plugin.ts"),
+    `Reflect.set(globalThis, "${attempts}", (Reflect.get(globalThis, "${attempts}") ?? 0) + 1);\nthrow new Error("broken");`
+  );
+  await eventually(() => Number(Reflect.get(globalThis, attempts)) >= 1);
+  // The outcome: a bounded number of attempts, then none while the files keep coming.
+  await Bun.sleep(300);
+  const settled = Reflect.get(globalThis, attempts);
+  await Bun.sleep(700);
+  expect(Reflect.get(globalThis, attempts)).toBe(settled);
+  expect(Number(settled)).toBeLessThanOrEqual(2);
+});
+
+describe("upgrades held back by migrations", () => {
+  test("keeps the new version loaded while its migrations run, then starts it", async () => {
+    const v1 = join(paths.tmp, "migrations-v1");
+    const v2 = join(paths.tmp, "migrations-v2");
+    const slow = migrator({ slowFolder: v2, millis: 300 });
+    await writePackage(join(paths.plugins, "notes"), {
+      "package.json": manifest("notes"),
+      "src/plugin.ts": migrating("v1 started", v1),
+    });
+    const { events, run, state } = await setup(
+      { retryDelay: "200 millis" },
+      { migrator: slow.shape, migrationTimeout: "50 millis" }
+    );
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+
+    await writeFile(join(paths.plugins, "notes", "src", "plugin.ts"), migrating("v2 started", v2, ticker("notesV2")));
+    expect(await run(loader => Effect.flip(loader.upgrade("notes")))).toMatchObject({
+      _tag: "ReplaceFailed",
+      current: "new",
+      failure: "pending",
+    });
+    // The manager holds the new version: its modules stay loaded.
+    expect(await stopped("notesV2")).toBe(false);
+    await eventually(async () => (await state("notes")) === "enabled");
+    expect(events).toContain("v2 started");
+    // Once it started, nothing says it failed any more.
+    expect(await run(loader => loader.failures)).toEqual([]);
+  });
+
+  test("retries an upgrade that another host's migrations held back", async () => {
+    const v1 = join(paths.tmp, "migrations-v1");
+    const v2 = join(paths.tmp, "migrations-v2");
+    const locked = migrator({ lockedFolder: v2 });
+    await writePackage(join(paths.plugins, "notes"), {
+      "package.json": manifest("notes"),
+      "src/plugin.ts": migrating("v1 started", v1),
+    });
+    const { events, logs, run } = await setup({ retryDelay: "100 millis" }, { migrator: locked.shape });
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+
+    await writeFile(join(paths.plugins, "notes", "src", "plugin.ts"), migrating("v2 started", v2));
+    expect(await run(loader => Effect.flip(loader.upgrade("notes")))).toMatchObject({
+      _tag: "ReplaceFailed",
+      current: "previous",
+      failure: "locked",
+    });
+    await eventually(() => events.includes("v2 started"));
+    expect(logs.some(log => log.message === "plugin upgrade retried")).toBe(true);
+    expect(locked.runs.filter(folder => folder === v2)).toHaveLength(2);
+  });
+});
+
+describe("closing the loader", () => {
+  test("unregisters its plugins and releases every module at once, retiring ones included", async () => {
+    await pluginPackage(join(paths.plugins, "closing"), "closing", { prelude: ticker("closingV1") });
+    const { close, run, manager } = await setup({ releaseDelay: "1 minute" });
+    await run(loader => loader.discover);
+    await run((_, m) => m.enableAll);
+    await pluginPackage(join(paths.plugins, "closing"), "closing", { prelude: ticker("closingV2") });
+    await run(loader => loader.upgrade("closing"));
+    // The previous version waits out its release delay.
+    expect(await stopped("closingV1")).toBe(false);
+
+    await close();
+    expect(await Effect.runPromise(manager.list)).toEqual([]);
+    expect(await stopped("closingV1")).toBe(true);
+    expect(await stopped("closingV2")).toBe(true);
+  });
+});
+
+describe("races and leftovers", () => {
+  test("an explicit upgrade of a change the watcher also sees restarts once", async () => {
+    const { events, run } = await watchedGreeter({ watchDebounce: "150 millis" });
+    await writeGreeter("again");
+    // Past the margin a file's timestamp may lag the clock by, but before the watcher's batch.
+    await Bun.sleep(50);
+    await run(loader => loader.upgrade("greeter"));
+    await Bun.sleep(400);
+    expect(count(events, "greeter open again")).toBe(1);
+  });
+
+  test("an install still running when the watcher comes leaves no failure", async () => {
+    const { logs, run, watch } = await setup();
+    await watch();
+    const path = await pluginPackage(join(paths.plugins, "slowpoke"), "slowpoke", {
+      prelude: "await Bun.sleep(200);",
+    });
+    await run(loader => loader.install(path));
+    await Bun.sleep(200);
+    expect(await run(loader => loader.failures)).toEqual([]);
+    expect(logs.filter(log => log.message === "plugin not loaded")).toEqual([]);
+  });
+
+  test("forgets the failed upgrade of a package once it is removed", async () => {
+    const { run, state } = await watchedGreeter();
+    await writeFile(greeterFile("plugin.ts"), "export default {};");
+    await eventually(async () => (await run(loader => loader.failures)).length === 1);
+    await rm(join(paths.plugins, "greeter"), { recursive: true });
+    await eventually(async () => (await state("greeter")) === "absent");
+    await eventually(async () => (await run(loader => loader.failures)).length === 0);
+  });
+
+  test("a package uninstalled on request stays so until its package.json changes or is touched", async () => {
+    const { run, state } = await watchedGreeter();
+    await run(loader => loader.uninstall("greeter"));
+    await writeFile(greeterFile("greeting.ts"), `export const greeting = "touched";`);
+    await Bun.sleep(300);
+    expect(await state("greeter")).toBe("absent");
+
+    await writeFile(
+      join(paths.plugins, "greeter", "package.json"),
+      JSON.stringify({ name: "greeter", version: "2.0.0", ntplatform: { id: "greeter", plugin: "./src/plugin.ts" } })
+    );
+    await eventually(async () => (await state("greeter")) === "enabled");
+  });
+});
+
+/** A greeter whose `enable` takes 400 ms, and says when it starts. */
+const slowEnable = (greeting: string) =>
+  writePackage(join(paths.plugins, "greeter"), {
+    "src/greeting.ts": `export const greeting = "${greeting}";`,
+    "src/plugin.ts": greeterSource({
+      enable: 'probe.record("enabling " + greeting);\n    yield* Effect.sleep("400 millis");',
+    }),
+  });
+
+describe("fourth review", () => {
+  test("a crash log written by each failed attempt does not retry it", async () => {
+    const attempts = "crashAttempts";
+    const { watch } = await setup({ watchMaxWait: "100 millis" });
+    await watch();
+    await writePackage(join(paths.plugins, "crashy"), {
+      "package.json": manifest("crashy"),
+      "src/plugin.ts": `
+        import { writeFileSync } from "node:fs";
+        Reflect.set(globalThis, "${attempts}", (Reflect.get(globalThis, "${attempts}") ?? 0) + 1);
+        writeFileSync(new URL("../crash-" + Date.now() + ".log", import.meta.url), "boom");
+        throw new Error("boom");`,
+    });
+    await eventually(() => Number(Reflect.get(globalThis, attempts)) >= 1);
+    await Bun.sleep(400);
+    const settled = Reflect.get(globalThis, attempts);
+    await Bun.sleep(800);
+    expect(Reflect.get(globalThis, attempts)).toBe(settled);
+    expect(Number(settled)).toBeLessThanOrEqual(2);
+  });
+
+  test("a save made during the enable of the version before it is loaded, twice in a row", async () => {
+    await writeGreeter("one");
+    await slowEnable("one");
+    const { events, run, watch } = await setup();
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    await watch();
+
+    await slowEnable("two");
+    await eventually(() => events.includes("enabling two"));
+    // Saved while "two" starts: its import read "two", so "three" must load next.
+    await writeFile(greeterFile("greeting.ts"), `export const greeting = "three";`);
+    await eventually(() => events.includes("enabling three"));
+    await writeFile(greeterFile("greeting.ts"), `export const greeting = "four";`);
+    await eventually(() => events.includes("greeter open four"), Date.now() + 5000);
+  });
+
+  test("a plugin disabled by hand while its migrations are pending stays disabled", async () => {
+    const v1 = join(paths.tmp, "migrations-v1");
+    const v2 = join(paths.tmp, "migrations-v2");
+    const slow = migrator({ slowFolder: v2, millis: 300 });
+    await writePackage(join(paths.plugins, "notes"), {
+      "package.json": manifest("notes"),
+      "src/plugin.ts": migrating("v1 started", v1),
+    });
+    const { run, state } = await setup(
+      { retryDelay: "200 millis" },
+      { migrator: slow.shape, migrationTimeout: "50 millis" }
+    );
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    await writeFile(join(paths.plugins, "notes", "src", "plugin.ts"), migrating("v2 started", v2));
+    await run(loader => Effect.flip(loader.upgrade("notes")));
+    await run((_, manager) => manager.disable("notes"));
+    // Past the retries' first delays: none of them enables it.
+    await Bun.sleep(900);
+    expect(await state("notes")).toBe("disabled");
+  });
+
+  test("an upgrade retried after a lock reports a failure of another kind", async () => {
+    const v1 = join(paths.tmp, "migrations-v1");
+    const v2 = join(paths.tmp, "migrations-v2");
+    const broken = migrator({ lockedFolder: v2, failsAfterLock: true });
+    await writePackage(join(paths.plugins, "notes"), {
+      "package.json": manifest("notes"),
+      "src/plugin.ts": migrating("v1 started", v1),
+    });
+    const { run, state } = await setup({ retryDelay: "100 millis" }, { migrator: broken.shape });
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    await writeFile(join(paths.plugins, "notes", "src", "plugin.ts"), migrating("v2 started", v2));
+    await run(loader => Effect.flip(loader.upgrade("notes")));
+    await eventually(async () =>
+      (await run(loader => loader.failures)).some(
+        ({ error }) => error instanceof ReplaceFailed && error.failure === "migration"
+      )
+    );
+    expect(await state("notes")).toBe("enabled");
+  });
+
+  test("closing the loader after the manager still releases every module", async () => {
+    await pluginPackage(join(paths.plugins, "late"), "late", { prelude: ticker("lateTicks") });
+    const { close, manager, run } = await setup();
+    await run(loader => loader.discover);
+    await run((_, m) => m.enableAll);
+    await Effect.runPromise(manager.close);
+    await close();
+    expect(await stopped("lateTicks")).toBe(true);
+  });
+
+  test("a closed loader runs no operation, and its watcher installs nothing", async () => {
+    const { close, loader, logs, state, watch } = await setup();
+    await watch();
+    await close();
+    const path = await pluginPackage(join(paths.plugins, "afterwards"));
+    const exit = await Effect.runPromiseExit(loader.install(path));
+    expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
+    await Bun.sleep(300);
+    expect(await state("afterwards")).toBe("absent");
+    expect(logs.filter(log => log.message === "plugin watcher batch failed")).toEqual([]);
+  });
+});
+
+describe("fifth review", () => {
+  test("an import of a file renamed since an earlier load fails, and says to restart the host", async () => {
+    const { logs, run } = await watchedGreeter();
+    await rename(greeterFile("greeting.ts"), greeterFile("greeting.js"));
+    await writeFile(greeterFile("plugin.ts"), greeterSource());
+    const error = await run(loader => Effect.flip(loader.upgrade("greeter")));
+    expect(error).toMatchObject({ _tag: "ImportFailed", missing: greeterFile("greeting.ts") });
+    expect(logs.some(log => log.message.includes("restart the host to pick up renamed files"))).toBe(true);
+  });
+
+  test("a version that went stale while discover loaded it reloads once the watcher starts", async () => {
+    await writeGreeter("first");
+    // The module rewrites the greeting it imported: the code that runs is not what is on disk.
+    await writeFile(
+      greeterFile("plugin.ts"),
+      `import { writeFileSync } from "node:fs";\nwriteFileSync(new URL("./greeting.ts", import.meta.url), 'export const greeting = "second";');\n${greeterSource()}`
+    );
+    const { events, run, watch } = await setup();
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    expect(events).toEqual(["greeter open first"]);
+    await watch();
+    await eventually(() => events.includes("greeter open second"));
+  });
+
+  test("an edit of a file a failed attempt read retries at once, whatever the delay", async () => {
+    const { state, watch } = await setup({ retryDelay: "10 seconds" });
+    await watch();
+    await writePackage(join(paths.plugins, "eager"), {
+      "package.json": manifest("eager"),
+      "src/plugin.ts": "export default definePlugin({ id: ",
+    });
+    await Bun.sleep(150);
+    await writeFile(join(paths.plugins, "eager", "src", "plugin.ts"), "throw new Error('still wrong');");
+    await Bun.sleep(150);
+    await pluginPackage(join(paths.plugins, "eager"));
+    await eventually(async () => (await state("eager")) === "enabled", Date.now() + 2000);
+  });
+
+  test("a failed package that imports a TOML file retries when that file is fixed", async () => {
+    const { state, watch } = await setup();
+    await watch();
+    await writePackage(join(paths.plugins, "configured"), {
+      "package.json": manifest("configured"),
+      "src/config.toml": "name = ",
+      "src/plugin.ts": recorder("configured", { prelude: 'import config from "./config.toml";\nvoid config;' }),
+    });
+    await eventually(async () => (await state("configured")) === "absent");
+    await Bun.sleep(150);
+    await writeFile(join(paths.plugins, "configured", "src", "config.toml"), 'name = "fine"');
+    await eventually(async () => (await state("configured")) === "enabled");
+  });
+
+  test("a pending start that then fails otherwise replaces the pending failure", async () => {
+    const v1 = join(paths.tmp, "migrations-v1");
+    const v2 = join(paths.tmp, "migrations-v2");
+    let v2Runs = 0;
+    const shape: PluginMigratorShape = {
+      migrate: ({ pluginId, folder }) =>
+        Effect.gen(function* () {
+          if (folder !== v2) return;
+          v2Runs++;
+          // The first run outlives the manager's wait; the next one fails.
+          if (v2Runs === 1) return yield* Effect.sleep(300);
+          return yield* new MigrationFailed({ pluginId, cause: new Error("syntax error") });
+        }),
+    };
+    await writePackage(join(paths.plugins, "notes"), {
+      "package.json": manifest("notes"),
+      "src/plugin.ts": migrating("v1 started", v1),
+    });
+    const { run } = await setup({ retryDelay: "400 millis" }, { migrator: shape, migrationTimeout: "50 millis" });
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    await writeFile(join(paths.plugins, "notes", "src", "plugin.ts"), migrating("v2 started", v2));
+    expect(await run(loader => Effect.flip(loader.upgrade("notes")))).toMatchObject({ failure: "pending" });
+    await eventually(async () =>
+      (await run(loader => loader.failures)).some(
+        ({ error }) => error instanceof ReplaceFailed && error.failure === "migration"
+      )
+    );
+  });
+
+  test("a lazily imported module rewritten with the same contents does not reload", async () => {
+    await writePackage(join(paths.plugins, "lazy"), {
+      "package.json": manifest("lazy"),
+      "src/part.ts": `export const part = "one";`,
+      "src/plugin.ts": recorder("lazy", {
+        body: `const { part } = yield* Effect.promise(() => import("./part"));\n    void part;`,
+      }),
+    });
+    const { events, run, watch } = await setup();
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    await watch();
+    for (const round of [1, 2, 3]) {
+      // oxlint-disable-next-line no-await-in-loop -- one batch per rewrite, on purpose.
+      await writeFile(join(paths.plugins, "lazy", "src", "part.ts"), `export const part = "one";`);
+      // oxlint-disable-next-line no-await-in-loop -- same.
+      await Bun.sleep(100 + round);
+    }
+    expect(count(events, "lazy open")).toBe(1);
+    await writeFile(join(paths.plugins, "lazy", "src", "part.ts"), `export const part = "two";`);
+    await eventually(() => count(events, "lazy open") === 2);
+  });
+
+  test("a closed loader refuses to watch", async () => {
+    const { close, loader } = await setup();
+    await close();
+    const scope = await Effect.runPromise(Scope.make());
+    const exit = await Effect.runPromiseExit(Scope.provide(loader.watch, scope));
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+    expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
+  });
+});

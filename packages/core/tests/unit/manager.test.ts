@@ -924,7 +924,7 @@ describe("third review", () => {
     await run(m => m.enable("flaky"));
     const broken = definePlugin({ id: "flaky", name: "Broken", enable: Effect.fail(new Error("v2 is broken")) });
     const error = await run(m => Effect.flip(m.replace("flaky", broken)));
-    expect(error).toMatchObject({ _tag: "ReplaceFailed", restored: false });
+    expect(error).toMatchObject({ _tag: "ReplaceFailed", restored: false, current: "previous", failure: "error" });
     expect(await state("flaky")).toBe("failed");
   });
 

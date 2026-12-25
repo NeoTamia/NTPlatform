@@ -119,17 +119,30 @@ export class ServiceConflict extends Data.TaggedError("ServiceConflict")<{
 }
 
 /**
- * The new version of a running plugin did not start (it failed, or it waits for services). The
- * previous version was put back; `restored` tells whether it runs again.
+ * The new version of a running plugin did not start (it failed, or it waits for services).
+ * `current` tells which definition the manager holds now: the previous one, put back, and
+ * `restored` tells whether it runs again; or the new one, kept while its migrations still run.
  */
 export class ReplaceFailed extends Data.TaggedError("ReplaceFailed")<{
   readonly id: string;
   readonly reason: string;
   readonly restored: boolean;
+  /**
+   * The definition the manager holds now: the previous one, or the new one when it must not be
+   * rolled back (its migrations are still running).
+   */
+  readonly current: "previous" | "new";
+  /** Why the new version failed, when it failed rather than waited for a service. */
+  readonly failure?: FailureReason;
 }> {
   override get message(): string {
-    const previous = this.restored ? "the previous version runs again" : "the previous version did not restart either";
-    return `The new version of "${this.id}" did not start (${this.reason}); ${previous}`;
+    const outcome =
+      this.current === "new"
+        ? "the new version stays in place until its migrations finish"
+        : this.restored
+          ? "the previous version runs again"
+          : "the previous version did not restart either";
+    return `The new version of "${this.id}" did not start (${this.reason}); ${outcome}`;
   }
 }
 
@@ -787,7 +800,13 @@ export const makePluginManager = <HostServices = never>(
               // The old code must not run while the new schema may still be changing.
               yield* startWaiting(op);
               const reason = entry.failure?.message ?? "its migrations are still running";
-              return yield* new ReplaceFailed({ id, reason, restored: false });
+              return yield* new ReplaceFailed({
+                id,
+                reason,
+                restored: false,
+                current: "new",
+                ...(entry.failure ? { failure: entry.failure.reason } : {}),
+              });
             }
             if (entry.state !== "enabled") {
               const reason =
@@ -796,18 +815,25 @@ export const makePluginManager = <HostServices = never>(
                       .map(key => `"${key}"`)
                       .join(", ")}`
                   : (entry.failure?.message ?? "it failed");
+              const failure = entry.state === "failed" && entry.failure ? { failure: entry.failure.reason } : {};
               // The previous version only comes back once the new one has fully stopped.
               yield* awaitCleanups(cleanup => cleanup.pluginId === id, entry.log);
               entry.definition = previous;
               if ([...cleanups].some(cleanup => cleanup.pluginId === id)) {
                 fail(entry, "error", "the new version is still stopping; enable the plugin again once it has");
-                return yield* new ReplaceFailed({ id, reason, restored: false });
+                return yield* new ReplaceFailed({ id, reason, restored: false, current: "previous", ...failure });
               }
               setState(entry, "registered");
               // The previous version's migrations ran when it was enabled.
               yield* enableEntry(entry, op, { migrate: false });
               yield* startWaiting(op);
-              return yield* new ReplaceFailed({ id, reason, restored: toStatus(entry).state === "enabled" });
+              return yield* new ReplaceFailed({
+                id,
+                reason,
+                restored: toStatus(entry).state === "enabled",
+                current: "previous",
+                ...failure,
+              });
             }
             yield* startWaiting(op);
             return toStatus(entry);
