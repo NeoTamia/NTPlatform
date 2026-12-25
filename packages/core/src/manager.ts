@@ -51,7 +51,7 @@ import {
   Tracer,
 } from "effect";
 import { errorType } from "./error-type";
-import { MigrationLocked, PluginMigrator } from "./migrator";
+import { MigrationFailed, MigrationLocked, PluginMigrator } from "./migrator";
 
 export type PluginState = "registered" | "migrating" | "enabling" | "enabled" | "waiting" | "disabled" | "failed";
 
@@ -728,13 +728,11 @@ export const makePluginManager = <HostServices = never>(
         fail(entry, "locked", `${error.message} after ${Duration.format(error.waited)}; it is retried later`);
       } else {
         const type = errorType(error);
-        // The migrator's own error says nothing more than the reason; another one is a defect.
-        fail(
-          entry,
-          "migration",
-          type === "MigrationFailed" ? "migrations failed" : `migrations failed (${type})`,
-          type
-        );
+        // The migrator's own error says what the database answered by its SQLSTATE only; another
+        // error is a defect, shown by its type.
+        const code = error instanceof MigrationFailed ? sqlStateOf(error) : undefined;
+        const detail = error instanceof MigrationFailed ? (code === undefined ? "" : ` (${code})`) : ` (${type})`;
+        fail(entry, "migration", `migrations failed${detail}`, type);
       }
       return false;
     };
@@ -1236,6 +1234,11 @@ export const makePluginManager = <HostServices = never>(
       ),
     };
   });
+
+/** A SQLSTATE is five letters or digits: anything else a migrator put there is not shown. */
+function sqlStateOf({ sqlState }: MigrationFailed): string | undefined {
+  return typeof sqlState === "string" && /^[0-9A-Z]{5}$/u.test(sqlState) ? sqlState : undefined;
+}
 
 /** The fields of a `ReplaceFailed` that describe the new version's failure. */
 function failureOf(failure: PluginFailure | undefined): { failure?: FailureReason; errorType?: string } {

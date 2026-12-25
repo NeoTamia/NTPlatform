@@ -20,7 +20,13 @@ export interface PluginMigrations {
 
 export class MigrationFailed extends Data.TaggedError("MigrationFailed")<{
   readonly pluginId: string;
+  /** What the database answered: kept for the host, never logged nor served (it may quote SQL). */
   readonly cause: unknown;
+  /**
+   * The SQLSTATE of the database's answer (`42704`), when it has one: five letters or digits,
+   * shown in the plugin's failure message.
+   */
+  readonly sqlState?: string;
 }> {
   override get message(): string {
     return "migrations failed";

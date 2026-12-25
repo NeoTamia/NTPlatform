@@ -104,6 +104,24 @@ describe("migrations", () => {
     expect(enabled).toBe(false);
   });
 
+  test("a failed migration names the SQLSTATE of the database's answer, and only one", async () => {
+    const states = new Map([
+      ["coded", "42704"],
+      ["odd", "/run/secrets/token-XYZ"],
+    ]);
+    const manager = await managerWith(() => ({
+      migrate: ({ pluginId }) =>
+        Effect.fail(new MigrationFailed({ pluginId, cause: new Error("x"), sqlState: states.get(pluginId) ?? "" })),
+    }));
+    await run(Effect.forEach(states.keys(), id => manager.register(definePlugin({ id, name: id, migrations }))));
+    expect(await run(manager.enable("coded"))).toMatchObject({
+      failure: { reason: "migration", message: "migrations failed (42704)", errorType: "MigrationFailed" },
+    });
+    expect(await run(manager.enable("odd"))).toMatchObject({
+      failure: { reason: "migration", message: "migrations failed", errorType: "MigrationFailed" },
+    });
+  });
+
   test("a plugin with migrations fails when the host has no migrator", async () => {
     const manager = await managerWith();
     await run(manager.register(notes()));

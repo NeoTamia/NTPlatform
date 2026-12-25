@@ -23,7 +23,7 @@ import {
 import { DrizzleQueryError } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { Duration, Effect, Layer } from "effect";
-import postgres from "postgres";
+import postgres, { PostgresError } from "postgres";
 import { LockWaitTimeout, MIGRATIONS_LOCK, MigrationCancelled, migrateLocked } from "./migrations";
 
 /** Schema of the tables that record each plugin's applied migrations. */
@@ -88,7 +88,7 @@ export function pluginMigratorLayer(databaseUrl: string): Layer.Layer<PluginMigr
               Effect.fail(
                 error instanceof LockWaitTimeout
                   ? new MigrationLocked({ pluginId: plugin.pluginId, waited: Duration.millis(error.waitedMs) })
-                  : new MigrationFailed({ pluginId: plugin.pluginId, cause: databaseCause(error) })
+                  : migrationFailed(plugin.pluginId, databaseCause(error))
               )
             )
         );
@@ -169,6 +169,12 @@ export function pluginDatabaseLayer(databaseUrl: string, options?: PluginDatabas
  * Drizzle wraps a failed statement in an error whose message holds the whole query; the database's
  * own error, its cause, says what went wrong.
  */
+/** The run's failure, with the SQLSTATE when the database answered one (`postgres` sets `code`). */
+function migrationFailed(pluginId: string, cause: unknown): MigrationFailed {
+  const code = cause instanceof PostgresError ? cause.code : undefined;
+  return new MigrationFailed({ pluginId, cause, ...(typeof code === "string" ? { sqlState: code } : {}) });
+}
+
 function databaseCause(error: unknown): unknown {
   return error instanceof DrizzleQueryError && error.cause !== undefined ? error.cause : error;
 }
