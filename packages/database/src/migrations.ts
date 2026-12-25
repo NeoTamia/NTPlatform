@@ -45,7 +45,7 @@ export interface MigrationRun {
 
 /**
  * How the session of a cancelled run was ended: `terminated` by `pg_terminate_backend`, which
- * waited for it; `none` when the run had no session yet. `refused` (the function returned false)
+ * waited for it, or found it already gone; `none` when the run had no session yet. `refused` (the function returned false)
  * and `unreachable` (no connection to run it on) leave the session to notice its closed client,
  * within `CLIENT_CHECK_INTERVAL_MS` while a statement runs: it then rolls back and lets go of its
  * locks, but after the run rejected.
@@ -187,27 +187,31 @@ export async function migrateLocked(databaseUrl: string, run: MigrationRun): Pro
   }
 }
 
-/** A server session. */
+/** A server session, told apart from a later one that reuses its pid by when it started. */
 interface Session {
   readonly pid: number;
+  readonly startedAt: string;
 }
 
 async function currentSession(client: postgres.Sql): Promise<Session> {
-  const [row] = await client<{ pid: number }[]>`select pg_backend_pid() as pid`;
-  if (!row) throw new Error("the migration session has no pid");
+  const [row] = await client<{ pid: number; startedAt: string }[]>`
+    select pid, backend_start::text as "startedAt" from pg_stat_activity where pid = pg_backend_pid()`;
+  if (!row) throw new Error("the migration session is not in pg_stat_activity");
   return row;
 }
 
 /**
  * Terminates a session from a connection of its own, waiting at most `TERMINATE_WAIT_MS` for it to
- * end.
+ * end. Only that session: once it ended, its pid may name another one.
  */
 async function terminateBackend(databaseUrl: string, session: Session): Promise<Termination> {
   const killer = postgres(databaseUrl, { max: 1, connect_timeout: 5, idle_timeout: 0, onnotice: () => {} });
   try {
-    const [row] = await killer<{ terminated: boolean }[]>`
-      select pg_terminate_backend(${session.pid}::int, ${TERMINATE_WAIT_MS}::bigint) as terminated`;
-    return row?.terminated ? "terminated" : "refused";
+    const rows = await killer<{ terminated: boolean }[]>`
+      select pg_terminate_backend(pid, ${TERMINATE_WAIT_MS}::bigint) as terminated
+      from pg_stat_activity where pid = ${session.pid}::int and backend_start::text = ${session.startedAt}`;
+    // No row: the session already ended.
+    return rows.every(row => row.terminated) ? "terminated" : "refused";
   } catch {
     return "unreachable";
   } finally {
