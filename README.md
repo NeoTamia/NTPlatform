@@ -89,13 +89,13 @@ A plugin package declares itself in its `package.json` (`"ntplatform": { "id": "
 "plugin": "./src/plugin.ts" }`) and is loaded at runtime by the core's plugin loader, never
 bundled into the API. The API reads:
 
-| Variable                | Default                                 | Meaning                                                                                                       |
-| ----------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `PLUGINS_DIR`           | none: nothing is discovered             | Directory whose sub-directories (and `@scope/*`) are plugin packages, relative to the API's working directory |
-| `PLUGINS_ALLOW_IDS`     | none                                    | Comma-separated plugin ids the API trusts                                                                     |
-| `PLUGINS_ALLOW_PATHS`   | `PLUGINS_DIR` in development, else none | Comma-separated directories whose packages the API trusts (compared as real paths)                            |
-| `PLUGINS_WATCH`         | `true` in development, else `false`     | Install, upgrade and uninstall packages as `PLUGINS_DIR` changes                                              |
-| `PLUGINS_RETRY_SECONDS` | `30`                                    | How often plugins whose failure may pass (`locked`, `pending`, `interrupted`) are retried                     |
+| Variable                | Default                                 | Meaning                                                                                                                                            |
+| ----------------------- | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PLUGINS_DIR`           | none: nothing is discovered             | Directory whose sub-directories (and `@scope/*`) are plugin packages, relative to the API's working directory                                      |
+| `PLUGINS_ALLOW_IDS`     | none                                    | Comma-separated plugin ids the API trusts                                                                                                          |
+| `PLUGINS_ALLOW_PATHS`   | `PLUGINS_DIR` in development, else none | Comma-separated directories whose packages the API trusts (compared as real paths)                                                                 |
+| `PLUGINS_WATCH`         | `true` in development, else `false`     | Install, upgrade and uninstall packages as `PLUGINS_DIR` changes                                                                                   |
+| `PLUGINS_RETRY_SECONDS` | `30`                                    | First wait before retrying a plugin whose failure may pass (`locked`, `pending`, `interrupted`); doubled after each failed retry, up to 10 minutes |
 
 Plugins are denied by default, as the loader does. "In development" means `NODE_ENV` is
 `development` or `test`; without `NODE_ENV`, the API takes the production defaults. Setting either
