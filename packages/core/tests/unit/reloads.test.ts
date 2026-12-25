@@ -510,15 +510,16 @@ describe("fifth review", () => {
   });
 
   test("a failed package that imports a TOML file retries when that file is fixed", async () => {
-    const { state, watch } = await setup();
+    const { run, state, watch } = await setup();
     await watch();
     await writePackage(join(paths.plugins, "configured"), {
       "package.json": manifest("configured"),
       "src/config.toml": "name = ",
       "src/plugin.ts": recorder("configured", { prelude: 'import config from "./config.toml";\nvoid config;' }),
     });
-    await eventually(async () => (await state("configured")) === "absent");
-    await Bun.sleep(150);
+    // Once the attempt failed: an import that fails to parse it does not list the TOML file, so a fix
+    // that lands during the attempt is taken for the attempt's own output, and retries nothing.
+    await eventually(async () => (await run(loader => loader.failures)).length === 1);
     await writeFile(join(paths.plugins, "configured", "src", "config.toml"), 'name = "fine"');
     await eventually(async () => (await state("configured")) === "enabled");
   });
