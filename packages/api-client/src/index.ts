@@ -42,11 +42,13 @@ const hostFetch = (timeoutMs: number | undefined) =>
     const response = await fetch(input, { ...init, ...(signal ? { signal } : {}) });
     const type = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
     if (type === undefined || !jsonTypes.has(type)) return response;
-    const body = await response.text();
+    // A copy is read, so that a valid answer reaches Eden untouched (`url`, `redirected`, `type`).
+    const body = await response.clone().text();
+    if (isJson(body)) return response;
     const headers = new Headers(response.headers);
-    // The body is read: its length and encoding headers no longer describe what Eden gets.
+    // The body is decoded text now: its length and encoding headers no longer describe it.
     for (const name of ["content-length", "content-encoding", "transfer-encoding"]) headers.delete(name);
-    if (!isJson(body)) headers.set("content-type", "text/plain");
+    headers.set("content-type", "text/plain");
     return new Response(body, { status: response.status, statusText: response.statusText, headers });
   };
 

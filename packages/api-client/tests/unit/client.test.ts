@@ -50,6 +50,12 @@ describe("host client", () => {
     expect(seen).toEqual([{ method: "GET", path: "/api/v1/plugins", authorization: "Bearer t" }]);
   });
 
+  test("hands a valid JSON answer to Eden as it arrived", async () => {
+    const { response } = await createHostClient(baseURL).api.v1.plugins.get();
+    expect(response?.url).toBe(`${baseURL}/api/v1/plugins`);
+    expect(response?.headers.get("content-type")).toStartWith("application/json");
+  });
+
   test("returns the problem document of an error answer", async () => {
     const { data, error, status } = await createHostClient(baseURL).api.v1.plugins({ id: "gone" }).get();
     expect(data).toBeNull();
