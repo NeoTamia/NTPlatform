@@ -8,7 +8,7 @@ import {
   type PluginManagerShape,
 } from "@neotamia/ntplatform-core";
 import { definePlugin, type Logger } from "@neotamia/ntplatform-sdk";
-import { Duration, Effect, Exit, Scope } from "effect";
+import { Duration, Effect, Exit, Fiber, Scope } from "effect";
 import { TestClock } from "effect/testing";
 
 const silent: Logger = { info() {}, warn() {}, error() {} };
@@ -58,20 +58,36 @@ const state = (manager: PluginManagerShape, id = "notes") =>
   Effect.map(manager.status(id), status => status.state).pipe(Effect.orDie);
 
 describe("periodic retry", () => {
-  test("starts a plugin another host's migrations held back, once its failure is an interval old", async () => {
+  test("starts a plugin another host's migrations held back, waiting longer after each failure", async () => {
     const { state: lock, migrator } = lockable();
     await withRetry(migrator, manager =>
       Effect.gen(function* () {
         expect(yield* manager.status("notes")).toMatchObject({ state: "failed", failure: { reason: "locked" } });
         yield* TestClock.adjust("30 seconds");
-        // Still locked: retried, failed again.
+        // Still locked: retried, failed again. The next retry waits twice as long.
         expect(lock.runs).toBe(2);
         lock.locked = false;
-        yield* TestClock.adjust("29 seconds");
+        yield* TestClock.adjust("59 seconds");
         expect(yield* state(manager)).toBe("failed");
+        expect(lock.runs).toBe(2);
         yield* TestClock.adjust("1 second");
         expect(yield* state(manager)).toBe("enabled");
         expect(lock.runs).toBe(3);
+      })
+    );
+  });
+
+  test("waits at most the longest interval between two retries", async () => {
+    const { state: lock, migrator } = lockable();
+    await withRetry(migrator, () =>
+      Effect.gen(function* () {
+        // Retries at 30 s, 1 min 30, 3 min 30, 7 min 30 and 15 min 30, then 10 min later (not 16).
+        yield* TestClock.adjust("15 minutes");
+        expect(lock.runs).toBe(5);
+        yield* TestClock.adjust("150 seconds");
+        expect(lock.runs).toBe(6);
+        yield* TestClock.adjust("10 minutes");
+        expect(lock.runs).toBe(7);
       })
     );
   });
@@ -165,6 +181,72 @@ describe("retryFailed", () => {
         expect(yield* state(manager, "other")).toBe("enabled");
         expect(yield* state(manager)).toBe("failed");
       }).pipe(Effect.orDie)
+    );
+  });
+});
+
+describe("retries and migrations", () => {
+  test("leaves a plugin whose migrations still run on this host until they end", async () => {
+    let runs = 0;
+    const migrator = PluginMigrator.of({
+      migrate: () =>
+        Effect.andThen(
+          Effect.sync(() => runs++),
+          runs === 0 ? Effect.sleep("5 minutes") : Effect.void
+        ),
+    });
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const manager = yield* makePluginManager({ logger: () => silent, migrationTimeout: "1 minute" }).pipe(
+          Effect.provideService(PluginMigrator, migrator)
+        );
+        yield* manager.register(notes);
+        const boot = yield* Effect.forkChild(manager.enableAll);
+        yield* TestClock.adjust("1 minute");
+        yield* Fiber.join(boot);
+        expect(yield* manager.status("notes")).toMatchObject({ state: "failed", failure: { reason: "pending" } });
+        const retry = yield* Effect.forkChild(manager.retryFailed());
+        // Past the release wait a retry would spend on the running migrations before starting them again.
+        yield* TestClock.adjust("11 seconds");
+        expect(yield* Fiber.join(retry)).toEqual([]);
+        expect(runs).toBe(1);
+        yield* TestClock.adjust("4 minutes");
+        expect(yield* manager.retryFailed()).toEqual(["notes"]);
+        expect(yield* state(manager)).toBe("enabled");
+        expect(runs).toBe(2);
+      }).pipe(Effect.orDie, Effect.provide(TestClock.layer()))
+    );
+  });
+
+  test("an unrelated disable waits for a retry held by another host's lock only briefly", async () => {
+    // Waits for the lock half of the time it is given, like the Drizzle migrator, then gives up.
+    const migrator = PluginMigrator.of({
+      migrate: ({ pluginId, timeout }) =>
+        Effect.andThen(
+          Effect.sleep(Duration.divideUnsafe(timeout, 2)),
+          Effect.fail(new MigrationLocked({ pluginId, waited: Duration.divideUnsafe(timeout, 2) }))
+        ),
+    });
+    const other = definePlugin({ id: "other", name: "Other" });
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const manager = yield* makePluginManager({ logger: () => silent }).pipe(
+          Effect.provideService(PluginMigrator, migrator)
+        );
+        yield* manager.register(notes);
+        yield* manager.register(other);
+        const boot = yield* Effect.forkChild(manager.enableAll);
+        yield* TestClock.adjust("150 seconds");
+        yield* Fiber.join(boot);
+        const retry = yield* Effect.forkChild(manager.retryFailed());
+        yield* Effect.yieldNow;
+        const disable = yield* Effect.forkChild(manager.disable("other"));
+        yield* TestClock.adjust("5 seconds");
+        yield* Effect.yieldNow;
+        expect(disable.pollUnsafe()).toBeDefined();
+        expect(yield* state(manager, "other")).toBe("disabled");
+        expect(yield* Fiber.join(retry)).toEqual(["notes"]);
+      }).pipe(Effect.orDie, Effect.provide(TestClock.layer()))
     );
   });
 });

@@ -256,8 +256,10 @@ describe("upgrades held back by migrations", () => {
     await run((_, manager) => manager.enableAll);
     await writeFile(join(paths.plugins, "notes", "src", "plugin.ts"), migrating("v2 started", v2));
     await run(loader => Effect.flip(loader.upgrade("notes")));
-    // What `retryFailedPlugins` does on its next check, before the loader's first retry.
-    expect(await run((_, manager) => manager.retryFailed())).toEqual(["notes"]);
+    // What `retryFailedPlugins` does on its checks, before the loader's first retry: nothing while
+    // the migrations run, then a start once they ended.
+    expect(await run((_, manager) => manager.retryFailed())).toEqual([]);
+    await eventually(async () => (await run((_, manager) => manager.retryFailed())).length > 0);
     expect(await state("notes")).toBe("enabled");
     // Past the loader's first retry: it saw the plugin running.
     await Bun.sleep(800);

@@ -4,10 +4,13 @@
  * Without it, such a plugin stays failed until something calls `enableAll`, usually the next start.
  *
  * Each check calls the manager's `retryFailed`, which retries only the plugins failed for one of
- * those reasons at least one interval ago and never a plugin disabled explicitly. A failure that
- * someone else just retried (an admin, the plugin loader's own retries of an upgrade) is therefore
- * left to them for another interval. Checks run one after the other, never two at once; a check
- * that finds nothing to retry does not wait for the manager's running operation.
+ * those reasons long enough ago and never a plugin disabled explicitly. A failure that someone
+ * else just retried (an admin, the plugin loader's own retries of an upgrade) is therefore left to
+ * them for another interval. A plugin that fails again waits twice as long before the next retry,
+ * up to `maxInterval`. A plugin whose migrations still run on this host is left until they end.
+ * A retry's migrations wait at most `migrationTimeout` (another host's lock: half of it), so that
+ * the manager is never held long by a retry. Checks run one after the other, never two at once; a
+ * check that finds nothing to retry does not wait for the manager's running operation.
  *
  * @module
  */
@@ -20,12 +23,15 @@ export interface PluginRetryOptions {
    * 30 seconds.
    */
   readonly interval?: Duration.Input;
+  /** Longest wait before retrying a plugin that keeps failing. Defaults to 10 minutes. */
+  readonly maxInterval?: Duration.Input;
+  /** How long a retry's migrations may run, see `RetryFailedOptions`. Defaults to its default. */
+  readonly migrationTimeout?: Duration.Input;
 }
 
 /**
  * Retries the plugins that failed for a reason that may pass, every `interval`, until the scope
- * closes. Close that scope before stopping the plugins (`disableAll`), or a check may start a
- * plugin again: closing it interrupts a check that runs, which leaves its plugin `interrupted`.
+ * closes.
  */
 export const retryFailedPlugins = (
   options: PluginRetryOptions = {}
@@ -33,9 +39,12 @@ export const retryFailedPlugins = (
   Effect.gen(function* () {
     const manager = yield* PluginManager;
     const interval = Duration.fromInputUnsafe(options.interval ?? "30 seconds");
-    yield* Effect.forkScoped(
-      manager.retryFailed({ olderThan: interval }).pipe(Effect.repeat(Schedule.spaced(interval)), Effect.asVoid)
-    );
+    const check = manager.retryFailed({
+      olderThan: interval,
+      backoff: { max: options.maxInterval ?? "10 minutes" },
+      ...(options.migrationTimeout === undefined ? {} : { migrationTimeout: options.migrationTimeout }),
+    });
+    yield* Effect.forkScoped(check.pipe(Effect.repeat(Schedule.spaced(interval)), Effect.asVoid));
   });
 
 /** {@link retryFailedPlugins} for the lifetime of the layer. */
