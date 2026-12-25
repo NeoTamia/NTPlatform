@@ -1,6 +1,6 @@
 import { expect, type Page, type Route, test } from "@playwright/test";
 
-// The admin API is not part of this app yet: every test mocks it with route interception, following
+// The admin API is not part of this app: every test mocks it with route interception, following
 // the shared contract (`/api/v1/plugins`, RFC 9457 problem documents).
 interface PluginStatus {
   id: string;

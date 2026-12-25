@@ -1,74 +1,31 @@
-// Admin API contract for plugins (`/api/v1/plugins`). Kept free of Nuxt globals so it can be
-// unit tested on its own.
+// Helpers of the Plugins page around the admin API contract (`/api/v1/plugins`). Kept free of Nuxt
+// globals so it can be unit tested on its own.
+import {
+  PluginStatusListSchema,
+  PluginStatusSchema,
+  type FailureReason,
+  type PluginState,
+  type PluginStatus,
+} from "@neotamia/ntplatform-contracts";
+import { Schema } from "effect";
 
-/** `migrating` arrives with the plugin database work; the dashboard already shows it. */
-export const pluginStates = [
-  "registered",
-  "enabling",
-  "migrating",
-  "enabled",
-  "waiting",
-  "disabled",
-  "failed",
-] as const;
-
-export type PluginState = (typeof pluginStates)[number];
-
-/** Why a plugin is `failed`. */
-export const failureReasons = [
-  "error",
-  "timeout",
-  "interrupted",
-  "contract",
-  "cycle",
-  "migration",
-  "locked",
-  "pending",
-] as const;
-
-export type FailureReason = (typeof failureReasons)[number];
-
-export interface PluginFailure {
-  readonly reason: FailureReason;
-  readonly message: string;
-}
-
-export interface PluginStatus {
-  readonly id: string;
-  readonly name: string;
-  readonly state: PluginState;
-  /** Set when the plugin is `failed`. */
-  readonly failure?: PluginFailure;
-  /** Set when the plugin is `waiting`: the required services that are not available yet. */
-  readonly waitingFor?: readonly string[];
-  /** Set when a `waiting` plugin was running until this provider was disabled or unregistered. */
-  readonly suspendedBy?: string;
-}
+export type {
+  ApiVersion,
+  FailureReason,
+  PluginFailure,
+  PluginState,
+  PluginStatus,
+} from "@neotamia/ntplatform-contracts";
 
 export type PluginAction = "enable" | "disable";
 
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
-
-const isOneOf = <const T extends string>(values: readonly T[], value: unknown): value is T =>
-  values.some(candidate => candidate === value);
-
-const isFailure = (value: unknown): value is PluginFailure =>
-  isRecord(value) && isOneOf(failureReasons, value.reason) && typeof value.message === "string";
-
-const isStringList = (value: unknown): value is readonly string[] =>
-  Array.isArray(value) && value.every(entry => typeof entry === "string");
-
-export function isPluginStatus(value: unknown): value is PluginStatus {
-  return (
-    isRecord(value) &&
-    typeof value.id === "string" &&
-    typeof value.name === "string" &&
-    isOneOf(pluginStates, value.state) &&
-    (value.failure === undefined || isFailure(value.failure)) &&
-    (value.waitingFor === undefined || isStringList(value.waitingFor)) &&
-    (value.suspendedBy === undefined || typeof value.suspendedBy === "string")
-  );
-}
+/**
+ * Runtime checks of an admin API answer. Eden types the response from the host's routes, but the
+ * dashboard and the host are deployed apart: an older or newer host may answer another shape.
+ */
+export const isPluginStatus: (value: unknown) => value is PluginStatus = Schema.is(PluginStatusSchema);
+export const isPluginStatusList: (value: unknown) => value is readonly PluginStatus[] =
+  Schema.is(PluginStatusListSchema);
 
 /** Short label for a failure reason; the failure message gives the detail. */
 export function failureLabel(reason: FailureReason): string {

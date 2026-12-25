@@ -59,6 +59,21 @@
         "vitest": "catalog:",
       },
     },
+    "packages/api-client": {
+      "name": "@neotamia/ntplatform-api-client",
+      "version": "0.0.0",
+      "dependencies": {
+        "@elysia/eden": "catalog:",
+      },
+      "devDependencies": {
+        "@neotamia/ntplatform-config": "workspace:*",
+        "@neotamia/ntplatform-http": "workspace:*",
+        "@types/bun": "catalog:",
+        "effect": "catalog:",
+        "elysia": "catalog:",
+        "typescript": "catalog:",
+      },
+    },
     "packages/config": {
       "name": "@neotamia/ntplatform-config",
       "version": "0.0.0",
@@ -97,6 +112,8 @@
         "@casl/ability": "catalog:",
         "@casl/vue": "catalog:",
         "@iconify-json/lucide": "catalog:",
+        "@neotamia/ntplatform-api-client": "workspace:*",
+        "@neotamia/ntplatform-contracts": "workspace:*",
         "@neotamia/ntplatform-sdk": "workspace:*",
         "@nuxt/ui": "catalog:",
         "effect": "catalog:",
@@ -473,6 +490,8 @@
     "@neotamia/nook-run": ["@neotamia/nook-run@1.1.0", "", { "bin": { "nook-run": "bin/nook-run.js" } }, "sha512-6yD12MwysQyDVvqGajLny7gwFBoVo6VF9oSduZxevOO9N7KHaMvlFfiDWSrKY+0lU7+ctc4aHcAGQjnoM7lyag=="],
 
     "@neotamia/ntplatform-api": ["@neotamia/ntplatform-api@workspace:apps/api"],
+
+    "@neotamia/ntplatform-api-client": ["@neotamia/ntplatform-api-client@workspace:packages/api-client"],
 
     "@neotamia/ntplatform-config": ["@neotamia/ntplatform-config@workspace:packages/config"],
 

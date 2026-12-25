@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   failureLabel,
   isPluginStatus,
+  isPluginStatusList,
   isPluginTransient,
   optimisticStatus,
   pluginActionFor,
@@ -26,6 +27,9 @@ describe("plugin status", () => {
     expect(isPluginStatus({ id: "db", name: "Db", state: "failed", failure: { reason: "locked", message: "x" } })).toBe(
       true
     );
+    const versions = [{ version: 1, deprecated: { since: "2026-01-01T00:00:00.000Z" } }, { version: 2 }];
+    expect(isPluginStatus({ id: "hello", name: "Hello", state: "enabled", versions })).toBe(true);
+    expect(isPluginStatusList([{ id: "hello", name: "Hello", state: "enabled" }])).toBe(true);
   });
 
   test("rejects anything else", () => {
@@ -33,7 +37,9 @@ describe("plugin status", () => {
     expect(isPluginStatus({ id: "hello", state: "enabled" })).toBe(false);
     expect(isPluginStatus({ id: "hello", name: "Hello", state: "failed", failure: { reason: "oops" } })).toBe(false);
     expect(isPluginStatus({ id: "hello", name: "Hello", state: "waiting", waitingFor: "Database" })).toBe(false);
+    expect(isPluginStatus({ id: "hello", name: "Hello", state: "enabled", versions: [{ version: "1" }] })).toBe(false);
     expect(isPluginStatus(null)).toBe(false);
+    expect(isPluginStatusList({ id: "hello", name: "Hello", state: "enabled" })).toBe(false);
   });
 
   test("labels every failure reason", () => {

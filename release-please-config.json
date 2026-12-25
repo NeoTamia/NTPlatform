@@ -59,6 +59,10 @@
       "component": "web",
       "release-type": "node"
     },
+    "packages/api-client": {
+      "component": "api-client",
+      "release-type": "node"
+    },
     "packages/contracts": {
       "component": "contracts",
       "release-type": "node"

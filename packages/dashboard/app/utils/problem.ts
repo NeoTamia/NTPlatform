@@ -69,14 +69,24 @@ export function invalidResponseProblem(status: number): ProblemDocument {
 }
 
 /**
- * Turns anything a request can throw into a problem document: an `ApiProblem`, an ofetch
- * `FetchError` (matched by shape, so this module does not depend on ofetch), or anything else.
+ * Problem document of a request that failed: the response's problem document, or a generic one.
+ * Eden reports a request that got no response (network error, timeout) without a `response`.
  */
+export function failedRequestProblem({
+  error,
+  status,
+  response,
+}: {
+  readonly error: unknown;
+  readonly status: number;
+  readonly response: Response | undefined;
+}): ProblemDocument {
+  if (response === undefined) return parseProblem(undefined, 0);
+  return parseProblem(isRecord(error) ? error.value : undefined, status);
+}
+
+/** Turns anything a request can throw into a problem document: an `ApiProblem`, or anything else. */
 export function toProblem(error: unknown): ProblemDocument {
   if (error instanceof ApiProblem) return error.problem;
-  if (isRecord(error) && "data" in error) {
-    const status = typeof error.status === "number" ? error.status : 0;
-    return parseProblem(error.data, status);
-  }
   return parseProblem(undefined, 0);
 }
