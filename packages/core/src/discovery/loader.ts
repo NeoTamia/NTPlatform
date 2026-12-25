@@ -78,11 +78,11 @@ import {
 } from "effect";
 import {
   DuplicatePlugin,
-  type FailureReason,
   type InvalidPlugin,
   PluginManager,
   type PluginStatus,
   ReplaceFailed,
+  RETRYABLE,
   type ServiceConflict,
   UnknownPlugin,
 } from "../manager";
@@ -233,8 +233,6 @@ const LOADABLE = /\.(?:[cm]?[jt]sx?|json5?|jsonc|toml|ya?ml|txt|html|wasm|node)$
 /** Retries of an upgrade that another host's migrations held back. */
 const MIGRATION_RETRIES = 5;
 const MAX_RETRY_DELAY = 60_000;
-/** Failures the manager retries on its own (`retryFailed`, `enableAll`): the loader leaves them. */
-const RETRIED_BY_MANAGER: ReadonlySet<FailureReason> = new Set(["interrupted", "locked", "pending"]);
 
 /** The package's loadable files before a load: their digests, and their times. */
 interface Fingerprints {
@@ -690,14 +688,15 @@ export const makePluginLoader = (
 
     /**
      * Whether the plugin is `failed` for a reason the manager does not retry on its own (its
-     * `enable` failed, timed out, broke its contract...): only new code can start it. One disabled
+     * `enable` failed, timed out, broke its contract...; `RETRYABLE` ones are the manager's, and
+     * the loader's own migration retries): only new code can start it. One disabled
      * by hand is `disabled`, not `failed`.
      */
     const failedToStart = (id: string): Effect.Effect<boolean> =>
       Effect.map(Effect.option(manager.status(id)), status => {
         if (Option.isNone(status) || status.value.state !== "failed") return false;
         const reason = status.value.failure?.reason;
-        return reason !== undefined && !RETRIED_BY_MANAGER.has(reason);
+        return reason !== undefined && !RETRYABLE.has(reason);
       });
 
     const cancelRetry = (id: string): Effect.Effect<void> =>

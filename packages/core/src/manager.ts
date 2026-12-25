@@ -86,7 +86,7 @@ export type FailureReason =
  * Failures that `enableAll` and `retryFailed` retry, because they say nothing about the plugin
  * itself.
  */
-const RETRYABLE: ReadonlySet<FailureReason> = new Set(["interrupted", "locked", "pending"]);
+export const RETRYABLE: ReadonlySet<FailureReason> = new Set(["interrupted", "locked", "pending"]);
 
 export interface PluginFailure {
   readonly reason: FailureReason;
