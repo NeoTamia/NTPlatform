@@ -1311,7 +1311,11 @@ export const makePluginLoader = (
                   Effect.gen(function* () {
                     const now = installed.get(id);
                     if (now === undefined) return;
-                    if ((yield* upgradeFor(now, absolute, rescan)) === undefined) return;
+                    const again = yield* upgradeFor(now, absolute, rescan);
+                    if (again === undefined) return;
+                    // It may need a delay now (the plugin failed to start meanwhile): the changes
+                    // then come back once it has passed.
+                    if (again !== "none" && !(yield* ready(path, again === "growing"))) return;
                     yield* upgrade(id);
                   })
                 )

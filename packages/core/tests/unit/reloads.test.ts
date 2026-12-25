@@ -893,6 +893,68 @@ setInterval(() => {
     await eventually(() => said() === 2);
   });
 
+  test("an upgrade that needs a delay once decided again under the lock waits for it", async () => {
+    const imports = "delayedImports";
+    const fails = "delayedFails";
+    Reflect.set(globalThis, fails, 0);
+    const version = (n: number) =>
+      recorder("delayed", {
+        prelude: `${counter(imports)}\nconst VERSION = ${n};`,
+        body: `if (Reflect.get(globalThis, "${fails}") === VERSION) throw new Error("not this version");`,
+      });
+    const plugin = join(paths.plugins, "delayed", "src", "plugin.ts");
+    await writePackage(join(paths.plugins, "delayed"), {
+      "package.json": manifest("delayed"),
+      "src/plugin.ts": version(1),
+    });
+    // A package whose import holds the loader's lock until the test lets it go.
+    const hold = Promise.withResolvers<void>();
+    Reflect.set(globalThis, "holdDelayed", () => hold.promise);
+    const slow = await pluginPackage(join(paths.tmp, "slow"), "slow", {
+      prelude: `await Reflect.get(globalThis, "holdDelayed")();`,
+    });
+    const decided = Promise.withResolvers<void>();
+    let armed = false;
+    const manifestPath = join(paths.plugins, "delayed", "package.json");
+    const { run, state, watch } = await setup(
+      { retryDelay: "1500 millis" },
+      {
+        files: bun => ({
+          ...bun,
+          readJson: path => {
+            if (armed && path === manifestPath) decided.resolve();
+            return bun.readJson(path);
+          },
+        }),
+      }
+    );
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    // A version that fails to start is rolled back: the next automatic retry waits.
+    Reflect.set(globalThis, fails, 2);
+    await writeFile(plugin, version(2));
+    await run(loader => Effect.flip(loader.upgrade("delayed")));
+    expect(await state("delayed")).toBe("enabled");
+    await watch();
+    const installing = run(loader => loader.install(slow));
+    armed = true;
+    // An edit of the failed version's code, for a plugin that runs: decided without delay.
+    await writeFile(plugin, version(3));
+    await decided.promise;
+    await Bun.sleep(30);
+    // It fails to start outside the loader before the lock comes: a retry now waits.
+    Reflect.set(globalThis, fails, 1);
+    await run((_, manager) => manager.disable("delayed"));
+    await run((_, manager) => manager.enable("delayed"));
+    expect(await state("delayed")).toBe("failed");
+    hold.resolve();
+    await installing;
+    await Bun.sleep(300);
+    expect(Reflect.get(globalThis, imports)).toBe(2);
+    await eventually(async () => (await state("delayed")) === "enabled", Date.now() + 4000);
+    expect(Reflect.get(globalThis, imports)).toBe(3);
+  });
+
   test("a plugin disabled by hand is not started by a fix", async () => {
     await lazyBroken("lazy");
     const { run, state, watch } = await setup();
