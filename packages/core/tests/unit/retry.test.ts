@@ -77,6 +77,23 @@ describe("periodic retry", () => {
     );
   });
 
+  test("starts the backoff over once the plugin was disabled", async () => {
+    const { state: lock, migrator } = lockable();
+    await withRetry(migrator, manager =>
+      Effect.gen(function* () {
+        // Fails at boot, then at the retries of 30 s, 1 min 30 and 3 min 30.
+        yield* TestClock.adjust("210 seconds");
+        expect(lock.runs).toBe(4);
+        yield* manager.disable("notes");
+        yield* manager.enable("notes");
+        expect(lock.runs).toBe(5);
+        // Retried 30 seconds after this failure, not 4 minutes.
+        yield* TestClock.adjust("30 seconds");
+        expect(lock.runs).toBe(6);
+      })
+    );
+  });
+
   test("waits at most the longest interval between two retries", async () => {
     const { state: lock, migrator } = lockable();
     await withRetry(migrator, () =>
