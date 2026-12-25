@@ -32,6 +32,9 @@
  *   in between (a double save, a restored file). Rewritten so in two loads in a row, it is taken
  *   for the plugin's own doing and no longer counts, so a plugin that regenerates a file it
  *   imports at load time reloads once, not forever;
+ * - a plugin that failed to start (its `enable` failed, for a reason the manager does not retry)
+ *   is upgraded when a loadable file of its package changes contents or appears, even one it
+ *   never loaded (a lazy `import()` that failed): a plugin disabled by hand is not;
  * - every automatic retry, and every reload of a stale version, waits a delay that grows with the
  *   failures in a row (`retryDelay`);
  * - a package uninstalled with `uninstall` stays uninstalled until its `package.json` changes or
@@ -75,6 +78,7 @@ import {
 } from "effect";
 import {
   DuplicatePlugin,
+  type FailureReason,
   type InvalidPlugin,
   PluginManager,
   type PluginStatus,
@@ -229,6 +233,8 @@ const LOADABLE = /\.(?:[cm]?[jt]sx?|json5?|jsonc|toml|ya?ml|txt|html|wasm|node)$
 /** Retries of an upgrade that another host's migrations held back. */
 const MIGRATION_RETRIES = 5;
 const MAX_RETRY_DELAY = 60_000;
+/** Failures the manager retries on its own (`retryFailed`, `enableAll`): the loader leaves them. */
+const RETRIED_BY_MANAGER: ReadonlySet<FailureReason> = new Set(["interrupted", "locked", "pending"]);
 
 /** The package's loadable files before a load: their digests, and their times. */
 interface Fingerprints {
@@ -510,10 +516,13 @@ export const makePluginLoader = (
         return last === undefined ? 0 : last.at + Math.min(retryDelay * 2 ** (last.count - 1), MAX_RETRY_DELAY) - now;
       });
 
-    /** A version that loaded files that changed meanwhile: reload it, through the watcher, after the delay. */
+    /**
+     * A version that loaded files that changed meanwhile: reload it, through the watcher, after the
+     * delay. The caller resets the delay of a version that is not stale, once it knows it started.
+     */
     const reloadStale = (id: string, path: string, root: string, stale: readonly string[]): Effect.Effect<void> =>
       Effect.gen(function* () {
-        if (stale.length === 0) return backoff.delete(path);
+        if (stale.length === 0) return;
         yield* backOff(path);
         log.info("plugin files changed while they loaded", { plugin: id, path });
         const changed = stale.map(file => join(path, relative(root, file)));
@@ -662,6 +671,7 @@ export const makePluginLoader = (
             failures.delete(path);
             held.delete(path);
             log.info("plugin installed", { plugin: id, path });
+            if (stale.length === 0) backoff.delete(path);
             yield* reloadStale(id, path, root, stale);
             return Option.some(status);
           }),
@@ -676,6 +686,18 @@ export const makePluginLoader = (
         }
         // Registered just before, under the loader's lock.
         return yield* Effect.orDie(manager.enable(status.value.id));
+      });
+
+    /**
+     * Whether the plugin is `failed` for a reason the manager does not retry on its own (its
+     * `enable` failed, timed out, broke its contract...): only new code can start it. One disabled
+     * by hand is `disabled`, not `failed`.
+     */
+    const failedToStart = (id: string): Effect.Effect<boolean> =>
+      Effect.map(Effect.option(manager.status(id)), status => {
+        if (Option.isNone(status) || status.value.state !== "failed") return false;
+        const reason = status.value.failure?.reason;
+        return reason !== undefined && !RETRIED_BY_MANAGER.has(reason);
       });
 
     const cancelRetry = (id: string): Effect.Effect<void> =>
@@ -832,6 +854,11 @@ export const makePluginLoader = (
               if (Option.isSome(previous) && previous.value.state === "failed") {
                 yield* Effect.ignore(manager.enable(id));
               }
+              // A version that loaded but fails to start again makes the next automatic retry wait
+              // longer, as a version that fails to load does.
+              if (yield* failedToStart(id)) {
+                if (stale.length === 0) yield* backOff(path);
+              } else if (stale.length === 0) backoff.delete(path);
               log.info("plugin upgraded", { plugin: id, path });
               return yield* Effect.orDie(manager.status(id));
             }),
@@ -1024,6 +1051,30 @@ export const makePluginLoader = (
       });
 
     /**
+     * Whether a loadable file of the package changed contents or appeared since the version loaded:
+     * for a version that failed to start, any of them may hold its error, even a module it never
+     * loaded (a lazy `import()` in `enable` that failed is neither read nor listed by the module).
+     */
+    const changedSinceLoad = (entry: Installed, changed: readonly string[], rescan: boolean): Effect.Effect<boolean> =>
+      Effect.gen(function* () {
+        const { path, root } = entry.package;
+        const { before, existing } = entry.snapshot;
+        const candidates = rescan
+          ? new Set([...before.keys(), ...(yield* loadableFiles(root))])
+          : changedFiles(path, root, changed);
+        for (const file of candidates) {
+          if (!LOADABLE.test(file) || ignored(file, root)) continue;
+          const earlier = before.get(file);
+          // A file the load created itself is its own output, not a fix.
+          if (earlier === undefined && existing.has(file)) continue;
+          if (earlier === undefined ? yield* files.isFile(file) : (yield* digestNow(file, root)) !== earlier) {
+            return true;
+          }
+        }
+        return false;
+      });
+
+    /**
      * Whether a failed attempt is worth another one, and why: a file it depends on was edited (its
      * error may be in any loadable file), or the package moved, which is someone's fix; or a
      * loadable file appeared, which may be the one it was missing, or one the plugin wrote.
@@ -1094,10 +1145,19 @@ export const makePluginLoader = (
           if (present.has(path)) {
             const retry =
               entry.retry === undefined ? undefined : yield* worthRetrying(entry.retry, path, absolute, rescan);
-            if (retry === undefined && !(yield* changedCode(entry, absolute, rescan))) continue;
+            const code = retry !== undefined || (yield* changedCode(entry, absolute, rescan));
+            // A version that failed to start: any loadable file may hold its error. It may also be
+            // the plugin's own output, so the retry waits the growing delay. Not after a failed
+            // upgrade, which `retry` covers already, nor while the manager retries it itself.
+            const restart =
+              !code &&
+              entry.retry === undefined &&
+              (yield* failedToStart(id)) &&
+              (yield* changedSinceLoad(entry, absolute, rescan));
+            if (!code && !restart) continue;
             // The growing delay holds back what the plugin itself causes (files it creates, a
             // version that changed while it loaded), not someone's edit of a file it read.
-            const automatic = entry.stale === true || retry === "appeared";
+            const automatic = entry.stale === true || retry === "appeared" || restart;
             if (automatic && !(yield* ready(path))) continue;
             const candidate = yield* Effect.result(readCandidate(path));
             const replaced = Result.isSuccess(candidate) && Option.getOrUndefined(candidate.success)?.id !== id;
@@ -1109,7 +1169,13 @@ export const makePluginLoader = (
                   Effect.gen(function* () {
                     const now = installed.get(id);
                     if (now === undefined) return;
-                    if (now.module !== entry.module && !(yield* changedCode(now, absolute, rescan))) return;
+                    if (
+                      now.module !== entry.module &&
+                      !(yield* changedCode(now, absolute, rescan)) &&
+                      !((yield* failedToStart(id)) && (yield* changedSinceLoad(now, absolute, rescan)))
+                    ) {
+                      return;
+                    }
                     yield* upgrade(id);
                   })
                 )

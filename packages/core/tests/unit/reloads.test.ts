@@ -668,3 +668,69 @@ void config;`,
     expect(count(events, "regen open")).toBe(2);
   });
 });
+
+/** A plugin whose `enable` imports `./part` lazily, which does not compile. */
+const lazyBroken = (id: string, body = "") =>
+  writePackage(join(paths.plugins, id), {
+    "package.json": manifest(id),
+    "src/part.ts": `export const part = ;`,
+    "src/plugin.ts": recorder(id, {
+      body: `${body}
+    const { part } = yield* Effect.promise(() => import("./part"));
+    probe.record("${id} " + part);`,
+    }),
+  });
+
+describe("a plugin whose lazy import fails in enable (#13)", () => {
+  test("starts once the module it imports is fixed", async () => {
+    await lazyBroken("lazy");
+    const { events, run, state, watch } = await setup();
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    expect(await state("lazy")).toBe("failed");
+    await watch();
+
+    await writeFile(join(paths.plugins, "lazy", "src", "part.ts"), `export const part = "fixed";`);
+    await eventually(() => events.includes("lazy fixed"));
+    expect(await state("lazy")).toBe("enabled");
+  });
+
+  test("a plugin disabled by hand is not started by a fix", async () => {
+    await lazyBroken("lazy");
+    const { run, state, watch } = await setup();
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    await run((_, manager) => manager.disable("lazy"));
+    await watch();
+
+    await writeFile(join(paths.plugins, "lazy", "src", "part.ts"), `export const part = "fixed";`);
+    await Bun.sleep(400);
+    expect(await state("lazy")).toBe("disabled");
+  });
+
+  test("a no-op rewrite retries nothing, and the plugin's own files retry it with a growing delay", async () => {
+    const attempts = "lazyAttempts";
+    // Each attempt writes a loadable file of its own, then fails.
+    await lazyBroken(
+      "noisy",
+      `Reflect.set(globalThis, "${attempts}", (Reflect.get(globalThis, "${attempts}") ?? 0) + 1);
+    const { writeFileSync } = yield* Effect.promise(() => import("node:fs"));
+    writeFileSync(new URL("../cache-" + Reflect.get(globalThis, "${attempts}") + ".json", import.meta.url), "{}");`
+    );
+    const { run, watch } = await setup({ retryDelay: "200 millis", watchMaxWait: "100 millis" });
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    await watch();
+    const part = join(paths.plugins, "noisy", "src", "part.ts");
+    await writeFile(part, `export const part = ;`);
+    await Bun.sleep(300);
+    expect(Reflect.get(globalThis, attempts)).toBe(1);
+    // An edit that does not fix it: retried at once, and each attempt's file retries it later.
+    await writeFile(part, `export const part = ;;`);
+    await eventually(() => Reflect.get(globalThis, attempts) === 2);
+    await Bun.sleep(1200);
+    const tried = Number(Reflect.get(globalThis, attempts));
+    // 200, 400, then 800 ms between retries: a bounded number of attempts, not one per batch.
+    expect(tried >= 3 && tried <= 4).toBe(true);
+  });
+});
