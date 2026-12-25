@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ApiProblem, describeProblem, parseProblem, toProblem } from "../../app/utils/problem";
+import { ApiProblem, describeProblem, failedRequestProblem, parseProblem, toProblem } from "../../app/utils/problem";
 
 describe("problem documents", () => {
   test("reads an RFC 9457 problem document", () => {
@@ -53,7 +53,23 @@ describe("problem documents", () => {
   test("turns thrown errors into problems", () => {
     const problem = { type: "forbidden", code: "FORBIDDEN", title: "Forbidden", status: 403 };
     expect(toProblem(new ApiProblem(problem))).toBe(problem);
-    expect(toProblem({ status: 403, data: problem })).toEqual(problem);
     expect(toProblem(new TypeError("fetch failed"))).toMatchObject({ code: "NETWORK_ERROR" });
+  });
+
+  test("reads the problem of a failed Eden request", () => {
+    const problem = { type: "forbidden", code: "FORBIDDEN", title: "Forbidden", status: 403 };
+    const response = new Response(null, { status: 403 });
+    expect(failedRequestProblem({ error: { status: 403, value: problem }, status: 403, response })).toEqual(problem);
+    expect(
+      failedRequestProblem({ error: { status: 502, value: "<html>Bad gateway</html>" }, status: 502, response })
+    ).toMatchObject({ code: "HTTP_ERROR", status: 502, title: "The API answered with status 502" });
+    // Eden reports a request without an answer as a 503 with no response.
+    expect(
+      failedRequestProblem({
+        error: { status: 503, value: new TypeError("fetch failed") },
+        status: 503,
+        response: undefined,
+      })
+    ).toMatchObject({ code: "NETWORK_ERROR", status: 0 });
   });
 });

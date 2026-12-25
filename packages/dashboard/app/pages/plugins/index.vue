@@ -106,6 +106,7 @@
               <PluginStateBadge :plugin="plugin" />
             </div>
             <p class="font-mono text-xs text-muted">{{ plugin.id }}</p>
+            <PluginApiVersions v-if="plugin.versions?.length" :versions="plugin.versions" />
             <template v-if="plugin.state === 'waiting'">
               <p v-if="plugin.waitingFor?.length" class="text-sm text-toned" data-testid="plugin-waiting">
                 Waiting for

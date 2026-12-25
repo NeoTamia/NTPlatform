@@ -1,10 +1,11 @@
-import { isPluginStatus, type PluginAction, type PluginStatus } from "../utils/plugins";
-import { adminRequestHeaders } from "../utils/admin";
-import { ApiProblem, invalidResponseProblem, toProblem } from "../utils/problem";
+import { createHostClient } from "@neotamia/ntplatform-api-client";
+import { absoluteBaseURL, adminRequestHeaders } from "../utils/admin";
+import { isPluginStatus, isPluginStatusList, type PluginAction, type PluginStatus } from "../utils/plugins";
+import { ApiProblem, failedRequestProblem, invalidResponseProblem, toProblem } from "../utils/problem";
 
 /** Typed client for the plugin admin API. Every failure is thrown as an `ApiProblem`. */
 export interface PluginsApi {
-  list(): Promise<PluginStatus[]>;
+  list(): Promise<readonly PluginStatus[]>;
   get(id: string): Promise<PluginStatus>;
   /** Resolves with the new status; a failed enable resolves with `state: "failed"`. */
   run(id: string, action: PluginAction): Promise<PluginStatus>;
@@ -13,45 +14,46 @@ export interface PluginsApi {
 /** A request the API does not answer within this delay fails, instead of leaving the page waiting. */
 export const API_TIMEOUT_MS = 10_000;
 
-const pluginPath = (id: string) => `/api/v1/plugins/${encodeURIComponent(id)}`;
+/** What an Eden call resolves with, as far as the dashboard reads it. */
+interface EdenResult<T> {
+  readonly data: T | null;
+  readonly error: unknown;
+  readonly status: number;
+  /** Undefined when no response arrived: a network error or the timeout. */
+  readonly response: Response | undefined;
+}
 
-// TODO(admin-api): once the admin API merges, build this client with an Eden treaty typed from the
-// API app, and drop the hand-written guards. The `PluginsApi` interface is what pages depend on.
+/**
+ * The success body, checked against the contract, or an `ApiProblem`. Eden types the body from the
+ * host's routes, and `NoInfer` keeps that type: a route whose answer no longer matches the guard's
+ * type fails to compile. The check catches a host deployed with another version of the contract.
+ */
+async function answerOf<T>(request: Promise<EdenResult<NoInfer<T>>>, valid: (body: unknown) => body is T): Promise<T> {
+  let result: EdenResult<T>;
+  try {
+    result = await request;
+  } catch (error) {
+    throw new ApiProblem(toProblem(error));
+  }
+  if (result.error !== null) throw new ApiProblem(failedRequestProblem(result));
+  if (!valid(result.data)) throw new ApiProblem(invalidResponseProblem(result.status));
+  return result.data;
+}
+
 export function usePluginsApi(): PluginsApi {
   const config = useRuntimeConfig().public;
-  const baseURL = config.apiBaseUrl;
   // `adminToken` is declared in development only: a production build has no such key.
   const adminToken = "adminToken" in config && typeof config.adminToken === "string" ? config.adminToken : "";
-  const headers = adminRequestHeaders(adminToken, import.meta.dev);
-
-  const request = async (path: string, method: "GET" | "POST"): Promise<unknown> => {
-    try {
-      return await $fetch<unknown>(path, {
-        baseURL,
-        method,
-        timeout: API_TIMEOUT_MS,
-        // ofetch retries a failed GET once by default: the dashboard reports the first failure.
-        retry: 0,
-        headers,
-      });
-    } catch (error) {
-      throw new ApiProblem(toProblem(error));
-    }
-  };
-
-  const status = async (path: string, method: "GET" | "POST"): Promise<PluginStatus> => {
-    const body = await request(path, method);
-    if (!isPluginStatus(body)) throw new ApiProblem(invalidResponseProblem(200));
-    return body;
-  };
+  // Eden never retries: the dashboard reports the first failure.
+  const client = createHostClient(absoluteBaseURL(config.apiBaseUrl, useRequestURL().origin), {
+    headers: adminRequestHeaders(adminToken, import.meta.dev),
+    timeoutMs: API_TIMEOUT_MS,
+  });
+  const plugins = client.api.v1.plugins;
 
   return {
-    async list() {
-      const body = await request("/api/v1/plugins", "GET");
-      if (!Array.isArray(body) || !body.every(isPluginStatus)) throw new ApiProblem(invalidResponseProblem(200));
-      return body;
-    },
-    get: id => status(pluginPath(id), "GET"),
-    run: (id, action) => status(`${pluginPath(id)}/${action}`, "POST"),
+    list: () => answerOf(plugins.get(), isPluginStatusList),
+    get: id => answerOf(plugins({ id }).get(), isPluginStatus),
+    run: (id, action) => answerOf(plugins({ id })[action].post(), isPluginStatus),
   };
 }

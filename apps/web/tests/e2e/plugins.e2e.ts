@@ -1,6 +1,6 @@
 import { expect, type Page, type Route, test } from "@playwright/test";
 
-// The admin API is not part of this app yet: every test mocks it with route interception, following
+// The admin API is not part of this app: every test mocks it with route interception, following
 // the shared contract (`/api/v1/plugins`, RFC 9457 problem documents).
 interface PluginStatus {
   id: string;
@@ -12,6 +12,7 @@ interface PluginStatus {
   };
   waitingFor?: string[];
   suspendedBy?: string;
+  versions?: { version: number; deprecated?: { since: string; sunset?: string; link?: string } }[];
 }
 
 const api = "http://api.ntplatform.test/api/v1/plugins";
@@ -42,6 +43,42 @@ test("lists the plugins with their state", async ({ page }) => {
   await expect(row(page, "greeter")).toContainText("Waiting for Database.");
   await expect(row(page, "greeter")).toContainText("It was running until postgres was disabled.");
   await expect(row(page, "broken").getByTestId("plugin-failure")).toHaveText("Startup error: Connection refused");
+});
+
+test("shows the API versions of an enabled plugin and flags a deprecated one", async ({ page }) => {
+  await mockPluginsApi(page, [
+    {
+      id: "hello",
+      name: "Hello",
+      state: "enabled",
+      versions: [
+        {
+          version: 1,
+          deprecated: {
+            since: "2026-01-01T00:00:00.000Z",
+            sunset: "2999-03-01T00:00:00.000Z",
+            link: "https://docs.example/v1",
+          },
+        },
+        { version: 2, deprecated: { since: "2999-01-01T00:00:00.000Z" } },
+        { version: 3 },
+      ],
+    },
+  ]);
+  await page.goto("/plugins");
+
+  const versions = row(page, "hello").getByTestId("plugin-versions");
+  await expect(versions.locator("[data-version]")).toHaveText([
+    "v1 deprecated, sunset Mar 1, 2999",
+    "v2 deprecated from Jan 1, 2999",
+    "v3",
+  ]);
+  await expect(versions.locator("[data-version=v1]")).toHaveAttribute("data-status", "deprecated");
+  await expect(versions.locator("[data-version=v2]")).toHaveAttribute("data-status", "scheduled");
+  await expect(versions.getByRole("link", { name: /v1 deprecated/ })).toHaveAttribute(
+    "href",
+    "https://docs.example/v1"
+  );
 });
 
 test("enables a plugin with optimistic feedback", async ({ page }) => {

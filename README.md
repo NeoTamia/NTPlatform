@@ -107,6 +107,7 @@ packages/sdk        public API plugins build against: `definePlugin`, `/http` (`
 packages/core       plugin registry and lifecycle (`PluginManager`)
 packages/http       host HTTP layer: Elysia app, admin API, plugin gate, CORS
 packages/contracts  framework-independent Effect schemas of the admin API
+packages/api-client typed Eden client of the host routes (health, readiness, admin API)
 packages/dashboard  Nuxt layer: dashboard shell, plugin admin pages, plugin layer discovery
 packages/database   Drizzle schema, migrations and repositories
 packages/config     shared TypeScript configuration
@@ -115,7 +116,11 @@ plugins/example     example plugin: a small hexagonal domain, v1 routes and a pe
 ```
 
 `packages/contracts` describes the admin API with Effect schemas, which `standard()` wraps for Elysia
-without coupling the package to it; the dashboard checks the same shapes with its own guards. A plugin
+without coupling the package to it; the dashboard checks answers against the same schemas. The
+dashboard calls the host through `packages/api-client`, an Eden client typed from `packages/http`,
+so every host built on that layer gets the same client. Eden lives in its own package because
+Elysia has an optional peer dependency on TypeScript: a workspace that also declares the Vue
+compiler's TypeScript 6 would install a second Elysia whose types no longer match. A plugin
 that serves HTTP imports `@neotamia/ntplatform-sdk/http`, which needs `elysia` and `@casl/ability`
 installed next to the SDK (both are optional peer dependencies, unused by the SDK's other entry
 points). Tests live outside production code under `tests/unit`, `tests/integration` and `tests/e2e`.

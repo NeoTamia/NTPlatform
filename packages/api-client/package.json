@@ -1,0 +1,32 @@
+{
+  "name": "@neotamia/ntplatform-api-client",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Typed Eden client of the NTPlatform host API (admin API, health, readiness), for the dashboard and other hosts.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test:coverage": "bun test --coverage tests/unit",
+    "test:unit": "bun test tests/unit",
+    "typecheck": "bun check"
+  },
+  "dependencies": {
+    "@elysia/eden": "catalog:"
+  },
+  "peerDependencies": {
+    "@neotamia/ntplatform-http": "workspace:*",
+    "elysia": "catalog:"
+  },
+  "devDependencies": {
+    "@neotamia/ntplatform-config": "workspace:*",
+    "@neotamia/ntplatform-core": "workspace:*",
+    "@neotamia/ntplatform-http": "workspace:*",
+    "@neotamia/ntplatform-sdk": "workspace:*",
+    "@types/bun": "catalog:",
+    "effect": "catalog:",
+    "elysia": "catalog:",
+    "typescript": "catalog:"
+  }
+}

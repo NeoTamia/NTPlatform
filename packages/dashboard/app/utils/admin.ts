@@ -10,3 +10,18 @@ export function adminRequestHeaders(token: string, development: boolean): Record
   if (development && token) headers.authorization = `Bearer ${token}`;
   return headers;
 }
+
+/**
+ * The API's base URL: an absolute URL with a scheme, or a path that is resolved against the page's
+ * origin (empty for the origin itself). Eden prefixes `https://` to any URL without a scheme, so a
+ * path would otherwise become `https:///api/...`. Never throws: a malformed value is returned as it
+ * is, so that the requests fail (`NETWORK_ERROR`) instead of the dashboard's setup.
+ */
+export function absoluteBaseURL(baseURL: string, origin: string): string {
+  try {
+    const url = baseURL === "" || baseURL.startsWith("/") ? new URL(baseURL || "/", origin) : new URL(baseURL);
+    return url.href.replace(/\/+$/, "");
+  } catch {
+    return baseURL;
+  }
+}

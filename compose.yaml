@@ -13,6 +13,7 @@ x-workspace: &workspace
     - node-modules:/workspace/node_modules
     - api-node-modules:/workspace/apps/api/node_modules
     - web-node-modules:/workspace/apps/web/node_modules
+    - api-client-node-modules:/workspace/packages/api-client/node_modules
     - config-node-modules:/workspace/packages/config/node_modules
     - contracts-node-modules:/workspace/packages/contracts/node_modules
     - core-node-modules:/workspace/packages/core/node_modules
@@ -112,6 +113,7 @@ volumes:
   node-modules:
   api-node-modules:
   web-node-modules:
+  api-client-node-modules:
   config-node-modules:
   contracts-node-modules:
   core-node-modules:

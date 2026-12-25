@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
+  describeApiVersion,
   failureLabel,
   isPluginStatus,
+  isPluginStatusList,
   isPluginTransient,
   optimisticStatus,
   pluginActionFor,
@@ -26,6 +28,9 @@ describe("plugin status", () => {
     expect(isPluginStatus({ id: "db", name: "Db", state: "failed", failure: { reason: "locked", message: "x" } })).toBe(
       true
     );
+    const versions = [{ version: 1, deprecated: { since: "2026-01-01T00:00:00.000Z" } }, { version: 2 }];
+    expect(isPluginStatus({ id: "hello", name: "Hello", state: "enabled", versions })).toBe(true);
+    expect(isPluginStatusList([{ id: "hello", name: "Hello", state: "enabled" }])).toBe(true);
   });
 
   test("rejects anything else", () => {
@@ -33,7 +38,58 @@ describe("plugin status", () => {
     expect(isPluginStatus({ id: "hello", state: "enabled" })).toBe(false);
     expect(isPluginStatus({ id: "hello", name: "Hello", state: "failed", failure: { reason: "oops" } })).toBe(false);
     expect(isPluginStatus({ id: "hello", name: "Hello", state: "waiting", waitingFor: "Database" })).toBe(false);
+    expect(isPluginStatus({ id: "hello", name: "Hello", state: "enabled", versions: [{ version: "1" }] })).toBe(false);
     expect(isPluginStatus(null)).toBe(false);
+    expect(isPluginStatusList({ id: "hello", name: "Hello", state: "enabled" })).toBe(false);
+  });
+
+  test("describes the API versions a plugin mounted", () => {
+    const now = new Date("2027-01-15T12:00:00Z");
+    const since = "2026-06-01T00:00:00.000Z";
+    expect(describeApiVersion({ version: 2 }, now)).toEqual({ label: "v2", status: "live", text: "v2" });
+    expect(describeApiVersion({ version: 1, deprecated: { since } }, now)).toEqual({
+      label: "v1",
+      status: "deprecated",
+      text: "v1 deprecated",
+    });
+    expect(describeApiVersion({ version: 1, deprecated: { since, sunset: "2027-03-01T00:00:00.000Z" } }, now)).toEqual({
+      label: "v1",
+      status: "deprecated",
+      text: "v1 deprecated, sunset Mar 1, 2027",
+    });
+    // Past its sunset, the host answers 410 Gone on it.
+    expect(describeApiVersion({ version: 1, deprecated: { since, sunset: "2027-01-15T12:00:00.000Z" } }, now)).toEqual({
+      label: "v1",
+      status: "sunset",
+      text: "v1 past its sunset (Jan 15, 2027)",
+    });
+    expect(describeApiVersion({ version: 1, deprecated: { since, sunset: "soon" } }, now).text).toBe("v1 deprecated");
+  });
+
+  test("tells a deprecation announced for later", () => {
+    const now = new Date("2027-01-15T12:00:00Z");
+    expect(describeApiVersion({ version: 1, deprecated: { since: "2027-02-01T00:00:00.000Z" } }, now)).toEqual({
+      label: "v1",
+      status: "scheduled",
+      text: "v1 deprecated from Feb 1, 2027",
+    });
+    const both = { since: "2027-02-01T00:00:00.000Z", sunset: "2027-06-01T00:00:00.000Z" };
+    expect(describeApiVersion({ version: 1, deprecated: both }, now).text).toBe(
+      "v1 deprecated from Feb 1, 2027, sunset Jun 1, 2027"
+    );
+  });
+
+  test("links a version to its deprecation or sunset page, over http(s) only", () => {
+    const now = new Date("2027-01-15T12:00:00Z");
+    const since = "2026-06-01T00:00:00.000Z";
+    const link = "https://docs.example/v1-deprecation";
+    const sunsetLink = "https://docs.example/v1-sunset";
+    expect(describeApiVersion({ version: 1, deprecated: { since, link, sunsetLink } }, now).href).toBe(link);
+    expect(describeApiVersion({ version: 1, deprecated: { since, sunsetLink } }, now).href).toBe(sunsetLink);
+    const gone = { since, sunset: "2027-01-01T00:00:00.000Z", link, sunsetLink };
+    expect(describeApiVersion({ version: 1, deprecated: gone }, now).href).toBe(sunsetLink);
+    for (const unsafe of ["javascript:alert(1)", "/docs/v1", "data:text/html,x"])
+      expect(describeApiVersion({ version: 1, deprecated: { since, link: unsafe } }, now)).not.toHaveProperty("href");
   });
 
   test("labels every failure reason", () => {

@@ -1,20 +1,48 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { flushPromises, type VueWrapper } from "@vue/test-utils";
-import { mockNuxtImport, mountSuspended } from "@nuxt/test-utils/runtime";
+import { mountSuspended } from "@nuxt/test-utils/runtime";
 import { DashboardPage, NuxtLayout, UApp } from "#components";
-import { clearNuxtState, useNuxtApp, usePlugins, useRouter, useToast } from "#imports";
+import { clearNuxtState, useNuxtApp, usePlugins, useRouter, useRuntimeConfig, useToast } from "#imports";
 import { defineComponent, h } from "vue";
 
 type Handler = (path: string, method: string) => Promise<unknown>;
 
-const { fetchMock } = vi.hoisted(() => ({
-  fetchMock: vi.fn<(path: string, options?: { method?: string }) => Promise<unknown>>(),
-}));
-mockNuxtImport("$fetch", () => fetchMock);
+/** What the mocked API answers instead of a body: an HTTP error, or no answer at all (status 0). */
+class Failure {
+  constructor(
+    readonly status: number,
+    readonly body?: unknown
+  ) {}
+}
 
-/** Routes the mocked `$fetch` calls to a handler that sees the path and the method. */
+const { fetchMock } = vi.hoisted(() => ({
+  fetchMock: vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(),
+}));
+// The Eden client calls the global `fetch` at each request.
+vi.stubGlobal("fetch", fetchMock);
+
+/** The response the API sends for a handler's answer, or the rejection of a request it never answers. */
+const respond = async (answer: Promise<unknown>): Promise<Response> => {
+  try {
+    return Response.json(await answer);
+  } catch (failure) {
+    if (!(failure instanceof Failure)) throw failure;
+    if (failure.status === 0) throw new TypeError("Failed to fetch", { cause: failure });
+    return typeof failure.body === "string"
+      ? new Response(failure.body, { status: failure.status, headers: { "content-type": "text/html" } })
+      : Response.json(failure.body, {
+          status: failure.status,
+          headers: { "content-type": "application/problem+json" },
+        });
+  }
+};
+
+/** Routes the mocked `fetch` calls to a handler that sees the path and the method. */
 const api = (handler: Handler) =>
-  fetchMock.mockImplementation((path, options) => handler(path, options?.method ?? "GET"));
+  fetchMock.mockImplementation((url, init) => respond(handler(new URL(url).pathname, init?.method ?? "GET")));
+
+/** The requests sent so far, as `METHOD /path`. */
+const requests = () => fetchMock.mock.calls.map(([url, init]) => `${init?.method ?? "GET"} ${new URL(url).pathname}`);
 
 /** A promise the test settles by hand, to order responses. */
 const deferred = <T>() => {
@@ -29,10 +57,15 @@ const plugins = [
   { id: "idle", name: "Idle", state: "disabled" },
 ];
 
-const forbidden = {
+const forbidden = new Failure(403, {
+  type: "forbidden",
+  code: "FORBIDDEN",
+  title: "Forbidden",
   status: 403,
-  data: { type: "forbidden", code: "FORBIDDEN", title: "Forbidden", status: 403, detail: "No.", requestId: "7f1c" },
-};
+  detail: "No.",
+  requestId: "7f1c",
+});
+const unreachable = new Failure(0);
 
 // The app shell, the layout and the gated page together, as app.vue renders a route.
 const Dashboard = defineComponent({
@@ -66,7 +99,7 @@ describe("plugins page", () => {
     api(async () => plugins);
     const wrapper = await mountRoute("/plugins");
 
-    expect(fetchMock).toHaveBeenCalledWith("/api/v1/plugins", expect.objectContaining({ method: "GET" }));
+    expect(requests()).toEqual(["GET /api/v1/plugins"]);
     expect(wrapper.findAll("li[data-plugin] [data-testid=plugin-state]").map(badge => badge.text())).toEqual([
       "Enabled",
       "Waiting",
@@ -79,6 +112,38 @@ describe("plugins page", () => {
     expect(wrapper.get("li[data-plugin=broken] [data-testid=plugin-failure]").text()).toBe(
       "Startup timed out: No answer after 5s"
     );
+  });
+
+  test("shows the API versions a plugin mounted, and flags the deprecated ones", async () => {
+    const since = "2026-01-01T00:00:00.000Z";
+    api(async () => [
+      {
+        id: "hello",
+        name: "Hello",
+        state: "enabled",
+        versions: [
+          { version: 1, deprecated: { since, sunset: "2000-01-01T00:00:00.000Z" } },
+          { version: 2, deprecated: { since, sunset: "2999-03-01T00:00:00.000Z", link: "https://docs.example/v2" } },
+          { version: 3, deprecated: { since: "2999-01-01T00:00:00.000Z" } },
+          { version: 4 },
+        ],
+      },
+      { id: "idle", name: "Idle", state: "disabled" },
+    ]);
+    const wrapper = await mountRoute("/plugins");
+
+    const badges = wrapper.findAll("li[data-plugin=hello] [data-testid=plugin-versions] [data-version]");
+    expect(badges.map(badge => [badge.attributes("data-status"), badge.text()])).toEqual([
+      ["sunset", "v1 past its sunset (Jan 1, 2000)"],
+      ["deprecated", "v2 deprecated, sunset Mar 1, 2999"],
+      ["scheduled", "v3 deprecated from Jan 1, 2999"],
+      ["live", "v4"],
+    ]);
+    const link = wrapper.get("li[data-plugin=hello] a[data-version-link=v2]");
+    expect(link.attributes("href")).toBe("https://docs.example/v2");
+    expect(link.attributes("target")).toBe("_blank");
+    expect(wrapper.findAll("li[data-plugin=hello] a[data-version-link]")).toHaveLength(1);
+    expect(wrapper.find("li[data-plugin=idle] [data-testid=plugin-versions]").exists()).toBe(false);
   });
 
   test("marks the actions CASL denies, and ignores clicks on them", async () => {
@@ -94,7 +159,7 @@ describe("plugins page", () => {
     expect(button(wrapper, "Enable Idle").attributes("aria-disabled")).toBeUndefined();
     await button(wrapper, "Disable Hello").trigger("click");
     await flushPromises();
-    expect(fetchMock).not.toHaveBeenCalledWith("/api/v1/plugins/hello/disable", expect.anything());
+    expect(requests()).not.toContain("POST /api/v1/plugins/hello/disable");
   });
 
   test("hides the list without the read right, and loads it once the right arrives", async () => {
@@ -177,7 +242,7 @@ describe("plugins page", () => {
   test("after a failed action, shows the server's state rather than the old snapshot", async () => {
     let lists = 0;
     api(async (_path, method) => {
-      if (method === "POST") return Promise.reject({ status: 503, data: "<html>Service Unavailable</html>" });
+      if (method === "POST") return Promise.reject(new Failure(503, "<html>Service Unavailable</html>"));
       lists += 1;
       return [{ id: "greeter", name: "Greeter", state: lists === 1 ? "enabled" : "waiting", waitingFor: ["Db"] }];
     });
@@ -195,7 +260,7 @@ describe("plugins page", () => {
     api(async (_path, method) => {
       if (method === "POST") return Promise.reject(forbidden);
       lists += 1;
-      return lists === 1 ? [{ id: "hello", name: "Hello", state: "enabled" }] : Promise.reject({ data: undefined });
+      return lists === 1 ? [{ id: "hello", name: "Hello", state: "enabled" }] : Promise.reject(unreachable);
     });
     const wrapper = await mountRoute("/plugins");
 
@@ -212,7 +277,7 @@ describe("plugins page", () => {
     api(async (_path, method) => {
       if (method === "POST") return { id: "idle", name: "Idle", state: "enabled" };
       lists += 1;
-      return lists === 1 ? [{ id: "idle", name: "Idle", state: "disabled" }] : Promise.reject({ data: undefined });
+      return lists === 1 ? [{ id: "idle", name: "Idle", state: "disabled" }] : Promise.reject(unreachable);
     });
     const wrapper = await mountRoute("/plugins");
 
@@ -266,10 +331,13 @@ describe("review follow-ups", () => {
   });
 
   test("gives the admin client a timeout", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
     api(async () => plugins);
     await mountRoute("/plugins");
 
-    expect(fetchMock).toHaveBeenCalledWith("/api/v1/plugins", expect.objectContaining({ timeout: 10_000 }));
+    expect(timeout).toHaveBeenCalledWith(10_000);
+    expect(fetchMock.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
+    timeout.mockRestore();
   });
 
   test("renders the shell and a loading state on a deep link while the list is slow", async () => {
@@ -430,10 +498,40 @@ describe("review follow-ups", () => {
   });
 
   test("sends a failed request once", async () => {
+    api(async () => Promise.reject(new Failure(503, { title: "Service Unavailable", status: 503 })));
+    const wrapper = await mountRoute("/plugins");
+
+    expect(wrapper.text()).toContain("Service Unavailable");
+    expect(requests()).toEqual(["GET /api/v1/plugins"]);
+  });
+
+  test("calls the page's origin when the API base URL is relative", async () => {
+    const config = useRuntimeConfig().public;
+    const configured = config.apiBaseUrl;
+    config.apiBaseUrl = "";
+    try {
+      api(async () => plugins);
+      await mountRoute("/plugins");
+
+      expect(fetchMock.mock.calls[0]?.[0]).toBe(`${window.location.origin}/api/v1/plugins`);
+    } finally {
+      config.apiBaseUrl = configured;
+    }
+  });
+
+  test("sends the admin API's accept header", async () => {
     api(async () => plugins);
     await mountRoute("/plugins");
 
-    expect(fetchMock).toHaveBeenCalledWith("/api/v1/plugins", expect.objectContaining({ retry: 0 }));
+    const headers = new Headers(fetchMock.mock.calls[0]?.[1]?.headers);
+    expect(headers.get("accept")).toBe("application/json, application/problem+json");
+  });
+
+  test("reports an answer that does not match the contract", async () => {
+    api(async () => [{ id: "hello", name: "Hello", state: "sleeping" }]);
+    const wrapper = await mountRoute("/plugins");
+
+    expect(wrapper.text()).toContain("The API returned an unexpected response");
   });
 
   test("keeps the Refresh button still during a poll", async () => {
