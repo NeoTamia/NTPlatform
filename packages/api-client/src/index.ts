@@ -26,6 +26,9 @@ export interface HostClientOptions {
   readonly timeoutMs?: number;
 }
 
+/** Statuses whose response has no body: building one with even an empty body throws in browsers. */
+const nullBodyStatuses: ReadonlySet<number> = new Set([101, 103, 204, 205, 304]);
+
 /** Content types Eden parses with a strict `JSON.parse`, which rejects the whole call on bad JSON. */
 const jsonTypes: ReadonlySet<string> = new Set(["application/json", "application/problem+json"]);
 
@@ -49,7 +52,8 @@ const hostFetch = (timeoutMs: number | undefined) =>
     // The body is decoded text now: its length and encoding headers no longer describe it.
     for (const name of ["content-length", "content-encoding", "transfer-encoding"]) headers.delete(name);
     headers.set("content-type", "text/plain");
-    return new Response(body, { status: response.status, statusText: response.statusText, headers });
+    const { status, statusText } = response;
+    return new Response(nullBodyStatuses.has(status) ? null : body, { status, statusText, headers });
   };
 
 function isJson(text: string): boolean {

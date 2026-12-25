@@ -20,6 +20,9 @@ const server = Bun.serve({
     if (pathname === "/api/v1/plugins/empty") {
       return new Response("", { status: 200, headers: { "content-type": "application/json" } });
     }
+    if (pathname === "/api/v1/plugins/nothing/disable") {
+      return new Response(null, { status: 204, headers: { "content-type": "application/json" } });
+    }
     if (pathname === "/api/v1/plugins/gone") {
       return Response.json(
         { type: "unknown-plugin", code: "UNKNOWN_PLUGIN", title: "Unknown plugin", status: 404 },
@@ -73,6 +76,16 @@ describe("host client", () => {
     expect(empty.status).toBe(200);
     expect(empty.error).toBeNull();
     expect(empty.data as unknown).toBe("");
+  });
+
+  test("rebuilds a JSON-labelled answer without a body with no body", async () => {
+    // Browsers refuse `new Response("", { status: 204 })`; Bun accepts it, hence the body check.
+    const { status, error, response } = await createHostClient(baseURL)
+      .api.v1.plugins({ id: "nothing" })
+      .disable.post();
+    expect(status).toBe(204);
+    expect(error).toBeNull();
+    expect(response?.body).toBeNull();
   });
 
   test("aborts a request past the timeout, once, without a response", async () => {
