@@ -114,7 +114,7 @@ describe("files a package writes itself", () => {
     expect(events.findLast(event => event.startsWith("regen ") && event !== "regen open")).toBe("regen two");
   });
 
-  test("new files of a running version retry a failed upgrade with a growing delay, reported once", async () => {
+  test("new code files of a running version retry a failed upgrade with a growing delay, reported once", async () => {
     const attempts = "growingAttempts";
     await writePackage(join(paths.plugins, "writer"), {
       "package.json": manifest("writer"),
@@ -126,7 +126,7 @@ describe("files a package writes itself", () => {
         let n = 0;
         yield* Effect.forkScoped(Effect.forever(Effect.andThen(Effect.sync(() => {
           n++;
-          writeFileSync(root + "cache/" + n + ".json", "{}");
+          writeFileSync(root + "cache/" + n + ".ts", "export {};");
           writeFileSync(root + "cache/" + n + ".txt", "");
         }), Effect.sleep("20 millis"))));`,
       }),
@@ -1103,6 +1103,42 @@ const label = "${label}";`,
     await writeFile(plugin, version("three"));
     await eventually(() => events.includes("fragile runs three"));
   });
+});
+
+describe("data a running version keeps writing after a failed upgrade", () => {
+  for (const breaks of ["its import", "its enable"] as const) {
+    test(`retries nothing when the new version breaks in ${breaks}`, async () => {
+      const imports = breaks === "its import" ? "dataImportImports" : "dataEnableImports";
+      const v1 = recorder("busy", {
+        prelude: `${counter(imports)}
+import { writeFileSync } from "node:fs";
+setInterval(() => writeFileSync(new URL("../state.json", import.meta.url), JSON.stringify({ at: Date.now() })), 50);`,
+      });
+      await writePackage(join(paths.plugins, "busy"), {
+        "package.json": manifest("busy"),
+        "state.json": "{}",
+        "src/plugin.ts": v1,
+      });
+      const { events, run, state, watch } = await setup({ retryDelay: "100 millis", watchMaxWait: "100 millis" });
+      await run(loader => loader.discover);
+      await run((_, manager) => manager.enableAll);
+      await watch();
+      const plugin = join(paths.plugins, "busy", "src", "plugin.ts");
+      await writeFile(
+        plugin,
+        breaks === "its import"
+          ? `${counter(imports)}\nthrow new Error("broken");`
+          : recorder("busy", { prelude: counter(imports), body: `throw new Error("cannot start");` })
+      );
+      await eventually(async () => (await run(loader => loader.failures)).length === 1);
+      await Bun.sleep(3000);
+      expect(Reflect.get(globalThis, imports)).toBe(2);
+      // The previous version kept running: started once, or, when the new version's enable failed,
+      // stopped for it and started again once (v1, v2, then v1 open).
+      expect(await state("busy")).toBe("enabled");
+      expect(count(events, "busy open")).toBe(breaks === "its import" ? 1 : 3);
+    });
+  }
 });
 
 describe("what does not retry a plugin that failed to start (#13)", () => {

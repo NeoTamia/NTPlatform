@@ -25,7 +25,9 @@
  * - a package that failed to load, or whose upgrade failed, is retried when one of its loadable
  *   files (`.ts`, `.js`, `.json`...) changes contents or appears, which may be the one it was
  *   missing; a file written during a failed attempt that the import did not read is the package's
- *   own output (a crash log), and rewriting it retries nothing;
+ *   own output (a crash log), and rewriting it retries nothing. While the previous version runs (a
+ *   failed upgrade), only code and the files the attempt read count: the data that version keeps
+ *   writing retries nothing, and other code waits the growing delay;
  * - a file that changed while a version loaded makes that version stale: it is recorded as it
  *   was before the load, so the change reloads the package. A file written during the load with
  *   the contents it had before counts too, by its times: the import may have read something else
@@ -277,6 +279,8 @@ interface Snapshot {
    * (an `import()` in `enable`) is compared with.
    */
   readonly before: ReadonlyMap<string, string>;
+  /** For an attempt that failed: the files it read itself, its `package.json` included. */
+  readonly imported?: ReadonlySet<string>;
 }
 
 interface Installed {
@@ -548,6 +552,7 @@ export const makePluginLoader = (
           read: recorded,
           existing: new Set(all),
           before: before.digests,
+          imported: new Set(own(root, readByIt)),
         };
       });
 
@@ -1213,20 +1218,27 @@ export const makePluginLoader = (
       failed: Snapshot,
       path: string,
       changed: readonly string[],
-      rescan: boolean
-    ): Effect.Effect<"edited" | "appeared" | undefined> =>
+      rescan: boolean,
+      { running = false } = {}
+    ): Effect.Effect<"edited" | "changed" | "appeared" | undefined> =>
       Effect.gen(function* () {
         if (yield* moved(path, failed, changed, rescan)) return "edited";
-        let appeared = false;
+        let other: "changed" | "appeared" | undefined;
         for (const file of toCompare(failed, path, changed, rescan)) {
+          // While a version runs (a failed upgrade), only code and what the attempt read count:
+          // the data its code keeps writing retries nothing, and other code waits the delay.
+          const read = !running || failed.imported?.has(file) === true;
+          if (running && !read && !CODE.test(file)) continue;
           const recorded = failed.read.get(file);
           if (recorded !== undefined) {
-            if ((yield* digestNow(file, failed.root)) !== recorded) return "edited";
+            if ((yield* digestNow(file, failed.root)) === recorded) continue;
+            if (read) return "edited";
+            other = "changed";
           } else if (LOADABLE.test(file) && !failed.existing.has(file) && (yield* files.isFile(file))) {
-            appeared = true;
+            other ??= "appeared";
           }
         }
-        return appeared ? "appeared" : undefined;
+        return other;
       });
 
     /**
@@ -1254,10 +1266,16 @@ export const makePluginLoader = (
           return why === undefined ? undefined : why === "edited" ? "short" : "growing";
         }
         // A failed upgrade: `worthRetrying` tells, as for a package that failed to load.
-        const retry = entry.retry === undefined ? undefined : yield* worthRetrying(entry.retry, path, changed, rescan);
-        if (retry === undefined && !(yield* changedCode(entry, changed, rescan))) return undefined;
+        const retry =
+          entry.retry === undefined
+            ? undefined
+            : yield* worthRetrying(entry.retry, path, changed, rescan, { running: true });
+        const code = yield* changedCode(entry, changed, rescan);
+        if (retry === undefined && !code) return undefined;
         if (failing) return retry === "edited" ? "short" : "growing";
-        return entry.stale === true || retry === "appeared" ? "growing" : "none";
+        if (entry.stale === true) return "growing";
+        // Someone's edit of what runs, or of what the failed attempt read, upgrades at once.
+        return retry === "edited" || code ? "none" : "growing";
       });
 
     /** Whether a failure only says the plugin is installed already, from this very path. */
