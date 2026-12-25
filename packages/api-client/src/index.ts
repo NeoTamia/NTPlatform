@@ -23,14 +23,38 @@ export interface HostClientOptions {
   readonly timeoutMs?: number;
 }
 
-/** `fetch`, with a timeout. */
+/** Content types Eden parses with a strict `JSON.parse`, which rejects the whole call on bad JSON. */
+const jsonTypes: ReadonlySet<string> = new Set(["application/json", "application/problem+json"]);
+
+/**
+ * `fetch`, with a timeout, and with a JSON answer whose body does not parse (a proxy's HTML page
+ * labelled JSON, an empty 200) handed to Eden as text: Eden would otherwise reject the call as if
+ * no response had arrived, and the caller would lose the real status.
+ */
 const hostFetch = (timeoutMs: number | undefined) =>
   async function fetchHost(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
     // A signal per request: one created with the client would expire for every later request.
     const timeout = timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs);
     const signal = timeout && init?.signal ? AbortSignal.any([init.signal, timeout]) : (timeout ?? init?.signal);
-    return fetch(input, { ...init, ...(signal ? { signal } : {}) });
+    const response = await fetch(input, { ...init, ...(signal ? { signal } : {}) });
+    const type = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
+    if (type === undefined || !jsonTypes.has(type)) return response;
+    const body = await response.text();
+    const headers = new Headers(response.headers);
+    // The body is read: its length and encoding headers no longer describe what Eden gets.
+    for (const name of ["content-length", "content-encoding", "transfer-encoding"]) headers.delete(name);
+    if (!isJson(body)) headers.set("content-type", "text/plain");
+    return new Response(body, { status: response.status, statusText: response.statusText, headers });
   };
+
+function isJson(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Client of the host at `baseURL`, an absolute URL. Eden never retries, and it answers a request

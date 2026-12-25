@@ -10,6 +10,16 @@ const server = Bun.serve({
     const { pathname } = new URL(request.url);
     seen.push({ method: request.method, path: pathname, authorization: request.headers.get("authorization") });
     if (pathname === "/api/v1/plugins/slow/enable") await Bun.sleep(500);
+    // A proxy's error page labelled JSON, and an empty success: bodies Eden cannot parse.
+    if (pathname === "/api/v1/plugins/proxied") {
+      return new Response("<html><h1>Bad gateway</h1></html>", {
+        status: 502,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (pathname === "/api/v1/plugins/empty") {
+      return new Response("", { status: 200, headers: { "content-type": "application/json" } });
+    }
     if (pathname === "/api/v1/plugins/gone") {
       return Response.json(
         { type: "unknown-plugin", code: "UNKNOWN_PLUGIN", title: "Unknown plugin", status: 404 },
@@ -45,6 +55,18 @@ describe("host client", () => {
     expect(data).toBeNull();
     expect(status).toBe(404);
     expect(error?.value).toMatchObject({ code: "UNKNOWN_PLUGIN" });
+  });
+
+  test("keeps the real status of a JSON answer whose body does not parse", async () => {
+    const client = createHostClient(baseURL);
+    const proxied = await client.api.v1.plugins({ id: "proxied" }).get();
+    expect(proxied.status).toBe(502);
+    expect(proxied.response).toBeDefined();
+    expect(proxied.error?.value as unknown).toBe("<html><h1>Bad gateway</h1></html>");
+    const empty = await client.api.v1.plugins({ id: "empty" }).get();
+    expect(empty.status).toBe(200);
+    expect(empty.error).toBeNull();
+    expect(empty.data as unknown).toBe("");
   });
 
   test("aborts a request past the timeout, once, without a response", async () => {
