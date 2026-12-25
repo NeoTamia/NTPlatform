@@ -43,8 +43,9 @@
  *   (a timer, a detached fiber) retries nothing, and neither does a fix of a data file that its
  *   `enable` reads with `fs` (run `upgrade`, or the manager's `enable`). What its
  *   `enable` wrote before failing (a crash log) is compared with the package as the loader saw
- *   it once the start failed, so it retries nothing; a start by the host (`enableAll`) is not
- *   seen, so such a file retries it once. An edit retries it after the first `retryDelay`, a new
+ *   it once the start failed, so it retries nothing; a start the loader did not run (the host's
+ *   `enableAll`, `retryFailedPlugins`, an admin's `enable`) is not seen, so such a file retries
+ *   it once more. An edit retries it after the first `retryDelay`, a new
  *   file after the growing delay; a version whose code keeps writing new contents to a code file
  *   once it failed is retried at that pace;
  * - every automatic retry, and every reload of a stale version, waits a delay that grows with the
