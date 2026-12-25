@@ -708,29 +708,32 @@ describe("a plugin whose lazy import fails in enable (#13)", () => {
     expect(await state("lazy")).toBe("disabled");
   });
 
-  test("a no-op rewrite retries nothing, and the plugin's own files retry it with a growing delay", async () => {
-    const attempts = "lazyAttempts";
-    // Each attempt writes a loadable file of its own, then fails.
-    await lazyBroken(
-      "noisy",
-      `Reflect.set(globalThis, "${attempts}", (Reflect.get(globalThis, "${attempts}") ?? 0) + 1);
+  for (const startedBy of ["the watcher", "the host"] as const) {
+    test(`a crash log its enable writes before failing does not retry it again and again, started by ${startedBy}`, async () => {
+      const attempts = startedBy === "the host" ? "hostCrashAttempts" : "watcherCrashAttempts";
+      const { run, state, watch } = await setup({ retryDelay: "100 millis", watchMaxWait: "100 millis" });
+      if (startedBy === "the watcher") await watch();
+      // Each start writes a fixed last error and a crash log that differs each time, then fails.
+      await lazyBroken(
+        "crashy",
+        `const n = (Reflect.get(globalThis, "${attempts}") ?? 0) + 1;
+    Reflect.set(globalThis, "${attempts}", n);
     const { writeFileSync } = yield* Effect.promise(() => import("node:fs"));
-    writeFileSync(new URL("../cache-" + Reflect.get(globalThis, "${attempts}") + ".json", import.meta.url), "{}");`
-    );
-    const { run, watch } = await setup({ retryDelay: "200 millis", watchMaxWait: "100 millis" });
-    await run(loader => loader.discover);
-    await run((_, manager) => manager.enableAll);
-    await watch();
-    const part = join(paths.plugins, "noisy", "src", "part.ts");
-    await writeFile(part, `export const part = ;`);
-    await Bun.sleep(300);
-    expect(Reflect.get(globalThis, attempts)).toBe(1);
-    // An edit that does not fix it: retried at once, and each attempt's file retries it later.
-    await writeFile(part, `export const part = ;;`);
-    await eventually(() => Reflect.get(globalThis, attempts) === 2);
-    await Bun.sleep(1200);
-    const tried = Number(Reflect.get(globalThis, attempts));
-    // 200, 400, then 800 ms between retries: a bounded number of attempts, not one per batch.
-    expect(tried >= 3 && tried <= 4).toBe(true);
-  });
+    writeFileSync(new URL("../last-error.json", import.meta.url), '{ "error": "part" }');
+    writeFileSync(new URL("../crash.txt", import.meta.url), "attempt " + n + " at " + Date.now());`
+      );
+      if (startedBy === "the host") {
+        await run(loader => loader.discover);
+        await watch();
+        await run((_, manager) => manager.enableAll);
+      }
+      await eventually(() => Reflect.get(globalThis, attempts) === 1);
+      // Past many retry delays: the host's own start is retried once (it took no baseline).
+      await Bun.sleep(3000);
+      expect(Number(Reflect.get(globalThis, attempts))).toBeLessThanOrEqual(startedBy === "the host" ? 2 : 1);
+      // Someone's fix still starts it.
+      await writeFile(join(paths.plugins, "crashy", "src", "part.ts"), `export const part = "fixed";`);
+      await eventually(async () => (await state("crashy")) === "enabled");
+    });
+  }
 });

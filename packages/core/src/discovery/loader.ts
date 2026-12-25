@@ -271,6 +271,17 @@ interface Installed {
   readonly stale?: true;
   /** Loaded files written during the load with the contents they had before it. */
   readonly rewritten?: ReadonlySet<string>;
+  /**
+   * The package as it was right after the loader saw this version fail to start: a file its
+   * `enable` wrote before failing (a crash log, a last error) is its own output, not a fix.
+   */
+  readonly failedStart?: Baseline;
+}
+
+/** The package's files, and the digests of its loadable ones, at one point in time. */
+interface Baseline {
+  readonly digests: ReadonlyMap<string, string>;
+  readonly existing: ReadonlySet<string>;
 }
 
 /** What the manifest tells about a package, before any of its code runs. */
@@ -683,7 +694,9 @@ export const makePluginLoader = (
           return yield* new InvalidManifest({ path, reason: "package.json declares no ntplatform.plugin" });
         }
         // Registered just before, under the loader's lock.
-        return yield* Effect.orDie(manager.enable(status.value.id));
+        const enabled = yield* Effect.orDie(manager.enable(status.value.id));
+        yield* noteStart(status.value.id);
+        return enabled;
       });
 
     /**
@@ -697,6 +710,31 @@ export const makePluginLoader = (
         if (Option.isNone(status) || status.value.state !== "failed") return false;
         const reason = status.value.failure?.reason;
         return reason !== undefined && !RETRYABLE.has(reason);
+      });
+
+    /**
+     * After the loader started a version: whether it failed to start, and if so the package as it
+     * is now, which `changedSinceStart` compares with. Kept only if that version still runs: an
+     * upgrade may have replaced it meanwhile (the watcher's `enable` runs outside the lock).
+     */
+    const noteStart = (id: string): Effect.Effect<boolean> =>
+      Effect.gen(function* () {
+        if (!(yield* failedToStart(id))) return false;
+        const entry = installed.get(id);
+        if (!entry) return true;
+        const { root } = entry.package;
+        const all = yield* files.listFiles(root);
+        const digests = new Map<string, string>();
+        for (const file of own(
+          root,
+          all.filter(each => LOADABLE.test(each))
+        )) {
+          digests.set(file, yield* digestNow(file, root));
+        }
+        const now = installed.get(id);
+        if (now?.module === entry.module)
+          installed.set(id, { ...now, failedStart: { digests, existing: new Set(all) } });
+        return true;
       });
 
     const cancelRetry = (id: string): Effect.Effect<void> =>
@@ -749,6 +787,7 @@ export const makePluginLoader = (
               const failure = status.value.state === "failed" ? status.value.failure : undefined;
               if (failure?.reason === "locked" || failure?.reason === "pending") continue;
               // It failed otherwise: `failures` says so, not the pending migrations any more.
+              yield* noteStart(id);
               const path = pathOf();
               if (path !== undefined && failure !== undefined) {
                 yield* report({
@@ -855,7 +894,7 @@ export const makePluginLoader = (
               }
               // A version that loaded but fails to start again makes the next automatic retry wait
               // longer, as a version that fails to load does.
-              if (yield* failedToStart(id)) {
+              if (yield* noteStart(id)) {
                 if (stale.length === 0) yield* backOff(path);
               } else if (stale.length === 0) backoff.delete(path);
               log.info("plugin upgraded", { plugin: id, path });
@@ -1050,21 +1089,27 @@ export const makePluginLoader = (
       });
 
     /**
-     * Whether a loadable file of the package changed contents or appeared since the version loaded:
-     * for a version that failed to start, any of them may hold its error, even a module it never
-     * loaded (a lazy `import()` in `enable` that failed is neither read nor listed by the module).
+     * Whether a loadable file of the package changed contents or appeared since the version failed
+     * to start: any of them may hold its error, even a module it never loaded (a lazy `import()` in
+     * `enable` that failed is neither read nor listed by the module). Compared with the package
+     * as the loader saw it once the start failed, so that what `enable` wrote before failing does
+     * not count; when someone else started it (the host's `enableAll`), with the package as it was
+     * before the load, and as the import left it.
      */
-    const changedSinceLoad = (entry: Installed, changed: readonly string[], rescan: boolean): Effect.Effect<boolean> =>
+    const changedSinceStart = (entry: Installed, changed: readonly string[], rescan: boolean): Effect.Effect<boolean> =>
       Effect.gen(function* () {
         const { path, root } = entry.package;
-        const { before, existing } = entry.snapshot;
+        const { digests: before, existing } = entry.failedStart ?? {
+          digests: entry.snapshot.before,
+          existing: entry.snapshot.existing,
+        };
         const candidates = rescan
           ? new Set([...before.keys(), ...(yield* loadableFiles(root))])
           : changedFiles(path, root, changed);
         for (const file of candidates) {
           if (!LOADABLE.test(file) || ignored(file, root)) continue;
           const earlier = before.get(file);
-          // A file the load created itself is its own output, not a fix.
+          // A file the attempt created itself is its own output, not a fix.
           if (earlier === undefined && existing.has(file)) continue;
           if (earlier === undefined ? yield* files.isFile(file) : (yield* digestNow(file, root)) !== earlier) {
             return true;
@@ -1152,7 +1197,7 @@ export const makePluginLoader = (
               !code &&
               entry.retry === undefined &&
               (yield* failedToStart(id)) &&
-              (yield* changedSinceLoad(entry, absolute, rescan));
+              (yield* changedSinceStart(entry, absolute, rescan));
             if (!code && !restart) continue;
             // The growing delay holds back what the plugin itself causes (files it creates, a
             // version that changed while it loaded), not someone's edit of a file it read.
@@ -1171,7 +1216,7 @@ export const makePluginLoader = (
                     if (
                       now.module !== entry.module &&
                       !(yield* changedCode(now, absolute, rescan)) &&
-                      !((yield* failedToStart(id)) && (yield* changedSinceLoad(now, absolute, rescan)))
+                      !((yield* failedToStart(id)) && (yield* changedSinceStart(now, absolute, rescan)))
                     ) {
                       return;
                     }
@@ -1217,6 +1262,7 @@ export const makePluginLoader = (
             if (!installedThere(path, added.failure)) yield* report({ path, error: added.failure }, { quiet: true });
           } else if (Option.isSome(added.success)) {
             yield* Effect.ignore(manager.enable(added.success.value.id));
+            yield* noteStart(added.success.value.id);
           }
         }
       }).pipe(
