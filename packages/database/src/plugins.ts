@@ -165,16 +165,16 @@ export function pluginDatabaseLayer(databaseUrl: string, options?: PluginDatabas
   return Layer.succeed(PluginDatabase, makePluginDatabase(databaseUrl, options));
 }
 
-/**
- * Drizzle wraps a failed statement in an error whose message holds the whole query; the database's
- * own error, its cause, says what went wrong.
- */
 /** The run's failure, with the SQLSTATE when the database answered one (`postgres` sets `code`). */
 function migrationFailed(pluginId: string, cause: unknown): MigrationFailed {
   const code = cause instanceof PostgresError ? cause.code : undefined;
   return new MigrationFailed({ pluginId, cause, ...(typeof code === "string" ? { sqlState: code } : {}) });
 }
 
+/**
+ * Drizzle wraps a failed statement in an error whose message holds the whole query; the database's
+ * own error, its cause, says what went wrong.
+ */
 function databaseCause(error: unknown): unknown {
   return error instanceof DrizzleQueryError && error.cause !== undefined ? error.cause : error;
 }

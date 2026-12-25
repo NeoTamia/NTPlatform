@@ -190,7 +190,9 @@ export interface PluginManagerOptions<HostServices = never> {
   readonly services?: Context.Context<HostServices>;
   /**
    * Logger of each plugin. Defaults to JSON lines on the console, where an `Error` among the
-   * fields, tagged or not, is written as `{ errorType }` (see `withoutErrors`).
+   * fields, tagged or not, is written as `{ errorType }` (see `withoutErrors`), and the host's
+   * fields (`time`, `level`, `plugin`, `message`) win over the plugin's. A host that gives its own
+   * logger gets the plugin's fields as they are: it must pass them through `withoutErrors` itself.
    */
   readonly logger?: (pluginId: string) => Logger;
   /** How long `enable` may run before the plugin fails. Defaults to 10 seconds. */

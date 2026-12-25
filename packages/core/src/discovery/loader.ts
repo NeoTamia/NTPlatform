@@ -135,7 +135,11 @@ export interface PluginLoaderOptions {
   /** `package.json` of the host: its `dependencies` that declare a plugin are loaded too. */
   readonly hostPackage?: string;
   readonly allow: PluginAllowlist;
-  /** Defaults to JSON lines on the console. */
+  /**
+   * Defaults to JSON lines on the console, where an `Error` among the fields is written as
+   * `{ errorType }` (see `withoutErrors`). A logger given here gets the fields as they are: pass
+   * them through `withoutErrors` before writing them.
+   */
   readonly logger?: Logger;
   /**
    * How long importing a plugin module may take before it fails. Defaults to 30 seconds. It covers

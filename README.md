@@ -113,9 +113,13 @@ layers. See [Docker deployment](deploy/README.md#plugins) for the image.
 The host never logs nor serves the text of what a plugin's code throws (its message, its stack, its
 class name unless the language or the runtime defines it): it may carry a path, a secret or user
 data. A failed plugin's status in `GET /api/v1/plugins` carries a `reason`, a message the host
-writes from it, and `errorType`: the `_tag` of a tagged error (shown as is, so give it a static
-name), the class of a standard one, otherwise `Error`. A plugin that wants to explain why it failed logs it itself, with the `log` of its `Plugin`
-service and scalar fields it chose to share, before failing:
+writes itself (marked `hostMessage: true`), and `errorType`: the `_tag` of a tagged error, the class
+of a standard one, `Error` for any other error and `UnknownError` for a value that is not one. A
+tag is shown as is, so give it a static name: one longer than 48 characters, or with a run of 8
+digits or 12 capitals, shows as `Error`. A failed migration's message names the SQLSTATE of the
+database's answer (`migrations failed (42704)`), never the answer itself. A plugin that wants to
+explain why it failed logs it itself, with the `log` of its `Plugin` service and scalar fields it
+chose to share, before failing; the default logger writes an `Error` among the fields as its type:
 
 ```ts
 export default definePlugin({

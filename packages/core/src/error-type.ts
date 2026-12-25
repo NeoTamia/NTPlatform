@@ -40,8 +40,9 @@ export const UNKNOWN_ERROR_TYPE = "UnknownError";
 
 /**
  * The type of an error, safe to log and to serve: the `_tag` of a tagged error when it reads as an
- * identifier (at most 48 letters and digits, with no long run of digits or capitals), the class name of an `Error` when it is a known one, `Error` for any other `Error`,
- * and {@link UNKNOWN_ERROR_TYPE} for anything else, or when reading the error throws. Never throws.
+ * identifier (at most 48 letters and digits, with no run of 8 digits or 12 capitals), the class
+ * name of an `Error` when it is a known one, `Error` for any other `Error`, and
+ * {@link UNKNOWN_ERROR_TYPE} for anything else, or when reading the error throws. Never throws.
  */
 export function errorType(error: unknown): string {
   // A getter that throws, or a proxy whose traps do: the type is then unknown, and the caller,
@@ -62,12 +63,12 @@ export function errorType(error: unknown): string {
 }
 
 /**
- * Log fields as the host's default loggers write them: an `Error` among them, tagged or not, at any
- * depth, becomes `{ errorType }`. Neither its message nor a tagged error's fields (which its `toJSON`
- * would write) leave the host. Objects are rebuilt from their own enumerable properties, without
- * their `toJSON`: an `Exit`, a `Cause`, an `Option` or a class instance that holds an error would
- * otherwise write it. A `Map` becomes its entries, a `Set` its values, a cycle `"[Circular]"`.
- * Fields that hold no object are returned as they are.
+ * Log fields as the host's default loggers write them: an `Error` among them, tagged or not, at
+ * any depth, becomes `{ errorType }`. Neither its message nor a tagged error's fields (which its
+ * `toJSON` would write) leave the host. Objects are rebuilt from their own enumerable properties,
+ * without their `toJSON`: an `Exit`, a `Cause`, an `Option` or a class instance that holds an
+ * error would otherwise write it. A `Map` becomes its entries, a `Set` its values, a cycle
+ * `"[Circular]"`. Fields that hold no object are returned as they are.
  */
 export function withoutErrors<A>(value: A): A {
   if (typeof value !== "object" || value === null) return value;
