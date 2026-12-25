@@ -82,7 +82,7 @@ test("lists the packages the host could not load, below the plugins", async ({ p
 
   const section = page.getByTestId("plugin-load-failures");
   await expect(section.getByRole("heading", { name: "Packages not loaded" })).toBeVisible();
-  const packages = section.getByRole("list", { name: "Packages not loaded" }).getByRole("listitem");
+  const packages = section.getByRole("list").getByRole("listitem");
   await expect(packages).toHaveCount(2);
   await expect(packages.getByTestId("plugin-load-error")).toHaveText(["Invalid manifest", "Not on the allowlist"]);
   await expect(packages.nth(1).getByTestId("plugin-load-message")).toHaveText(

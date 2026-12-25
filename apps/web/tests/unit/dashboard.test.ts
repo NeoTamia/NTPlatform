@@ -330,6 +330,9 @@ describe("packages not loaded", () => {
     const wrapper = await mountRoute("/plugins");
 
     expect(failuresMock).toHaveBeenCalledTimes(1);
+    // The section is named by its heading: a name on the list too would be read twice.
+    expect(section(wrapper).attributes("aria-labelledby")).toBe("plugin-load-failures-title");
+    expect(section(wrapper).get("ul").attributes("aria-label")).toBeUndefined();
     const rows = section(wrapper).findAll("li[data-package]");
     expect(rows.map(row => row.attributes("data-package"))).toEqual(["@acme/broken", "stranger"]);
     expect(rows.map(row => row.get("[data-testid=plugin-load-error]").text())).toEqual([

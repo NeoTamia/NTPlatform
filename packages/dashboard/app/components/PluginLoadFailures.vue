@@ -21,7 +21,7 @@
       <h2 id="plugin-load-failures-title" class="text-sm font-medium text-highlighted">Packages not loaded</h2>
       <p class="text-xs text-muted">The host could not load these packages as they are on disk.</p>
     </div>
-    <ul class="flex flex-col divide-y divide-default rounded-md border border-default" aria-label="Packages not loaded">
+    <ul class="flex flex-col divide-y divide-default rounded-md border border-default">
       <li
         v-for="(failure, index) in failures"
         :key="`${index}:${failure.source}:${failure.package}`"
