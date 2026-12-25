@@ -1086,10 +1086,14 @@ export const makePluginLoader = (
       });
       yield* Effect.addFinalizer(() => disarm);
 
+      /** Whether a system watch was ever set, and whether the last attempt to set one failed. */
+      const arming = { done: false, failing: false };
       const identity = yield* files.identity(directory);
       // Not there yet: the checks below set the watch once it appears, and rescan it.
-      if (Option.isSome(identity)) yield* arm(identity.value);
-      else log.warn("plugin directory missing, watching for it", { directory });
+      if (Option.isSome(identity)) {
+        yield* arm(identity.value);
+        arming.done = true;
+      } else log.warn("plugin directory missing, watching for it", { directory });
 
       /**
        * A system watch follows the directory it was set on: renamed away or removed, it reports
@@ -1111,11 +1115,19 @@ export const makePluginLoader = (
           Queue.offerUnsafe(changes, "");
         }
         if (Option.isNone(now)) return;
-        const armedAgain = yield* Effect.result(arm(now.value));
-        if (Result.isSuccess(armedAgain)) {
-          log.info("plugin watcher armed again", { directory });
-          Queue.offerUnsafe(changes, "");
+        const set = yield* Effect.result(arm(now.value));
+        if (Result.isFailure(set)) {
+          // Tried again at each check (EACCES, ENOSPC...): reported once until it works.
+          if (!arming.failing) {
+            log.warn("plugin watcher could not be set", { directory, error: errorName(set.failure.cause) });
+          }
+          arming.failing = true;
+          return;
         }
+        log.info(arming.done ? "plugin watcher armed again" : "plugin watcher armed", { directory });
+        arming.done = true;
+        arming.failing = false;
+        Queue.offerUnsafe(changes, "");
       });
       yield* Effect.forkScoped(Effect.repeat(follow, Schedule.spaced(recheck)));
 
