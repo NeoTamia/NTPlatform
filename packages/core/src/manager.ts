@@ -200,9 +200,10 @@ export interface PluginManagerOptions<HostServices = never> {
 
 export interface EnableOptions {
   /**
-   * Leaves a plugin that was disabled explicitly as it is, checked under the manager's lock: for a
-   * start the host decides on its own (the plugin loader's), which must not undo an admin's
-   * disable that came first.
+   * For a start the host decides on its own (the plugin loader's): checked under the manager's
+   * lock, it leaves a plugin disabled explicitly as it is, and starts nothing while the host stops
+   * (after `disableAll` or `halt`, until `enableAll` or an `enable` without this option). It does
+   * not count as the host running again: `retryFailed` stays off.
    */
   readonly unlessDisabled?: boolean;
 }
@@ -1102,7 +1103,7 @@ export const makePluginManager = <HostServices = never>(
         serialized(op =>
           Effect.gen(function* () {
             const entry = yield* find(id);
-            if (unlessDisabled && !entry.wanted) return toStatus(entry);
+            if (unlessDisabled && (!entry.wanted || stopping || halting())) return toStatus(entry);
             // Starting a plugin by hand means the host runs again, unless it is stopping right now:
             // `retryFailed` would otherwise go on trying the failed plugins.
             if (!halting()) stopping = false;

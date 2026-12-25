@@ -211,7 +211,7 @@ describe("lifecycle", () => {
     expect(await run(m => m.disable("a"))).toEqual({ id: "a", name: "A", state: "disabled" });
   });
 
-  test("an enable unless disabled leaves a plugin disabled explicitly, and starts the others", async () => {
+  test("an enable unless disabled leaves a plugin disabled explicitly or stopped, and starts the others", async () => {
     const a = definePlugin({ id: "a", name: "A", enable: Effect.void });
     const b = definePlugin({ id: "b", name: "B", enable: Effect.void });
     const { run, state } = await managerWith([a, b]);
@@ -222,8 +222,10 @@ describe("lifecycle", () => {
     expect(await state("b")).toBe("disabled");
     expect(await run(m => m.enable("a"))).toMatchObject({ state: "enabled" });
     await run(m => m.disableAll);
-    // A shutdown is not an explicit disable.
-    expect(await run(m => m.enable("a", { unlessDisabled: true }))).toMatchObject({ state: "enabled" });
+    // The host stops: an automatic start waits for the host's own `enableAll` or `enable`.
+    expect(await run(m => m.enable("a", { unlessDisabled: true }))).toMatchObject({ state: "disabled" });
+    await run(m => m.enableAll);
+    expect(await state("a")).toBe("enabled");
   });
 
   test("operations on an unknown plugin fail with UnknownPlugin", async () => {
