@@ -1032,6 +1032,52 @@ throw new Error("broken");`
   });
 });
 
+describe("an upgrade after which the previous version did not restart", () => {
+  test("is retried a bounded number of times, then starts once its code is fixed", async () => {
+    const imports = "fragileImports";
+    const fails = "fragileFails";
+    Reflect.set(globalThis, fails, false);
+    const version = (label: string) =>
+      recorder("fragile", {
+        prelude: `${counter(imports)}
+import { writeFileSync } from "node:fs";
+import { stamp } from "./stamp";
+void stamp;
+const label = "${label}";`,
+        // Each failed start rewrites a module the version loaded.
+        body: `if (Reflect.get(globalThis, "${fails}")) {
+      writeFileSync(new URL("./stamp.ts", import.meta.url), "export const stamp = " + Date.now() + ";");
+      throw new Error("cannot start");
+    }
+    probe.record("fragile runs " + label);`,
+      });
+    const plugin = join(paths.plugins, "fragile", "src", "plugin.ts");
+    await writePackage(join(paths.plugins, "fragile"), {
+      "package.json": manifest("fragile"),
+      "src/stamp.ts": "export const stamp = 0;",
+      "src/plugin.ts": version("one"),
+    });
+    const { events, run, state, watch } = await setup({ retryDelay: "100 millis", watchMaxWait: "100 millis" });
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    await watch();
+    Reflect.set(globalThis, fails, true);
+    await writeFile(plugin, version("two"));
+    await eventually(async () =>
+      (await run(loader => loader.failures)).some(
+        ({ error }) => error instanceof ReplaceFailed && !error.restored && error.current === "previous"
+      )
+    );
+    expect(await state("fragile")).toBe("failed");
+    await Bun.sleep(2500);
+    // The first load, the failed upgrade, and at most one retry of it.
+    expect(Number(Reflect.get(globalThis, imports))).toBeLessThanOrEqual(3);
+    Reflect.set(globalThis, fails, false);
+    await writeFile(plugin, version("three"));
+    await eventually(() => events.includes("fragile runs three"));
+  });
+});
+
 describe("what does not retry a plugin that failed to start (#13)", () => {
   test("a failure the manager retries itself, such as another host's migrations", async () => {
     const imports = "lockedImports";
