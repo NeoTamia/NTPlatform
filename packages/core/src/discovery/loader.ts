@@ -309,6 +309,8 @@ export const makePluginLoader = (
     const held = new Map<string, string>();
     /** Modules of versions that stopped, released after `releaseDelay`. */
     const retiring = new Map<LoadedModule, Fiber.Fiber<void>>();
+    /** Plugins whose upgrades keep failing to start, said once: by plugin id. */
+    const failingToStart = new Set<string>();
     /** Retries of upgrades held back by migrations, by plugin id. */
     const retries = new Map<string, Fiber.Fiber<void>>();
     /** Set once the loader's scope closed: no operation runs any more. */
@@ -723,7 +725,10 @@ export const makePluginLoader = (
      */
     const noteStart = (id: string): Effect.Effect<boolean> =>
       Effect.gen(function* () {
-        if (!(yield* failedToStart(id))) return false;
+        if (!(yield* failedToStart(id))) {
+          failingToStart.delete(id);
+          return false;
+        }
         const entry = installed.get(id);
         if (!entry) return true;
         const { root } = entry.package;
@@ -901,8 +906,17 @@ export const makePluginLoader = (
               // longer, as a version that fails to load does.
               if (yield* noteStart(id)) {
                 if (stale.length === 0) yield* backOff(path);
-              } else if (stale.length === 0) backoff.delete(path);
-              log.info("plugin upgraded", { plugin: id, path });
+                // Said once while it keeps failing; the manager logs each failure, with its cause.
+                if (!failingToStart.has(id)) {
+                  const status = yield* Effect.option(manager.status(id));
+                  const reason = Option.isSome(status) ? status.value.failure?.reason : undefined;
+                  log.warn("plugin upgraded but did not start", { plugin: id, path, reason });
+                  failingToStart.add(id);
+                }
+              } else {
+                if (stale.length === 0) backoff.delete(path);
+                log.info("plugin upgraded", { plugin: id, path });
+              }
               return yield* Effect.orDie(manager.status(id));
             }),
           failed => {
@@ -919,6 +933,7 @@ export const makePluginLoader = (
         yield* cancelRetry(id);
         yield* Effect.ignore(manager.unregister(id));
         installed.delete(id);
+        failingToStart.delete(id);
         // A failed upgrade said the plugin still runs: it no longer does.
         forget(current.package.path);
         yield* retire(current.module);

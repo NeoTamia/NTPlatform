@@ -815,6 +815,28 @@ describe("a plugin whose lazy import fails in enable (#13)", () => {
     expect(await state("replaced")).toBe("disabled");
   });
 
+  test("an upgrade that still fails to start says so once, not that it upgraded", async () => {
+    const attempts = "loggedAttempts";
+    await lazyBroken("logged", counter(attempts));
+    const { logs, run, state, watch } = await setup({ retryDelay: "50 millis" });
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    await watch();
+    const part = join(paths.plugins, "logged", "src", "part.ts");
+    const said = (message: string) => logs.filter(log => log.message === message).length;
+    for (let round = 1; round <= 3; round++) {
+      // oxlint-disable-next-line no-await-in-loop -- one failed attempt per edit, on purpose.
+      await writeFile(part, `export const part = ${";".repeat(round)};`);
+      // oxlint-disable-next-line no-await-in-loop -- same.
+      await eventually(() => Reflect.get(globalThis, attempts) === round + 1);
+    }
+    expect(said("plugin upgraded but did not start")).toBe(1);
+    expect(said("plugin upgraded")).toBe(0);
+    await writeFile(part, `export const part = "fixed";`);
+    await eventually(async () => (await state("logged")) === "enabled");
+    expect(said("plugin upgraded")).toBe(1);
+  });
+
   test("a plugin disabled by hand is not started by a fix", async () => {
     await lazyBroken("lazy");
     const { run, state, watch } = await setup();
