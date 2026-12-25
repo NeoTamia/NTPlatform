@@ -1,8 +1,19 @@
 {
   "name": "@neotamia/ntplatform-contracts",
   "version": "0.0.0",
-  "private": true,
   "description": "Framework-independent contracts shared by the NTPlatform API and dashboard.",
+  "license": "GPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/NeoTamia/NTPlatform.git",
+    "directory": "packages/contracts"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "src"
+  ],
   "type": "module",
   "exports": {
     ".": "./src/index.ts"

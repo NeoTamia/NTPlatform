@@ -25,7 +25,7 @@
 <h3 align="center">ntplatform</h3>
 
   <p align="center">
-    A production-minded TypeScript monorepo for NeoTamia web applications. <br />
+    A modular Bun runtime, Elysia API and Nuxt dashboard for plugin-based applications. <br />
     <br />
     <a href="https://github.com/NeoTamia/NTPlatform/issues">Report Bug</a>
     ·
@@ -48,7 +48,7 @@
       <a href="#getting-started">Getting Started</a>
       <ul>
         <li><a href="#prerequisites">Prerequisites</a></li>
-        <li><a href="#create-a-project-from-the-template">Create a project from the template</a></li>
+        <li><a href="#use-the-npm-packages">Use the npm packages</a></li>
         <li><a href="#installation">Installation</a></li>
       </ul>
     </li>
@@ -72,9 +72,9 @@
 
 ## About The Project
 
-This project is a template for full-stack TypeScript applications, pre-configured with a working
-Elysia API, Nuxt SSR frontend, shared runtime contracts, PostgreSQL persistence, automated tests,
-containers and delivery workflows.
+NTPlatform provides reusable TypeScript packages for Bun applications. Each application owns
+its API, dashboard, plugins and deployment. The apps in this repository demonstrate how to
+compose the packages.
 
 `apps/api` is a playground host: it discovers the plugin packages of `PLUGINS_DIR` (the
 repository's `plugins/` directory in development, where the example plugin lives) and serves the
@@ -208,19 +208,21 @@ You will need to install the following tools to run the project:
 The repository also ships a devcontainer (`.devcontainer/`) with Bun, Git and PostgreSQL ready to
 use.
 
-### Create a project from the template
+### Use the npm packages
 
-Create a repository with GitHub's **Use this template** button. On the first push to `main` or
-`master`, the one-shot **Project Setup** workflow updates project names, npm package scopes, GitHub
-links and GHCR image names from the new repository owner and name. It commits the changes, then
-removes itself so derived projects do not keep template-only tooling.
+After the first release, install the packages your workspace imports. For example, in a plugin
+that defines a service, install the SDK and its Effect peer. Match peer versions to the release.
 
-Then create the `dev` branch from `main`: Release Please runs on pushes to `dev`. The repository
-also needs:
+```sh
+bun add @neotamia/ntplatform-sdk effect
+```
 
-- the `RELEASE_PLEASE_PRIVATE_KEY` organization secret, which a private repository only receives on
-  a paid GitHub plan;
-- the dependency graph (Settings > Security), which the **Dependency review** check requires.
+An API can compose `@neotamia/ntplatform-core`, `@neotamia/ntplatform-http` and
+`@neotamia/ntplatform-database`. For a Nuxt application, extend
+[`@neotamia/ntplatform-dashboard`](packages/dashboard/README.md). The host client and shared
+schemas are available as `@neotamia/ntplatform-api-client` and `@neotamia/ntplatform-contracts`.
+The packages ship TypeScript sources for Bun and Nuxt. See the [release guide](CONTRIBUTING.md#npm-releases)
+to inspect a tarball before publication.
 
 ### Installation
 
@@ -332,12 +334,10 @@ advisory lock before listening. `compose.yaml` runs the development stack with h
 containers, file-backed secrets and separated networks. See [Docker deployment](deploy/README.md) for setup and updates.
 
 Pull requests and pushes run quality, integration, browser and security workflows. Release Please
-tracks Conventional Commits on `dev` and versions each component on its own: `api`, `web`,
-`contracts` and `database` get their own tag (`api-v1.2.0`) and `CHANGELOG.md`, so a change in one
-app never bumps the others. A change in a shared package releases it and bumps the apps that depend
-on it. NeoTamia's reusable GitFlow workflow promotes releases to `main`. An `api-v*` or `web-v*` tag
-publishes only that image to GHCR, with SemVer and commit tags, SBOMs and provenance. The template
-repository itself is never released.
+tracks Conventional Commits on `dev` and maintains a version, tag and changelog for each of the
+seven npm packages and both playground apps. The release workflow publishes the released libraries
+to npm. NeoTamia's GitFlow workflow promotes releases to `main`. Only `api-v*` and `web-v*` tags
+publish images to GHCR.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

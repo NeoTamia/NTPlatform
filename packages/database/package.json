@@ -1,7 +1,20 @@
 {
   "name": "@neotamia/ntplatform-database",
   "version": "0.0.0",
-  "private": true,
+  "description": "PostgreSQL connections and Drizzle migrations for the NTPlatform host and its plugins.",
+  "license": "GPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/NeoTamia/NTPlatform.git",
+    "directory": "packages/database"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "src",
+    "migrations"
+  ],
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
