@@ -913,6 +913,32 @@ setInterval(() => {
 /** Top-level code that counts the imports of a module in `globalThis[name]`. */
 const counter = (name: string) => `Reflect.set(globalThis, "${name}", (Reflect.get(globalThis, "${name}") ?? 0) + 1);`;
 
+describe("a failed attempt that rewrites a file of its package", () => {
+  test("a new version that rewrites an existing last error before throwing is not retried each time", async () => {
+    const attempts = "rewriteAttempts";
+    await writePackage(join(paths.plugins, "reporter"), {
+      "package.json": manifest("reporter"),
+      "last-error.json": "{}",
+      "src/plugin.ts": recorder("reporter"),
+    });
+    const { run, state, watch } = await setup({ retryDelay: "100 millis", watchMaxWait: "100 millis" });
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    await watch();
+    await writeFile(
+      join(paths.plugins, "reporter", "src", "plugin.ts"),
+      `${counter(attempts)}
+import { writeFileSync } from "node:fs";
+writeFileSync(new URL("../last-error.json", import.meta.url), JSON.stringify({ at: Date.now() }));
+throw new Error("broken");`
+    );
+    await eventually(() => Reflect.get(globalThis, attempts) === 1);
+    await Bun.sleep(3000);
+    expect(Number(Reflect.get(globalThis, attempts))).toBeLessThanOrEqual(2);
+    expect(await state("reporter")).toBe("enabled");
+  });
+});
+
 describe("what does not retry a plugin that failed to start (#13)", () => {
   test("a failure the manager retries itself, such as another host's migrations", async () => {
     const imports = "lockedImports";

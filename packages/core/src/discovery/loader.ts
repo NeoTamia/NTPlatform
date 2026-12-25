@@ -514,15 +514,22 @@ export const makePluginLoader = (
 
     /**
      * What a failed attempt depends on: every loadable file of the package (its error may be in
-     * any), as it was before the attempt. A file the attempt created is recorded as it is now: a
-     * crash log it wrote does not retry it when rewritten, unless it is loadable and changes.
+     * any), as it was before the attempt for the files it read. A file the attempt did not read is
+     * recorded as it is now, whether the attempt created it or rewrote it: a crash log or a last
+     * error it wrote does not retry it, unless it changes again. Its `package.json` counts as read.
      */
     const failedSnapshot = (root: string, before: Fingerprints, read: Iterable<string>): Effect.Effect<Snapshot> =>
       Effect.gen(function* () {
         const all = yield* files.listFiles(root);
-        const recorded = new Map(before.digests);
-        for (const file of own(root, [...all.filter(entry => LOADABLE.test(entry)), ...read])) {
-          if (!recorded.has(file)) recorded.set(file, yield* digestNow(file, root));
+        const readByIt = new Set([join(root, "package.json"), ...read]);
+        const recorded = new Map<string, string>();
+        for (const file of own(root, [
+          ...before.digests.keys(),
+          ...all.filter(entry => LOADABLE.test(entry)),
+          ...read,
+        ])) {
+          const earlier = before.digests.get(file);
+          recorded.set(file, earlier !== undefined && readByIt.has(file) ? earlier : yield* digestNow(file, root));
         }
         return {
           root,
