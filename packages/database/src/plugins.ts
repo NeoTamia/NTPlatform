@@ -24,7 +24,7 @@ import { DrizzleQueryError } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { Duration, Effect, Layer } from "effect";
 import postgres from "postgres";
-import { LockWaitTimeout, MIGRATIONS_LOCK, migrateLocked } from "./migrations";
+import { LockWaitTimeout, MIGRATIONS_LOCK, MigrationCancelled, migrateLocked } from "./migrations";
 
 /** Schema of the tables that record each plugin's applied migrations. */
 export const PLUGIN_MIGRATIONS_SCHEMA = "ntplatform_migrations";
@@ -73,6 +73,8 @@ export async function runPluginMigrations(databaseUrl: string, run: PluginMigrat
 /**
  * The {@link PluginMigrator} port, backed by Drizzle's migrator. Interrupting a run cancels it
  * (see `migrateLocked`), and the interruption ends once its session has: rolled back, unlocked.
+ * A session the cancellation could not terminate is logged (Effect's logger): it ends on its own
+ * within a second or so, as soon as it sees its client gone.
  */
 export function pluginMigratorLayer(databaseUrl: string): Layer.Layer<PluginMigrator> {
   return Layer.succeed(PluginMigrator, {
@@ -91,12 +93,22 @@ export function pluginMigratorLayer(databaseUrl: string): Layer.Layer<PluginMigr
             )
         );
         // Run on interruption, once the signal aborted: waits for the cancelled run to end.
-        return Effect.promise(() => run.then(constVoid, constVoid));
+        return Effect.promise(() => run.then(constUndefined, (error: unknown) => error)).pipe(
+          Effect.flatMap(error =>
+            error instanceof MigrationCancelled &&
+            (error.termination === "refused" || error.termination === "unreachable")
+              ? Effect.logWarning("plugin migration session not terminated", {
+                  plugin: plugin.pluginId,
+                  termination: error.termination,
+                })
+              : Effect.void
+          )
+        );
       }),
   });
 }
 
-const constVoid = (): void => {};
+const constUndefined = (): undefined => undefined;
 
 export interface PluginDatabaseOptions {
   /** Connections of each plugin's pool. Defaults to 2. */

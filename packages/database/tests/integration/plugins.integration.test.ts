@@ -313,6 +313,56 @@ describe("a shutdown during migrations", () => {
     }
   });
 
+  test("a session the cancellation cannot terminate still ends within seconds, with its lock", async () => {
+    // A role with one connection: the migration takes it, and the termination finds none left.
+    const role = "ntplatform_limited";
+    if ((await client`select 1 from pg_roles where rolname = ${role}`).length > 0) {
+      await client.unsafe(`drop owned by ${role}`);
+      await client.unsafe(`drop role ${role}`);
+    }
+    await client.unsafe(`create role ${role} login password 'limited' connection limit 1`);
+    await client.unsafe(`grant create on database ${new URL(databaseUrl).pathname.slice(1)} to ${role}`);
+    const limited = new URL(databaseUrl);
+    limited.username = role;
+    limited.password = "limited";
+    const gate = await client.reserve();
+    await gate`select pg_advisory_lock(${STUCK_GATE})`;
+    try {
+      const controller = new AbortController();
+      const run = runPluginMigrations(limited.href, {
+        pluginId: "stuck",
+        folder: migrationsOf("stuck"),
+        timeout: "5 minutes",
+        signal: controller.signal,
+      });
+      await eventually(async () => (await stuckSession()) !== undefined);
+      controller.abort();
+      const error: unknown = await run.catch((cause: unknown) => cause);
+      if (!(error instanceof MigrationCancelled)) throw new Error("the run was not cancelled", { cause: error });
+      // The termination finds no connection for the role, unless the session saw its client
+      // gone first and freed it: either way, it does not wait for the statement to end.
+      expect(error.termination).not.toBe("none");
+      // Gone within the client check interval, not when its statement ends (lock_timeout: 2.5 min).
+      const started = performance.now();
+      await eventually(
+        async () => (await stuckSession()) === undefined && (await migrationLockHolders("stuck")).length === 0,
+        3000
+      );
+      expect(performance.now() - started).toBeLessThan(2500);
+      expect(await schemaExists("plugin_stuck")).toBe(false);
+    } finally {
+      await gate`select pg_advisory_unlock_all()`;
+      gate.release();
+      await eventually(
+        async () => (await client`select 1 from pg_stat_activity where usename = ${role}`).length === 0,
+        10_000
+      );
+      await dropPluginSchemas();
+      await client.unsafe(`drop owned by ${role}`);
+      await client.unsafe(`drop role ${role}`);
+    }
+  }, 20_000);
+
   test("a run aborted while it waits for another host's lock fails as cancelled, and leaves no session", async () => {
     const other = await client.reserve();
     const [classId, objectId] = pluginMigrationLock("notes");

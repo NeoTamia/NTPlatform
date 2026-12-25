@@ -15,6 +15,13 @@ const LOCK_NOT_AVAILABLE = "55P03";
 /** How long a cancellation waits for the migration session to end, in milliseconds. */
 const TERMINATE_WAIT_MS = 5_000;
 
+/**
+ * How often the migration session checks, while a statement runs, that its client is still there,
+ * in milliseconds. Without it, a session whose client went away (a cancelled run whose termination
+ * failed, a process that exited) keeps its locks until the statement ends.
+ */
+const CLIENT_CHECK_INTERVAL_MS = 1_000;
+
 export interface MigrationRun {
   readonly migrationsFolder: string;
   /**
@@ -37,11 +44,24 @@ export interface MigrationRun {
 }
 
 /**
- * The run was cancelled through its signal. What it had applied in its transaction was rolled
- * back, and its session, with the locks it held, is gone.
+ * How the session of a cancelled run was ended: `terminated` by `pg_terminate_backend`, which
+ * waited for it; `none` when the run had no session yet. `refused` (the function returned false)
+ * and `unreachable` (no connection to run it on) leave the session to notice its closed client,
+ * within `CLIENT_CHECK_INTERVAL_MS` while a statement runs: it then rolls back and lets go of its
+ * locks, but after the run rejected.
+ */
+export type Termination = "terminated" | "none" | "refused" | "unreachable";
+
+/**
+ * The run was cancelled through its signal. Unless it committed just before (the abort then came
+ * between the commit and the run's return), nothing it applied in its transaction is kept. With a
+ * `termination` of `terminated` or `none`, its session and the locks it held are already gone.
  */
 export class MigrationCancelled extends Error {
-  constructor(options?: ErrorOptions) {
+  constructor(
+    readonly termination: Termination,
+    options?: ErrorOptions
+  ) {
     super("the migrations were cancelled", options);
     this.name = "MigrationCancelled";
   }
@@ -79,20 +99,22 @@ function isLockNotAvailable(error: unknown): boolean {
  * too, so that the caller retries it like a migration lock held elsewhere.
  *
  * Aborting `signal` cancels the run, whatever it waits for (a lock, a statement): the client
- * stops sending queries, and another connection terminates the migration session with
+ * closes its connection, and another connection terminates the migration session with
  * `pg_terminate_backend`, waiting for it to end. Postgres then rolls back the open transaction, so
  * no migration is left half applied, and releases the advisory lock. A cancel request
- * (`pg_cancel_backend`) would not do: it only stops the statement running at that instant, and
- * is lost when the session sits between two statements of the transaction. A run whose commit
- * went through before the session ended stays applied, and resolves.
+ * (`pg_cancel_backend`) would not wait for the session to end. When the termination cannot run
+ * (no connection left for the role, or the server's `max_connections` reached), the session still
+ * notices its closed client within `CLIENT_CHECK_INTERVAL_MS`, and ends the same way; the error's
+ * `termination` says which happened. A run whose commit went through before the session ended
+ * stays applied, whether the run resolves or, aborted between the commit and its return, rejects.
  *
  * @throws LockWaitTimeout when a lock is not acquired within `lockTimeout`.
- * @throws MigrationCancelled when `signal` aborted the run before it committed.
+ * @throws MigrationCancelled when `signal` aborted the run.
  * @throws Error when the connection that held the lock was lost: the lock did not hold.
  */
 export async function migrateLocked(databaseUrl: string, run: MigrationRun): Promise<void> {
   const { signal } = run;
-  if (signal?.aborted) throw new MigrationCancelled();
+  if (signal?.aborted) throw new MigrationCancelled("none");
   const lockTimeout = Math.max(1, Math.trunc(run.lockTimeout ?? DEFAULT_LOCK_TIMEOUT_MS));
   let closed = false;
   // A dedicated single connection holds the session lock across Drizzle's migration transaction.
@@ -108,12 +130,13 @@ export async function migrateLocked(databaseUrl: string, run: MigrationRun): Pro
     ...(run.searchPath === undefined ? {} : { connection: { search_path: run.searchPath } }),
   });
   /** The session to terminate, once known, and the termination once started. */
-  let backendPid: number | undefined;
-  let terminated: Promise<void> | undefined;
+  let session: Session | undefined;
+  let terminated: Promise<Termination> | undefined;
   const cancel = () => {
     // No query from now on: postgres.js would otherwise reconnect, on a session without the lock.
+    // A session that has not answered yet sees its client gone, and holds no lock.
     void client.end({ timeout: 0 });
-    if (backendPid !== undefined) terminated ??= terminateBackend(databaseUrl, backendPid);
+    if (session !== undefined) terminated ??= terminateBackend(databaseUrl, session);
   };
   signal?.addEventListener("abort", cancel, { once: true });
   const waitFor = async (lock: Promise<unknown>, kind: "migration" | "table" = "migration") => {
@@ -125,12 +148,10 @@ export async function migrateLocked(databaseUrl: string, run: MigrationRun): Pro
     }
   };
   try {
-    const [first] = await client<{ pid: number }[]>`select pg_backend_pid() as pid`;
-    backendPid = first?.pid;
-    // Aborted while the session opened: it is known now, and terminated like any other.
-    if (signal?.aborted) cancel();
-    // `SET` takes no parameters; `lockTimeout` is an integer.
+    session = await currentSession(client);
+    // `SET` takes no parameters; both values are integers.
     await client.unsafe(`set lock_timeout = ${lockTimeout}`);
+    await client.unsafe(`set client_connection_check_interval = ${CLIENT_CHECK_INTERVAL_MS}`);
     if (run.migrationsSchema !== undefined && run.lock !== MIGRATIONS_LOCK) {
       await waitFor(client`select pg_advisory_lock(${MIGRATIONS_LOCK})`);
       await client`create schema if not exists ${client(run.migrationsSchema)}`;
@@ -138,10 +159,10 @@ export async function migrateLocked(databaseUrl: string, run: MigrationRun): Pro
     }
     if (typeof run.lock === "number") await waitFor(client`select pg_advisory_lock(${run.lock})`);
     else await waitFor(client`select pg_advisory_lock(${run.lock[0]}, ${run.lock[1]})`);
-    const [session] = await client<{ pid: number }[]>`select pg_backend_pid() as pid`;
-    backendPid = session?.pid;
+    const locked = await currentSession(client);
+    session = locked;
     closed = false;
-    await run.onLocked?.(session?.pid ?? 0);
+    await run.onLocked?.(locked.pid);
     await waitFor(
       migrate(drizzle({ client }), {
         migrationsFolder: run.migrationsFolder,
@@ -151,31 +172,44 @@ export async function migrateLocked(databaseUrl: string, run: MigrationRun): Pro
       "table"
     );
     const [after] = await client<{ pid: number }[]>`select pg_backend_pid() as pid`;
-    if (closed || after?.pid !== session?.pid) {
+    if (closed || after?.pid !== locked.pid) {
       throw new Error("the connection holding the migration lock was lost; the migrations ran without the lock");
     }
   } catch (error) {
-    if (signal?.aborted) throw new MigrationCancelled({ cause: error });
-    throw error;
+    if (!signal?.aborted) throw error;
+    // A cancelled run ends once its session has: its transaction rolled back, its lock released.
+    throw new MigrationCancelled((await terminated) ?? "none", { cause: error });
   } finally {
     signal?.removeEventListener("abort", cancel);
-    // A cancelled run ends once its session has: its transaction rolled back, its lock released.
     await terminated;
     // Closing the connection releases the lock even when a migration fails.
     await client.end({ timeout: 5 });
   }
 }
 
+/** A server session. */
+interface Session {
+  readonly pid: number;
+}
+
+async function currentSession(client: postgres.Sql): Promise<Session> {
+  const [row] = await client<{ pid: number }[]>`select pg_backend_pid() as pid`;
+  if (!row) throw new Error("the migration session has no pid");
+  return row;
+}
+
 /**
  * Terminates a session from a connection of its own, waiting at most `TERMINATE_WAIT_MS` for it to
- * end. A database that cannot be reached is left to notice the closed client on its own.
+ * end.
  */
-async function terminateBackend(databaseUrl: string, pid: number): Promise<void> {
+async function terminateBackend(databaseUrl: string, session: Session): Promise<Termination> {
   const killer = postgres(databaseUrl, { max: 1, connect_timeout: 5, idle_timeout: 0, onnotice: () => {} });
   try {
-    await killer`select pg_terminate_backend(${pid}::int, ${TERMINATE_WAIT_MS}::bigint)`;
+    const [row] = await killer<{ terminated: boolean }[]>`
+      select pg_terminate_backend(${session.pid}::int, ${TERMINATE_WAIT_MS}::bigint) as terminated`;
+    return row?.terminated ? "terminated" : "refused";
   } catch {
-    // The run fails with MigrationCancelled either way; nothing is left for this call to do.
+    return "unreachable";
   } finally {
     await killer.end({ timeout: 1 });
   }
