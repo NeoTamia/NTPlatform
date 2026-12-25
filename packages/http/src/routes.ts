@@ -14,6 +14,7 @@
  *
  * @module
  */
+import { errorType } from "@neotamia/ntplatform-core";
 import { Plugin, type Logger } from "@neotamia/ntplatform-sdk";
 import type { PlatformAbility } from "@neotamia/ntplatform-sdk/abilities";
 import {
@@ -141,7 +142,8 @@ export const makePluginRoutes = (options: PluginRoutesOptions = {}): PluginRoute
           track(
             response,
             AbortSignal.any([request.signal, controller.signal.aborted ? expired.signal : controller.signal]),
-            finish
+            finish,
+            error => log.error("plugin stream failed", { requestId, errorType: errorType(error) })
           ),
         (error: unknown) => {
           finish();
@@ -247,8 +249,17 @@ function validateDeprecation(version: number, { since, sunset }: Deprecation): v
  * Follows a response until its body is fully sent or cancelled, then calls `finish`. When `signal`
  * aborts (the client went away, or the mount closed), the body is cancelled: the server may never
  * read it, and a stream the handler keeps open (SSE) must not outlive the plugin.
+ *
+ * A body that fails (an upstream an SSE relays broke) errors the response with the host's own
+ * error: the runtime prints the error a stream fails with, and the plugin's may say anything.
+ * `failed` gets the plugin's error, to log its type.
  */
-function track(response: Response, signal: AbortSignal, finish: () => void): Response {
+function track(
+  response: Response,
+  signal: AbortSignal,
+  finish: () => void,
+  failed: (error: unknown) => void
+): Response {
   if (!response.body) {
     finish();
     return response;
@@ -282,7 +293,9 @@ function track(response: Response, signal: AbortSignal, finish: () => void): Res
           done();
         } else controller.enqueue(chunk.value);
       } catch (error) {
-        controller.error(error);
+        if (finished) return;
+        failed(error);
+        controller.error(new Error("the plugin response stream failed"));
         done();
       }
     },

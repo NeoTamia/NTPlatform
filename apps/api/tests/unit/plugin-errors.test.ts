@@ -216,4 +216,35 @@ describe("a plugin's error text", () => {
     expect(lines.find(line => line.includes('"request.failed"'))).toContain('"errorType":"Error"');
     expectNoSecret(await response.text());
   });
+
+  test("stays out of what the runtime writes when its response stream fails", async () => {
+    // A real listener in a process of its own: the runtime itself prints a failed stream's error
+    // to stderr, which no logger sees.
+    const child = Bun.spawn(["bun", join(import.meta.dir, "..", "fixtures", "stream-host.ts"), secret, adminToken], {
+      cwd: join(import.meta.dir, "..", ".."),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const output = { stdout: "", stderr: "" };
+    const collect = async (stream: ReadableStream<Uint8Array>, into: "stdout" | "stderr") => {
+      const decoder = new TextDecoder();
+      for await (const chunk of stream) output[into] += decoder.decode(chunk, { stream: true });
+    };
+    const collected = Promise.all([collect(child.stdout, "stdout"), collect(child.stderr, "stderr")]);
+    try {
+      await eventually(() => /\{"port":\d+\}/u.test(output.stdout), Date.now() + 10_000);
+      const port = /\{"port":(?<port>\d+)\}/u.exec(output.stdout)?.groups?.["port"];
+      // The stream fails on its first read: the client sees a cut connection.
+      const download = fetch(`http://127.0.0.1:${port}/api/plugins/streaming/v1/events`, { headers: admin });
+      await expect(download.then(response => response.text())).rejects.toThrow();
+      // Both reports: the plugin's logger, and the runtime's own on the stream's error.
+      await eventually(() => output.stderr.includes('"plugin stream failed"') && /^error: /mu.test(output.stderr));
+    } finally {
+      child.kill();
+      await collected;
+    }
+    expect(output.stdout + output.stderr).not.toContain(secret);
+    expect(output.stderr).toContain("error: the plugin response stream failed");
+    expect(output.stderr).toContain('"errorType":"Error"');
+  });
 });
