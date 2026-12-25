@@ -63,6 +63,9 @@ function hourLongMigrations() {
   return { events, migrator, finishFast: () => (slow = false) };
 }
 
+/** A plugin with migrations, named after its version. */
+const flaky = (name: string) => definePlugin({ id: "flaky", name, migrations });
+
 /** A plugin whose release takes `millis`, recorded in `events` when it ends. */
 function slowRelease(
   id: string,
@@ -217,7 +220,6 @@ describe("after halt", () => {
         locked ? Effect.fail(new MigrationLocked({ pluginId, waited: Duration.seconds(1) })) : Effect.void,
     };
     const running = definePlugin({ id: "running", name: "Running" });
-    const flaky = (name: string) => definePlugin({ id: "flaky", name, migrations });
     return onTestClock([running, flaky("Flaky")], { migrator }, manager =>
       Effect.gen(function* () {
         yield* manager.enableAll;
