@@ -8,7 +8,7 @@ import {
   type PluginManagerShape,
 } from "@neotamia/ntplatform-core";
 import { definePlugin, type Logger } from "@neotamia/ntplatform-sdk";
-import { Clock, Duration, Effect, Exit, Fiber, Logger as EffectLogger, Scope } from "effect";
+import { Clock, Deferred, Duration, Effect, Exit, Fiber, Logger as EffectLogger, Scope } from "effect";
 import { TestClock } from "effect/testing";
 
 const silent: Logger = { info() {}, warn() {}, error() {} };
@@ -317,4 +317,63 @@ test("logs a check that dies and goes on with the next ones", async () => {
   );
   expect(checks).toBe(3);
   expect(JSON.stringify(logged)).toContain("plugin retry check failed");
+});
+
+describe("retries racing an admin", () => {
+  test("a disable queued behind a running retry wins, and later checks leave the plugin off", async () => {
+    const release = Effect.runSync(Deferred.make<void>());
+    let runs = 0;
+    const migrator = PluginMigrator.of({
+      migrate: ({ pluginId }) =>
+        Effect.suspend(() => {
+          runs++;
+          const locked = Effect.fail(new MigrationLocked({ pluginId, waited: Duration.seconds(1) }));
+          // The first retry waits for the lock until the test lets it go, and fails anyway.
+          return runs === 2 ? Effect.andThen(Deferred.await(release), locked) : locked;
+        }),
+    });
+    await withRetry(migrator, manager =>
+      Effect.gen(function* () {
+        yield* TestClock.adjust("30 seconds");
+        expect(runs).toBe(2);
+        const disable = yield* Effect.forkChild(manager.disable("notes"));
+        yield* Effect.yieldNow;
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(disable);
+        expect(yield* state(manager)).toBe("disabled");
+        yield* TestClock.adjust("30 minutes");
+        expect(runs).toBe(2);
+        expect(yield* state(manager)).toBe("disabled");
+      })
+    );
+  });
+
+  test("a retry queued behind a disable checks the plugin again once it runs", async () => {
+    const { state: lock, migrator } = lockable();
+    const release = Effect.runSync(Deferred.make<void>());
+    const slow = definePlugin({ id: "slow", name: "Slow", enable: Deferred.await(release) });
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const manager = yield* makePluginManager({ logger: () => silent }).pipe(
+          Effect.provideService(PluginMigrator, migrator)
+        );
+        yield* manager.register(notes);
+        yield* manager.enable("notes");
+        yield* manager.register(slow);
+        // Holds the manager: the disable, then the retry, wait in that order.
+        const holding = yield* Effect.forkChild(manager.enable("slow"));
+        yield* Effect.yieldNow;
+        const disable = yield* Effect.forkChild(manager.disable("notes"));
+        yield* Effect.yieldNow;
+        const retry = yield* Effect.forkChild(manager.retryFailed());
+        yield* Effect.yieldNow;
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(holding);
+        yield* Fiber.join(disable);
+        expect(yield* Fiber.join(retry)).toEqual([]);
+        expect(yield* state(manager)).toBe("disabled");
+        expect(lock.runs).toBe(1);
+      }).pipe(Effect.orDie)
+    );
+  });
 });
