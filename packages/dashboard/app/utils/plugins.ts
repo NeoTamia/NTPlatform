@@ -3,6 +3,7 @@
 import {
   PluginStatusListSchema,
   PluginStatusSchema,
+  type ApiVersion,
   type FailureReason,
   type PluginState,
   type PluginStatus,
@@ -93,6 +94,31 @@ export function pluginActionFor(state: PluginState): PluginAction {
 /** What the dashboard shows before the API answers: the state an action is heading to. */
 export function optimisticStatus(plugin: PluginStatus, action: PluginAction): PluginStatus {
   return { id: plugin.id, name: plugin.name, state: action === "enable" ? "enabling" : "disabled" };
+}
+
+/** How the Plugins page shows a mounted API version. */
+export interface ApiVersionView {
+  /** `v<N>`, the path segment clients call. */
+  readonly label: string;
+  /** `sunset`: past its sunset date, the host answers 410 Gone on it. */
+  readonly status: "live" | "deprecated" | "sunset";
+  /** The label, with the deprecation and the sunset date when there is one. */
+  readonly text: string;
+}
+
+// Sunset is an instant (an HTTP-date in the `Sunset` header): its UTC day is the one clients see.
+const sunsetDate = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeZone: "UTC" });
+
+/** Describes a version the plugin mounted, at `now`: live, deprecated, or past its sunset. */
+export function describeApiVersion({ version, deprecated }: ApiVersion, now: Date): ApiVersionView {
+  const label = `v${version}`;
+  if (deprecated === undefined) return { label, status: "live", text: label };
+  const sunset = deprecated.sunset === undefined ? Number.NaN : Date.parse(deprecated.sunset);
+  if (Number.isNaN(sunset)) return { label, status: "deprecated", text: `${label} deprecated` };
+  const day = sunsetDate.format(sunset);
+  return sunset <= now.getTime()
+    ? { label, status: "sunset", text: `${label} past its sunset (${day})` }
+    : { label, status: "deprecated", text: `${label} deprecated, sunset ${day}` };
 }
 
 /** Window title: the page's title then the product's, or the product's alone. */

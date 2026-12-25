@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  describeApiVersion,
   failureLabel,
   isPluginStatus,
   isPluginStatusList,
@@ -40,6 +41,29 @@ describe("plugin status", () => {
     expect(isPluginStatus({ id: "hello", name: "Hello", state: "enabled", versions: [{ version: "1" }] })).toBe(false);
     expect(isPluginStatus(null)).toBe(false);
     expect(isPluginStatusList({ id: "hello", name: "Hello", state: "enabled" })).toBe(false);
+  });
+
+  test("describes the API versions a plugin mounted", () => {
+    const now = new Date("2027-01-15T12:00:00Z");
+    const since = "2026-06-01T00:00:00.000Z";
+    expect(describeApiVersion({ version: 2 }, now)).toEqual({ label: "v2", status: "live", text: "v2" });
+    expect(describeApiVersion({ version: 1, deprecated: { since } }, now)).toEqual({
+      label: "v1",
+      status: "deprecated",
+      text: "v1 deprecated",
+    });
+    expect(describeApiVersion({ version: 1, deprecated: { since, sunset: "2027-03-01T00:00:00.000Z" } }, now)).toEqual({
+      label: "v1",
+      status: "deprecated",
+      text: "v1 deprecated, sunset Mar 1, 2027",
+    });
+    // Past its sunset, the host answers 410 Gone on it.
+    expect(describeApiVersion({ version: 1, deprecated: { since, sunset: "2027-01-15T12:00:00.000Z" } }, now)).toEqual({
+      label: "v1",
+      status: "sunset",
+      text: "v1 past its sunset (Jan 15, 2027)",
+    });
+    expect(describeApiVersion({ version: 1, deprecated: { since, sunset: "soon" } }, now).text).toBe("v1 deprecated");
   });
 
   test("labels every failure reason", () => {

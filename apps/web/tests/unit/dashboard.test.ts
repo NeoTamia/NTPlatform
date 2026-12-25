@@ -114,6 +114,32 @@ describe("plugins page", () => {
     );
   });
 
+  test("shows the API versions a plugin mounted, and flags the deprecated ones", async () => {
+    const since = "2026-01-01T00:00:00.000Z";
+    api(async () => [
+      {
+        id: "hello",
+        name: "Hello",
+        state: "enabled",
+        versions: [
+          { version: 1, deprecated: { since, sunset: "2000-01-01T00:00:00.000Z" } },
+          { version: 2, deprecated: { since, sunset: "2999-03-01T00:00:00.000Z" } },
+          { version: 3 },
+        ],
+      },
+      { id: "idle", name: "Idle", state: "disabled" },
+    ]);
+    const wrapper = await mountRoute("/plugins");
+
+    const badges = wrapper.findAll("li[data-plugin=hello] [data-testid=plugin-versions] [data-version]");
+    expect(badges.map(badge => [badge.attributes("data-status"), badge.text()])).toEqual([
+      ["sunset", "v1 past its sunset (Jan 1, 2000)"],
+      ["deprecated", "v2 deprecated, sunset Mar 1, 2999"],
+      ["live", "v3"],
+    ]);
+    expect(wrapper.find("li[data-plugin=idle] [data-testid=plugin-versions]").exists()).toBe(false);
+  });
+
   test("marks the actions CASL denies, and ignores clicks on them", async () => {
     useNuxtApp().$ability.update([
       { action: "read", subject: "Plugin" },
