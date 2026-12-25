@@ -41,6 +41,11 @@ export interface PluginMigratorShape {
   /**
    * Applies the migrations of the folder the database does not have yet. Running it again, or from
    * several hosts at once, applies each migration once.
+   *
+   * Interrupting the effect cancels the run: the migrator undoes what the run applied, lets go of
+   * whatever keeps other hosts waiting (its lock), and only then lets the interruption end. The
+   * manager interrupts it only when the host stops; a timeout or an interrupted caller only stops
+   * waiting for it. A run that completed before the cancellation took effect stays applied.
    */
   readonly migrate: (plugin: PluginMigrations) => Effect.Effect<void, MigrationFailed | MigrationLocked>;
 }

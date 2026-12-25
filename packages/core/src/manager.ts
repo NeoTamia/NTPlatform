@@ -14,6 +14,11 @@
  * the plugins after it are left untouched. `replace` is not interruptible at all. Releases always
  * complete, bounded by `disableTimeout`; a release that takes longer goes on in the background, and
  * the manager waits for it (once, bounded again) before reusing the plugin or its providers.
+ *
+ * Stopping the host (`halt`, `disableAll`, `close`) is bounded by `shutdownTimeout`, from its first
+ * call: the operation that runs stops waiting on its `enable` or migrations at once, as for an
+ * interrupted caller, the migrations that run are cancelled (see {@link PluginMigrator}), and the
+ * releases share what is left of the budget, in parallel where the services between plugins allow.
  * Starting the plugins that wait for a provider happens inside the operation that enabled it, so
  * one operation may run several `enable`s in a row.
  *
@@ -31,6 +36,7 @@ import {
   Console,
   Context,
   Data,
+  Deferred,
   Duration,
   Effect,
   Exit,
@@ -55,8 +61,8 @@ export type FailureReason =
   /** `enable` did not finish within `enableTimeout`. */
   | "timeout"
   /**
-   * The caller was interrupted while `enable` or the migrations were running. `enableAll` and
-   * `retryFailed` retry it.
+   * The caller was interrupted, or the host started to stop, while `enable` or the migrations were
+   * running. `enableAll` and `retryFailed` retry it.
    */
   | "interrupted"
   /** `enable` did not return a `Context` with every service the plugin lists in `provides`. */
@@ -71,8 +77,8 @@ export type FailureReason =
    */
   | "locked"
   /**
-   * The migrations outlived `migrationTimeout`. They are never interrupted and go on in the
-   * background; `enableAll` and `retryFailed` retry the plugin, which then waits for them.
+   * The migrations outlived `migrationTimeout`. They go on in the background (only a shutdown
+   * cancels them); `enableAll` and `retryFailed` retry the plugin, which then waits for them.
    */
   | "pending";
 
@@ -177,12 +183,19 @@ export interface PluginManagerOptions<HostServices = never> {
    */
   readonly references?: readonly Context.Key<never, unknown>[];
   /**
-   * How long a plugin's migrations may run before the plugin fails as `pending`. Migrations are never
-   * interrupted once started: past the timeout they finish in the background, and the next enable
-   * of the plugin waits for them, at most `disableTimeout` (the migrator's own lock covers the
-   * rest). Defaults to 5 minutes.
+   * How long a plugin's migrations may run before the plugin fails as `pending`. Past the timeout
+   * they finish in the background, and the next enable of the plugin waits for them, at most
+   * `disableTimeout` (the migrator's own lock covers the rest). Only a shutdown cancels them.
+   * Defaults to 5 minutes.
    */
   readonly migrationTimeout?: Duration.Input;
+  /**
+   * How long stopping every plugin may take in all, counted from the first `halt`, `disableAll` or
+   * `close` of the shutdown: the wait for the operation that runs, then the releases. A release
+   * still running at the deadline goes on in the background, as past `disableTimeout`. Defaults to
+   * 15 seconds.
+   */
+  readonly shutdownTimeout?: Duration.Input;
 }
 
 export interface RetryFailedOptions {
@@ -258,13 +271,23 @@ export interface PluginManagerShape {
    */
   readonly retryFailed: (options?: RetryFailedOptions) => Effect.Effect<readonly string[]>;
   /**
-   * Stops every plugin, dependents first, without recording it as an explicit disable. Until the
-   * next `enableAll` or `enable`, `retryFailed` starts nothing.
+   * Starts the shutdown, without waiting for the operation that runs: that operation stops waiting
+   * on the `enable` or the migrations of its plugin, which fails as `interrupted`; every migration
+   * that runs is cancelled; and no operation starts a plugin any more, until `close`. The
+   * `shutdownTimeout` budget starts now. `disableAll` and `close` start it too: a host calls `halt`
+   * first when something else must stop before the plugins (a watcher that calls the manager).
+   */
+  readonly halt: Effect.Effect<void>;
+  /**
+   * Stops every plugin, dependents first, without recording it as an explicit disable, within
+   * `shutdownTimeout` (see `halt`, which it starts: until it ends, no operation starts a plugin).
+   * Plugins that do not depend on each other stop in parallel. Until the next `enableAll` or
+   * `enable`, `retryFailed` starts nothing.
    */
   readonly disableAll: Effect.Effect<void>;
   /**
-   * `disableAll`, waits for background releases, then refuses any further operation (they die).
-   * Closing again does nothing.
+   * `disableAll`, waits for background releases and cancelled migrations (within the same
+   * budget), then refuses any further operation (they die). Closing again does nothing.
    */
   readonly close: Effect.Effect<void>;
 }
@@ -337,6 +360,9 @@ const RUNTIME_REFERENCES = [
   References.TracerTimingEnabled,
 ] as const;
 
+/** A wait that the start of a shutdown cut short. */
+const HALTED = "halted" as const;
+
 /** For operations that must not be cut short by their caller. */
 const uninterrupted = (): Operation => ({ restore: effect => effect, interrupted: false });
 
@@ -361,6 +387,7 @@ export const makePluginManager = <HostServices = never>(
     const enableTimeout = Duration.fromInputUnsafe(options.enableTimeout ?? "10 seconds");
     const disableTimeout = Duration.fromInputUnsafe(options.disableTimeout ?? "10 seconds");
     const migrationTimeout = Duration.fromInputUnsafe(options.migrationTimeout ?? "5 minutes");
+    const shutdownTimeout = Duration.toMillis(Duration.fromInputUnsafe(options.shutdownTimeout ?? "15 seconds"));
     const logger = options.logger ?? consoleLogger;
     const migrator = yield* Effect.serviceOption(PluginMigrator);
     const clock = yield* Clock.Clock;
@@ -369,6 +396,45 @@ export const makePluginManager = <HostServices = never>(
     let closed = false;
     /** Set by `disableAll`, cleared by `enableAll` or `enable`: `retryFailed` starts nothing in between. */
     let stopping = false;
+    /**
+     * The shutdown under way, from `halt`, `disableAll` or `close` until the last `disableAll` that
+     * runs ends (never, once `halt` was called). `final`: started by `halt`, it lasts until `close`.
+     */
+    let shutdown: { readonly deadline: number; final: boolean } | undefined;
+    /** `disableAll` and `close` calls under way: the shutdown ends with the last one. */
+    let stops = 0;
+    /** Completed when a shutdown starts, and replaced when it ends: waits race against it. */
+    let halted = Deferred.makeUnsafe<void>();
+    const halting = () => shutdown !== undefined;
+    /** Milliseconds left before the shutdown deadline. */
+    const remaining = () => (shutdown === undefined ? Infinity : Math.max(0, shutdown.deadline - elapsedMillis()));
+
+    /**
+     * Waits for `effect`, at most `timeout`, and once a shutdown starts no longer than its deadline,
+     * even for a wait that began before. `None`: it took longer.
+     */
+    const within = <A, E>(
+      effect: Effect.Effect<A, E>,
+      timeout: Duration.Duration
+    ): Effect.Effect<Option.Option<A>, E> =>
+      Effect.suspend(() => {
+        const signal = halted;
+        const deadline = Deferred.await(signal).pipe(
+          Effect.andThen(Effect.suspend(() => Effect.sleep(Duration.millis(remaining())))),
+          Effect.as(Option.none<A>())
+        );
+        return Effect.raceFirst(Effect.timeoutOption(effect, timeout), deadline);
+      });
+
+    /** {@link within}, but the wait ends as soon as a shutdown starts, with {@link HALTED}. */
+    const untilHalt = <A, E>(
+      effect: Effect.Effect<A, E>,
+      timeout: Duration.Duration
+    ): Effect.Effect<Option.Option<A> | typeof HALTED, E> =>
+      Effect.suspend(() => {
+        const signal = halted;
+        return Effect.raceFirst(Effect.timeoutOption(effect, timeout), Deferred.await(signal).pipe(Effect.as(HALTED)));
+      });
 
     /**
      * One operation at a time, never cancelled halfway (see the module documentation). Once the
@@ -519,7 +585,7 @@ export const makePluginManager = <HostServices = never>(
       Effect.gen(function* () {
         const pending = [...cleanups].filter(cleanup => !cleanup.expired && match(cleanup));
         if (pending.length === 0) return;
-        const done = yield* Effect.timeoutOption(
+        const done = yield* within(
           Effect.forEach(pending, cleanup => Fiber.await(cleanup.fiber), { concurrency: "unbounded", discard: true }),
           disableTimeout
         );
@@ -532,14 +598,15 @@ export const makePluginManager = <HostServices = never>(
       });
 
     /**
-     * Closes a plugin scope in the host runtime, waiting at most `disableTimeout`: a release that
-     * dies is logged, one that hangs goes on in the background, and the manager moves on either
-     * way. Never interruptible, so a shutdown driven by an interrupted fiber still waits.
+     * Closes a plugin scope in the host runtime, waiting at most `disableTimeout` (and no later than
+     * the shutdown deadline): a release that dies is logged, one that hangs goes on in the
+     * background, and the manager moves on either way. Never interruptible, so a shutdown driven by
+     * an interrupted fiber still waits.
      */
     const release = (entry: Entry, scope: Scope.Closeable, exit: Exit.Exit<unknown, unknown>) =>
       Effect.gen(function* () {
         const cleanup = yield* startCleanup(entry, Scope.close(scope, exit));
-        const outcome = yield* Effect.timeoutOption(Fiber.await(cleanup.fiber), disableTimeout);
+        const outcome = yield* within(Fiber.await(cleanup.fiber), disableTimeout);
         if (Option.isNone(outcome)) {
           entry.log.error("plugin release still running in the background", {
             timeout: Duration.format(disableTimeout),
@@ -551,9 +618,10 @@ export const makePluginManager = <HostServices = never>(
 
     /**
      * Runs the plugin's migrations, if it declares any, in the `migrating` state and in the host
-     * runtime. They are tracked like a cleanup and never interrupted, so a migration is never cut
-     * halfway: the timeout and an interrupted caller only stop waiting, and the next activation of
-     * the plugin waits for them. Returns whether the plugin may be enabled.
+     * runtime. They are tracked like a cleanup: the timeout and an interrupted caller only stop
+     * waiting, and the next activation of the plugin waits for them. Only a shutdown interrupts
+     * them, which cancels the run (see {@link PluginMigrator}). Returns whether the plugin may be
+     * enabled.
      */
     const migrateEntry = (entry: Entry, op: Operation): Effect.Effect<boolean> =>
       Effect.gen(function* () {
@@ -573,6 +641,7 @@ export const makePluginManager = <HostServices = never>(
             Effect.sync(() => {
               if (!watch.abandoned) return;
               if (Exit.isSuccess(exit)) entry.log.info("plugin migrations finished in the background");
+              else if (Cause.hasInterruptsOnly(exit.cause)) entry.log.info("plugin migrations cancelled");
               else {
                 entry.log.error("plugin migrations failed in the background", {
                   error: describe(Cause.squash(exit.cause)),
@@ -581,12 +650,20 @@ export const makePluginManager = <HostServices = never>(
             })
           )
         );
-        const running = yield* startCleanup(entry, Effect.uninterruptible(migration), { migration: true });
-        const outcome = yield* op.restore(Effect.timeoutOption(Fiber.await(running.fiber), timeout)).pipe(Effect.exit);
+        // Interruptible, but only a shutdown interrupts it: the timeout and the caller stop waiting.
+        const running = yield* startCleanup(entry, migration, { migration: true });
+        const outcome = yield* op.restore(untilHalt(Fiber.await(running.fiber), timeout)).pipe(Effect.exit);
         if (Exit.isFailure(outcome)) {
           watch.abandoned = true;
           op.interrupted = true;
           fail(entry, "interrupted", "the caller was interrupted while the migrations were running");
+          return false;
+        }
+        if (outcome.value === HALTED) {
+          // The shutdown cancels the run; `disableAll` waits for it to end, within its budget.
+          watch.abandoned = true;
+          op.interrupted = true;
+          fail(entry, "interrupted", "the host stopped while the migrations were running");
           return false;
         }
         if (Option.isNone(outcome.value)) {
@@ -602,6 +679,10 @@ export const makePluginManager = <HostServices = never>(
       if (Exit.isSuccess(exit)) {
         entry.log.info("plugin migrated");
         return true;
+      }
+      if (Cause.hasInterruptsOnly(exit.cause)) {
+        fail(entry, "interrupted", "the host stopped while the migrations were running");
+        return false;
       }
       const error = Cause.squash(exit.cause);
       if (error instanceof MigrationLocked) {
@@ -624,7 +705,12 @@ export const makePluginManager = <HostServices = never>(
         const pending = [...cleanups].find(cleanup => cleanup.pluginId === entry.definition.id && cleanup.migration);
         if (!pending) return false;
         entry.log.info("waiting for the new version's migrations to finish");
-        const done = yield* Effect.timeoutOption(Fiber.await(pending.fiber), migrationTimeout);
+        const done = yield* untilHalt(Fiber.await(pending.fiber), migrationTimeout);
+        if (done === HALTED) {
+          op.interrupted = true;
+          fail(entry, "interrupted", "the host stopped while the migrations of the new version were running");
+          return false;
+        }
         if (Option.isNone(done)) {
           const waited = Duration.format(Duration.sum(migrationTimeout, migrationTimeout));
           fail(entry, "pending", `migrations of the new version did not finish within ${waited}`);
@@ -641,8 +727,9 @@ export const makePluginManager = <HostServices = never>(
     const enableEntry = (entry: Entry, op: Operation, { migrate = true } = {}): Effect.Effect<void> =>
       Effect.gen(function* () {
         if (op.interrupted || entry.state === "enabled") return;
-        // An interruption that arrived outside the waits stops here, before anything starts.
-        if (Exit.isFailure(yield* Effect.exit(op.restore(Effect.void)))) {
+        // An interruption that arrived outside the waits stops here, before anything starts, and
+        // so does a shutdown.
+        if (halting() || Exit.isFailure(yield* Effect.exit(op.restore(Effect.void)))) {
           op.interrupted = true;
           return;
         }
@@ -658,6 +745,11 @@ export const makePluginManager = <HostServices = never>(
         }
 
         yield* awaitCleanups(cleanup => cleanup.pluginId === entry.definition.id, entry.log);
+        // The only wait before the migrations start: a shutdown may have begun during it.
+        if (halting()) {
+          op.interrupted = true;
+          return;
+        }
         if (migrate && !(yield* migrateEntry(entry, op))) return;
         setState(entry, "enabling");
         const scope = yield* Scope.make();
@@ -673,14 +765,18 @@ export const makePluginManager = <HostServices = never>(
           ),
           { uninterruptible: false }
         );
-        const outcome = yield* op.restore(Effect.timeoutOption(Fiber.await(running), enableTimeout)).pipe(Effect.exit);
+        const outcome = yield* op.restore(untilHalt(Fiber.await(running), enableTimeout)).pipe(Effect.exit);
 
-        if (Exit.isFailure(outcome) || Option.isNone(outcome.value)) {
+        if (Exit.isFailure(outcome) || outcome.value === HALTED || Option.isNone(outcome.value)) {
           // Stop the plugin, then release what it acquired, in the background.
           yield* startCleanup(entry, Effect.andThen(Fiber.interrupt(running), Scope.close(scope, Exit.void)));
           if (Exit.isFailure(outcome)) {
             op.interrupted = true;
             return fail(entry, "interrupted", "the caller was interrupted while enable was running");
+          }
+          if (outcome.value === HALTED) {
+            op.interrupted = true;
+            return fail(entry, "interrupted", "the host stopped while enable was running");
           }
           return fail(entry, "timeout", `enable did not finish within ${Duration.format(enableTimeout)}`);
         }
@@ -755,14 +851,69 @@ export const makePluginManager = <HostServices = never>(
         entry.log.info("plugin disabled", "suspendedBy" in cause ? { suspendedBy: cause.suspendedBy } : undefined);
       });
 
-    const disableEverything = Effect.suspend(() =>
-      Effect.gen(function* () {
-        yield* Effect.forEach(ordered().toReversed(), entry => disableEntry(entry, { shutdown: true }), {
-          discard: true,
-        });
-        yield* awaitCleanups(() => true, logger("ntplatform"));
-      })
-    );
+    /**
+     * Stops every plugin, each once the plugins that require its services have stopped, the others
+     * in parallel, then waits for the cleanups still running. Every wait ends by the shutdown
+     * deadline.
+     */
+    const disableEverything = Effect.suspend(() => {
+      // Dependents first: a plugin only waits for the ones before it, so the waits never loop.
+      const steps = ordered()
+        .toReversed()
+        .map(entry => ({ entry, stopped: Deferred.makeUnsafe<void>() }));
+      const stop = ({ entry, stopped }: (typeof steps)[number], index: number) => {
+        const dependents = steps
+          .slice(0, index)
+          .filter(step => requiredKeys(step.entry).some(key => provides(entry, key)));
+        return Effect.forEach(dependents, step => Deferred.await(step.stopped), { discard: true }).pipe(
+          Effect.andThen(disableEntry(entry, { shutdown: true })),
+          Effect.ensuring(Deferred.done(stopped, Exit.void))
+        );
+      };
+      return Effect.andThen(
+        Effect.forEach(steps, stop, { concurrency: "unbounded", discard: true }),
+        awaitCleanups(() => true, logger("ntplatform"))
+      );
+    });
+
+    /**
+     * Starts a shutdown, or makes the one under way `final`. The migrations that run are
+     * cancelled, and the waits of the running operation end (see `halt`).
+     */
+    const startShutdown = (final: boolean) =>
+      Effect.sync(() => {
+        if (closed) return;
+        stopping = true;
+        if (shutdown !== undefined) {
+          if (final) shutdown.final = true;
+          return;
+        }
+        shutdown = { deadline: elapsedMillis() + shutdownTimeout, final };
+        Deferred.doneUnsafe(halted, Exit.void);
+        for (const cleanup of cleanups) if (cleanup.migration) cleanup.fiber.interruptUnsafe();
+      });
+
+    /** Ends the shutdown once the last `disableAll` returns, unless `halt` made it last until `close`. */
+    const endShutdown = Effect.sync(() => {
+      stops--;
+      if (stops > 0 || shutdown === undefined || (shutdown.final && !closed)) return;
+      shutdown = undefined;
+      halted = Deferred.makeUnsafe<void>();
+    });
+
+    /** Runs a `disableAll` or `close` within the shutdown it starts. */
+    const asShutdown = <A>(effect: Effect.Effect<A>): Effect.Effect<A> =>
+      Effect.uninterruptible(
+        Effect.andThen(
+          Effect.andThen(
+            startShutdown(false),
+            Effect.sync(() => {
+              stops++;
+            })
+          ),
+          effect.pipe(Effect.ensuring(endShutdown))
+        )
+      );
 
     /** Checks a definition that may have been written by hand (a discovered package, for instance). */
     const validate = (
@@ -885,6 +1036,13 @@ export const makePluginManager = <HostServices = never>(
                       .join(", ")}`
                   : (entry.failure?.message ?? "it failed");
               const failure = entry.state === "failed" && entry.failure ? { failure: entry.failure.reason } : {};
+              if (halting()) {
+                // The host stops: the previous version is put back, to run at the next start.
+                entry.definition = previous;
+                if (entry.state !== "failed") fail(entry, "interrupted", "the host stopped during the upgrade");
+                const stoppedBy = entry.failure ? { failure: entry.failure.reason } : {};
+                return yield* new ReplaceFailed({ id, reason, restored: false, current: "previous", ...stoppedBy });
+              }
               // The previous version only comes back once the new one has fully stopped.
               yield* awaitCleanups(cleanup => cleanup.pluginId === id, entry.log);
               entry.definition = previous;
@@ -920,8 +1078,8 @@ export const makePluginManager = <HostServices = never>(
         serialized(op =>
           Effect.gen(function* () {
             const entry = yield* find(id);
-            // Starting a plugin by hand means the host runs again.
-            stopping = false;
+            // Starting a plugin by hand means the host runs again, unless it is stopping right now.
+            if (!halting()) stopping = false;
             yield* enableEntry(entry, op);
             yield* startWaiting(op);
             return toStatus(entry);
@@ -936,7 +1094,7 @@ export const makePluginManager = <HostServices = never>(
         ),
       enableAll: serialized(op =>
         Effect.gen(function* () {
-          stopping = false;
+          if (!halting()) stopping = false;
           const candidates = ordered().filter(
             entry =>
               entry.wanted && (entry.state !== "failed" || (entry.failure && RETRYABLE.has(entry.failure.reason)))
@@ -994,16 +1152,19 @@ export const makePluginManager = <HostServices = never>(
             Effect.succeed([])
           );
         }),
-      disableAll: serialized(() =>
-        Effect.andThen(
-          Effect.sync(() => {
-            stopping = true;
-          }),
-          disableEverything
+      halt: startShutdown(true),
+      disableAll: asShutdown(
+        serialized(() =>
+          Effect.andThen(
+            Effect.sync(() => {
+              stopping = true;
+            }),
+            disableEverything
+          )
         )
       ),
-      close: lock.withPermits(1)(
-        Effect.uninterruptible(
+      close: asShutdown(
+        lock.withPermits(1)(
           Effect.suspend(() =>
             closed
               ? Effect.void
