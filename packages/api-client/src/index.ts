@@ -8,6 +8,9 @@
  * peer dependency on TypeScript, so a consumer that also declares the Vue compiler's TypeScript 6
  * would install a second Elysia whose types no longer match the host's.
  *
+ * The public types are built from `elysia` and `@neotamia/ntplatform-http`, hence peer
+ * dependencies: the workspace that hosts the API provides both, resolved against TypeScript 7.
+ *
  * @module
  */
 import { treaty } from "@elysia/eden";

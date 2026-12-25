@@ -73,6 +73,10 @@
         "elysia": "catalog:",
         "typescript": "catalog:",
       },
+      "peerDependencies": {
+        "@neotamia/ntplatform-http": "workspace:*",
+        "elysia": "catalog:",
+      },
     },
     "packages/config": {
       "name": "@neotamia/ntplatform-config",
