@@ -255,9 +255,12 @@ function validateDeprecation(version: number, { since, sunset }: Deprecation): v
  * aborts (the client went away, or the mount closed), the body is cancelled: the server may never
  * read it, and a stream the handler keeps open (SSE) must not outlive the plugin.
  *
- * A body that fails (an upstream an SSE relays broke) errors the response with the host's own
- * error: the runtime prints the error a stream fails with, and the plugin's may say anything.
- * `failed` gets the plugin's error, to log its type.
+ * A body that fails (an upstream an SSE relays broke) errors the response without a reason: the
+ * client sees a cut connection, as for any failed stream, and the runtime prints nothing. Bun
+ * prints the error a stream fails with (its message, stack and source line), and the plugin's
+ * may say anything; even the host's own would be a line that is not JSON at each failed stream.
+ * Closing the stream instead would make a cut download read as complete. `failed` gets the
+ * plugin's error, to log its type.
  */
 function track(
   response: Response,
@@ -304,7 +307,7 @@ function track(
         } catch {
           // A logger that throws must not decide how the stream ends: it still ends as below.
         }
-        controller.error(new Error("the plugin response stream failed"));
+        controller.error(undefined);
         done();
       }
     },

@@ -237,14 +237,16 @@ describe("a plugin's error text", () => {
       // The stream fails on its first read: the client sees a cut connection.
       const download = fetch(`http://127.0.0.1:${port}/api/plugins/streaming/v1/events`, { headers: admin });
       await expect(download.then(response => response.text())).rejects.toThrow();
-      // Both reports: the plugin's logger, and the runtime's own on the stream's error.
-      await eventually(() => output.stderr.includes('"plugin stream failed"') && /^error: /mu.test(output.stderr));
+      // The plugin's logger reports it; the runtime would write its own report right after.
+      await eventually(() => output.stderr.includes('"plugin stream failed"'));
+      await Bun.sleep(200);
     } finally {
       child.kill();
       await collected;
     }
     expect(output.stdout + output.stderr).not.toContain(secret);
-    expect(output.stderr).toContain("error: the plugin response stream failed");
     expect(output.stderr).toContain('"errorType":"Error"');
+    // Every line is a log line: the runtime printed no error of its own.
+    for (const line of output.stderr.split("\n").filter(Boolean)) expect(() => JSON.parse(line)).not.toThrow();
   });
 });

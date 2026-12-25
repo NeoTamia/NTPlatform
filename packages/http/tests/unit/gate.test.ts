@@ -373,8 +373,13 @@ describe("forwarding", () => {
     });
     await host.manager(m => Effect.andThen(m.register(plugin("demo", failing)), m.enable("demo")));
     const response = await host.request("/api/plugins/demo/v1/events", { headers: admin });
-    // The host's own error, not the logger's: the request ends as it would with a working logger.
-    await expect(response.text()).rejects.toThrow("the plugin response stream failed");
+    // Without a reason, not with the logger's error: the request ends as with a working logger.
+    expect(
+      await response.text().then(
+        () => "read",
+        (reason: unknown) => reason
+      )
+    ).toBeUndefined();
     // Nothing is in flight any more: the release does not wait for the drain deadline.
     const started = performance.now();
     await host.manager(m => m.disable("demo"));

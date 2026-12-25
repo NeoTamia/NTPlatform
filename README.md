@@ -133,6 +133,10 @@ export default definePlugin({
 });
 ```
 
+A plugin's response stream that fails (an SSE whose upstream broke) cuts the client's connection,
+as any failed stream does; the host logs `plugin stream failed` with the request id and `errorType`
+under the plugin's logger, and the runtime writes nothing of its own.
+
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 ### Uses
