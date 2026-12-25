@@ -67,7 +67,9 @@
       },
       "devDependencies": {
         "@neotamia/ntplatform-config": "workspace:*",
+        "@neotamia/ntplatform-core": "workspace:*",
         "@neotamia/ntplatform-http": "workspace:*",
+        "@neotamia/ntplatform-sdk": "workspace:*",
         "@types/bun": "catalog:",
         "effect": "catalog:",
         "elysia": "catalog:",
