@@ -7,7 +7,7 @@ import { PluginLoader } from "@neotamia/ntplatform-core/discovery";
 import { definePlugin, type Logger } from "@neotamia/ntplatform-sdk";
 import { Http } from "@neotamia/ntplatform-sdk/http";
 import { Duration, Effect, Layer } from "effect";
-import { createHost, idleTimeoutSeconds, type Host, type HostOptions } from "@/host";
+import { createHost, type Host, type HostOptions } from "@/host";
 
 const adminToken = "playground-admin-token";
 const admin = { authorization: `Bearer ${adminToken}` };
@@ -183,16 +183,6 @@ describe("retries", () => {
     await Bun.sleep(200);
     expect(await states(request)).toEqual({ held: "enabled", stopped: "disabled" });
     expect(lock.runs.get("stopped")).toBe(1);
-  });
-});
-
-describe("listener idle timeout", () => {
-  test("covers a release, a migration run and an enable per plugin, within Bun's limit", () => {
-    const fast = { enableTimeout: "10 seconds", disableTimeout: "10 seconds", migrationTimeout: "10 seconds" } as const;
-    expect(idleTimeoutSeconds(1, fast)).toBe(35);
-    expect(idleTimeoutSeconds(3, fast)).toBe(95);
-    // The default migration timeout alone (5 minutes) exceeds Bun's limit.
-    expect(idleTimeoutSeconds(1, { ...fast, migrationTimeout: "5 minutes" })).toBe(255);
   });
 });
 

@@ -81,7 +81,7 @@ repository's `plugins/` directory in development, where the example plugin lives
 admin API. Set `ADMIN_TOKEN` in `.env` and send it as `Authorization: Bearer <token>` to list,
 enable and disable plugins under `/api/v1/plugins`. Plugins serve their own API under
 `/api/plugins/<id>/v<N>/...`. The admin API answers synchronously, so the listener's idle timeout
-is derived from the plugin timeouts (`idleTimeoutSeconds` in `apps/api/src/host.ts`).
+is Bun's maximum, 255 seconds (`IDLE_TIMEOUT_SECONDS` in `apps/api/src/host.ts`).
 
 #### Plugins of the API
 

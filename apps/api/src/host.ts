@@ -61,29 +61,21 @@ export interface HostOptions {
   readonly log?: Log;
 }
 
-/** Bun closes a connection that stays silent longer than this, and accepts at most 255 seconds. */
-const maxIdleTimeoutSeconds = 255;
+/**
+ * Idle timeout of the listener, in seconds: Bun's maximum. The admin API is synchronous: `POST
+ * .../enable` answers once the plugin, and every plugin waiting for its services, has started, after
+ * the previous release of the plugin and its migrations. With plugins installed while the host
+ * runs, how many there will be is not known when it starts listening, and the default migration
+ * timeout (5 minutes) alone exceeds the maximum anyway. Bun's default (10 seconds) would cut a slow
+ * enable.
+ */
+export const IDLE_TIMEOUT_SECONDS = 255;
 
 /** The bounds of one plugin's lifecycle steps, as the manager runs them. */
-export interface LifecycleTimeouts {
+interface LifecycleTimeouts {
   readonly enableTimeout: Duration.Input;
   readonly disableTimeout: Duration.Input;
   readonly migrationTimeout: Duration.Input;
-}
-
-/**
- * Idle timeout of the listener, in seconds. The admin API is synchronous: `POST .../enable` answers
- * once the plugin, and every plugin waiting for its services, has started; an enable waits for the
- * previous release of the plugin and for its migrations. Each of those steps is bounded, so the
- * worst case is one release, one migration run and one enable per plugin, plus a margin, capped at
- * Bun's maximum. Bun's default (10 seconds) would cut a slow enable.
- */
-export function idleTimeoutSeconds(plugins: number, timeouts: LifecycleTimeouts): number {
-  const perPlugin =
-    Duration.toSeconds(timeouts.enableTimeout) +
-    Duration.toSeconds(timeouts.disableTimeout) +
-    Duration.toSeconds(timeouts.migrationTimeout);
-  return Math.min(maxIdleTimeoutSeconds, Math.ceil(perPlugin * Math.max(1, plugins) + 5));
 }
 
 export async function createHost(options: HostOptions) {
@@ -113,7 +105,7 @@ export async function createHost(options: HostOptions) {
       RequestAbilities.bearerToken(options.adminToken)
     )
   );
-  const plugins = await runtime
+  await runtime
     .runPromise(
       Effect.gen(function* () {
         const manager = yield* PluginManager;
@@ -134,7 +126,6 @@ export async function createHost(options: HostOptions) {
           retryFailedPlugins(options.retryInterval === undefined ? {} : { interval: options.retryInterval }),
           background
         );
-        return (yield* manager.list).length;
       })
     )
     .catch(async (error: unknown) => {
@@ -151,8 +142,7 @@ export async function createHost(options: HostOptions) {
   return {
     app,
     runtime,
-    /** From the plugins at boot: the listener's idle timeout cannot change once it listens. */
-    idleTimeout: idleTimeoutSeconds(plugins, timeouts),
+    idleTimeout: IDLE_TIMEOUT_SECONDS,
     /**
      * Stops the watcher and the retries (waiting at most `stopTimeout` for an operation of the
      * loader that runs), then the listener and every plugin together, then the runtime. The listener waits for open connections, and only stopping the plugins ends their
