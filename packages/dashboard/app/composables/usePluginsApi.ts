@@ -25,10 +25,11 @@ interface EdenResult<T> {
 
 /**
  * The success body, checked against the contract, or an `ApiProblem`. Eden types the body from the
- * host's routes; the check catches a host deployed with another version of the contract.
+ * host's routes, and `NoInfer` keeps that type: a route whose answer no longer matches the guard's
+ * type fails to compile. The check catches a host deployed with another version of the contract.
  */
-async function answerOf<T>(request: Promise<EdenResult<unknown>>, valid: (body: unknown) => body is T): Promise<T> {
-  let result: EdenResult<unknown>;
+async function answerOf<T>(request: Promise<EdenResult<NoInfer<T>>>, valid: (body: unknown) => body is T): Promise<T> {
+  let result: EdenResult<T>;
   try {
     result = await request;
   } catch (error) {
