@@ -10,3 +10,12 @@ export function adminRequestHeaders(token: string, development: boolean): Record
   if (development && token) headers.authorization = `Bearer ${token}`;
   return headers;
 }
+
+/**
+ * The API's base URL, made absolute against the page's origin. Eden prefixes `https://` to any URL
+ * without a scheme, so an empty or relative value (an API served by the same origin, behind the
+ * same proxy) would become `https:///api/...`.
+ */
+export function absoluteBaseURL(baseURL: string, origin: string): string {
+  return new URL(baseURL === "" ? "/" : baseURL, origin).href.replace(/\/+$/, "");
+}

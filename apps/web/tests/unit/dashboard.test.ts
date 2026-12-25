@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { flushPromises, type VueWrapper } from "@vue/test-utils";
 import { mountSuspended } from "@nuxt/test-utils/runtime";
 import { DashboardPage, NuxtLayout, UApp } from "#components";
-import { clearNuxtState, useNuxtApp, usePlugins, useRouter, useToast } from "#imports";
+import { clearNuxtState, useNuxtApp, usePlugins, useRouter, useRuntimeConfig, useToast } from "#imports";
 import { defineComponent, h } from "vue";
 
 type Handler = (path: string, method: string) => Promise<unknown>;
@@ -497,6 +497,20 @@ describe("review follow-ups", () => {
 
     expect(wrapper.text()).toContain("Service Unavailable");
     expect(requests()).toEqual(["GET /api/v1/plugins"]);
+  });
+
+  test("calls the page's origin when the API base URL is relative", async () => {
+    const config = useRuntimeConfig().public;
+    const configured = config.apiBaseUrl;
+    config.apiBaseUrl = "";
+    try {
+      api(async () => plugins);
+      await mountRoute("/plugins");
+
+      expect(fetchMock.mock.calls[0]?.[0]).toBe(`${window.location.origin}/api/v1/plugins`);
+    } finally {
+      config.apiBaseUrl = configured;
+    }
   });
 
   test("sends the admin API's accept header", async () => {

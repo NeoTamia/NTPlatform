@@ -1,5 +1,5 @@
 import { createHostClient } from "@neotamia/ntplatform-api-client";
-import { adminRequestHeaders } from "../utils/admin";
+import { absoluteBaseURL, adminRequestHeaders } from "../utils/admin";
 import { isPluginStatus, isPluginStatusList, type PluginAction, type PluginStatus } from "../utils/plugins";
 import { ApiProblem, failedRequestProblem, invalidResponseProblem, toProblem } from "../utils/problem";
 
@@ -45,7 +45,7 @@ export function usePluginsApi(): PluginsApi {
   // `adminToken` is declared in development only: a production build has no such key.
   const adminToken = "adminToken" in config && typeof config.adminToken === "string" ? config.adminToken : "";
   // Eden never retries: the dashboard reports the first failure.
-  const client = createHostClient(config.apiBaseUrl, {
+  const client = createHostClient(absoluteBaseURL(config.apiBaseUrl, useRequestURL().origin), {
     headers: adminRequestHeaders(adminToken, import.meta.dev),
     timeoutMs: API_TIMEOUT_MS,
   });
