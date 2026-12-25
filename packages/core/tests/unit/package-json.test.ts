@@ -24,10 +24,14 @@ const touch = async (file: string) => {
 };
 
 /** A package of the plugins directory, installed by the watcher, whose plugin module is `source`. */
-async function watched(id: string, source: string) {
-  const harness = await setup({ retryDelay: "50 millis", watchMaxWait: "100 millis" });
+async function watched(
+  id: string,
+  source: string,
+  { files = {}, ...options }: Parameters<typeof setup>[0] & { readonly files?: Readonly<Record<string, string>> } = {}
+) {
+  const harness = await setup({ retryDelay: "50 millis", watchMaxWait: "100 millis", ...options });
   await harness.watch();
-  await writePackage(join(paths.plugins, id), { "package.json": manifest(id), "src/plugin.ts": source });
+  await writePackage(join(paths.plugins, id), { "package.json": manifest(id), "src/plugin.ts": source, ...files });
   return { ...harness, packageJson: join(paths.plugins, id, "package.json") };
 }
 
@@ -166,5 +170,48 @@ await gate("imported");`,
     await eventually(async () => (await run(loader => loader.packages)).some(each => each.version === "2.0.0"));
     expect(imports(name)).toBe(2);
     expect(await state("bumped")).toBe("enabled");
+  });
+});
+
+describe("code of a stopped version, until it is released", () => {
+  test("rewriting its package.json does not retry the package that now fails to load", async () => {
+    const name = "replacedPackageImports";
+    const { packageJson, run, state } = await watched(
+      "replaced",
+      recorder("replaced", { prelude: `${fs}\nsetInterval(() => ${rewrite}, 30);` }),
+      { releaseDelay: "2 seconds", files: { "src/broken.ts": `${counter(name)}\nthrow new Error("broken");` } }
+    );
+    await eventually(async () => (await state("replaced")) === "enabled");
+    // Now another plugin, which fails to load, while the stopped version's timer keeps writing.
+    await writeFile(
+      packageJson,
+      JSON.stringify({ name: "other", version: "1.0.0", ntplatform: { id: "other", plugin: "./src/broken.ts" } })
+    );
+    await eventually(async () => (await run(loader => loader.failures)).length === 1);
+    await Bun.sleep(1500);
+    const tried = imports(name);
+    expect(tried).toBeLessThanOrEqual(2);
+    // Released: a touch retries it again.
+    await Bun.sleep(1000);
+    await touch(packageJson);
+    await eventually(() => imports(name) === tried + 1);
+  });
+
+  test("rewriting its package.json does not undo an uninstall", async () => {
+    const name = "heldPackageImports";
+    const { packageJson, run, state } = await watched(
+      "held",
+      recorder("held", { prelude: `${counter(name)}\n${fs}\nsetInterval(() => ${rewrite}, 30);` }),
+      { releaseDelay: "2 seconds" }
+    );
+    await eventually(async () => (await state("held")) === "enabled");
+    await run(loader => loader.uninstall("held"));
+    await Bun.sleep(1500);
+    expect(await state("held")).toBe("absent");
+    expect(imports(name)).toBe(1);
+    // Released: a touch brings it back.
+    await Bun.sleep(1000);
+    await touch(packageJson);
+    await eventually(async () => (await state("held")) === "enabled");
   });
 });

@@ -29,8 +29,9 @@
  *   files (`.ts`, `.js`, `.json`...) changes contents or appears, which may be the one it was
  *   missing; a file written during a failed attempt that the import did not read is the package's
  *   own output (a crash log), and rewriting it retries nothing. A package that failed to load runs
- *   no code, so touching its `package.json` retries it too, unless the attempt itself wrote it
- *   back with the same contents, which retries nothing. While the previous version runs (a
+ *   no code once the version it replaced is released (`releaseDelay`), so touching its
+ *   `package.json` then retries it too, unless the attempt itself wrote it back with the same
+ *   contents, which retries nothing. While the previous version runs (a
  *   failed upgrade), only code and the files the attempt read count: the data that version keeps
  *   writing retries nothing, and other code waits the growing delay;
  * - a file that changed while a version loaded makes that version stale: it is recorded as it
@@ -60,7 +61,8 @@
  *   failures in a row (`retryDelay`), but an edit of a file that a version that failed to start
  *   read waits only the first delay, counted from the last failure;
  * - a package uninstalled with `uninstall` stays uninstalled until its `package.json` changes or
- *   is touched, or until it is installed again;
+ *   is touched (once the version it stopped is released, after `releaseDelay`: until then that
+ *   version's code may be what touched it), or until it is installed again;
  * - files outside the package directory (`plugins/_shared/util.ts`) and in its `node_modules`
  *   are not watched: upgrade the package explicitly after changing them (or touch its
  *   `package.json`, for a package that failed to load);
@@ -346,7 +348,7 @@ export const makePluginLoader = (
     /** Packages uninstalled on request, with the `package.json` they had: the watcher leaves them. */
     const held = new Map<string, string>();
     /** Modules of versions that stopped, released after `releaseDelay`. */
-    const retiring = new Map<LoadedModule, Fiber.Fiber<void>>();
+    const retiring = new Map<LoadedModule, { readonly fiber: Fiber.Fiber<void>; readonly path: string }>();
     /**
      * Plugins whose upgrades keep failing to start, said once: the failure the last one left, by
      * plugin id. Another failure before the next upgrade means the plugin was started meanwhile.
@@ -426,8 +428,11 @@ export const makePluginLoader = (
       }
     };
 
-    /** Released once a release that outlived the manager's timeout had time to finish. */
-    const retire = (module: LoadedModule): Effect.Effect<void> =>
+    /**
+     * Released once a release that outlived the manager's timeout had time to finish. Its code may
+     * run until then (a timer of its top level): `path` is the package it came from.
+     */
+    const retire = (module: LoadedModule, path: string): Effect.Effect<void> =>
       Effect.gen(function* () {
         const fiber = yield* Effect.forkDetach(
           Effect.andThen(
@@ -440,12 +445,15 @@ export const makePluginLoader = (
             )
           )
         );
-        retiring.set(module, fiber);
+        retiring.set(module, { fiber, path });
       });
+
+    /** Whether code of a stopped version of the package at `path` may still run. */
+    const retiringAt = (path: string): boolean => [...retiring.values()].some(each => each.path === path);
 
     /**
      * The digest a snapshot records for `file` (that of `package.json` carries its modification
-     * time, since `touch package.json` retries a package that failed to load: see `differs`), and
+     * time, since `touch package.json` retries a package that failed to load: see `matches`), and
      * its times, which tell a file written again with the same contents.
      */
     const fingerprintNow = (file: string, root: string): Effect.Effect<{ digest: string; time: string }> =>
@@ -460,14 +468,6 @@ export const makePluginLoader = (
 
     const digestNow = (file: string, root: string): Effect.Effect<string> =>
       Effect.map(fingerprintNow(file, root), ({ digest }) => digest);
-
-    /**
-     * Whether `file` no longer holds what `recorded` says. The time of `package.json` counts only
-     * for a package none of whose code runs (`time`): one that failed to load. An installed
-     * version's code may be what wrote it back with the same contents (#22), again at each reload.
-     */
-    const differs = (file: string, root: string, recorded: string, { time = false } = {}): Effect.Effect<boolean> =>
-      Effect.map(digestNow(file, root), now => (time ? now !== recorded : contentsOf(now) !== contentsOf(recorded)));
 
     /** The loadable files of the package. */
     const loadableFiles = (root: string): Effect.Effect<string[]> =>
@@ -568,7 +568,7 @@ export const makePluginLoader = (
           const earlier = before.digests.get(file);
           const now = yield* digestNow(file, root);
           // Its `package.json` written back with the same contents is the attempt's own doing.
-          const kept = earlier !== undefined && readByIt.has(file) && contentsOf(earlier) !== contentsOf(now);
+          const kept = earlier !== undefined && readByIt.has(file) && !matches(now, earlier);
           recorded.set(file, kept ? earlier : now);
         }
         return {
@@ -947,7 +947,7 @@ export const makePluginLoader = (
                   ...(rewritten.size > 0 ? { rewritten } : {}),
                 });
                 // The previous version's release may outlive the manager's timeout.
-                yield* retire(current.module);
+                yield* retire(current.module, path);
                 yield* reloadStale(id, path, candidate.root, stale);
               });
               // Validated before anything stops; on any failure the previous version keeps running,
@@ -966,7 +966,7 @@ export const makePluginLoader = (
                       // The previous definition is back, and the new version may still be stopping.
                       // The reason is the plugin's own error: it goes to `failures`, not to the log.
                       log.error("plugin upgrade failed and the previous version did not restart", { plugin: id, path });
-                      yield* retire(loaded.module);
+                      yield* retire(loaded.module, path);
                     }
                     if (!retrying && (error.failure === "locked" || error.failure === "pending")) {
                       yield* scheduleRetry(id, error.current);
@@ -1017,7 +1017,7 @@ export const makePluginLoader = (
         failingToStart.delete(id);
         // A failed upgrade said the plugin still runs: it no longer does.
         forget(current.package.path);
-        yield* retire(current.module);
+        yield* retire(current.module, current.package.path);
         log.info("plugin uninstalled", { plugin: id, path: current.package.path });
       });
 
@@ -1033,7 +1033,7 @@ export const makePluginLoader = (
             const entries = [...installed];
             installed.clear();
             const modulesToRelease = [...entries.map(([, entry]) => entry.module), ...retiring.keys()];
-            const fibers = [...retiring.values()];
+            const fibers = [...retiring.values()].map(each => each.fiber);
             retiring.clear();
             yield* Effect.forEach(entries, ([id]) => Effect.catchCause(manager.unregister(id), () => Effect.void), {
               discard: true,
@@ -1181,10 +1181,12 @@ export const makePluginLoader = (
             // closest to what it held when it was imported.
             if (!loaded.has(file)) continue;
             const earlier = entry.snapshot.before.get(file);
-            if (earlier === undefined || (yield* differs(file, root, earlier))) return true;
+            if (earlier === undefined || !matches(yield* digestNow(file, root), earlier)) return true;
             continue;
           }
-          if (yield* differs(file, root, recorded)) return true;
+          // The time of `package.json` does not count: the version's code may be what wrote it back
+          // with the same contents (#22), and would at each reload.
+          if (!matches(yield* digestNow(file, root), recorded)) return true;
         }
         return false;
       });
@@ -1226,7 +1228,7 @@ export const makePluginLoader = (
           if (!CODE.test(file) && !read) continue;
           const earlier = before.get(file);
           if (earlier !== undefined) {
-            if (!(yield* differs(file, root, earlier))) continue;
+            if (matches(yield* digestNow(file, root), earlier)) continue;
             // Someone's edit of what it runs; other code (a lazy import, generated code) may be
             // what its own code keeps writing.
             if (read) return "edited";
@@ -1261,8 +1263,9 @@ export const makePluginLoader = (
           if (running && !read && !CODE.test(file)) continue;
           const recorded = failed.read.get(file);
           if (recorded !== undefined) {
-            // `touch package.json` retries a package that failed to load: no code of it runs.
-            if (!(yield* differs(file, failed.root, recorded, { time: !running }))) continue;
+            // `touch package.json` retries a package that failed to load, when no code of it runs:
+            // neither a version (a failed upgrade) nor a stopped one not released yet.
+            if (matches(yield* digestNow(file, failed.root), recorded, !running && !retiringAt(path))) continue;
             if (read) return "edited";
             other = "changed";
           } else if (LOADABLE.test(file) && !failed.existing.has(file) && (yield* files.isFile(file))) {
@@ -1399,7 +1402,8 @@ export const makePluginLoader = (
           if (kept !== undefined) {
             const root = Option.getOrElse(yield* files.realPath(path), () => path);
             // Uninstalled on request: back only once its `package.json` changes.
-            if ((yield* digestNow(join(root, "package.json"), root)) === kept) continue;
+            // Its time does not count while code of the version it stopped may still run.
+            if (matches(yield* digestNow(join(root, "package.json"), root), kept, !retiringAt(path))) continue;
             held.delete(path);
           }
           const failed = attempts.get(path);
@@ -1611,6 +1615,14 @@ function signature(error: LoadFailure["error"]): string {
     return [error.name, error.id, error.failure ?? "", error.current, String(error.restored)].join(" ");
   }
   return `${error.name} ${error.message}`;
+}
+
+/**
+ * Whether a digest taken now matches a recorded one. That of `package.json` ends with its
+ * modification time, which counts only with `time`.
+ */
+function matches(now: string, recorded: string, time = false): boolean {
+  return time ? now === recorded : contentsOf(now) === contentsOf(recorded);
 }
 
 /** The contents part of a recorded digest: that of `package.json` ends with `@<modification time>`. */
