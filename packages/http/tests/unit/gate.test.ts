@@ -26,6 +26,16 @@ function plugin(
   });
 }
 
+/** A plugin handler whose response stream fails at its first read. */
+const failing = () => () =>
+  new Response(
+    new ReadableStream<Uint8Array>({
+      pull() {
+        throw new Error("upstream broke");
+      },
+    })
+  );
+
 /** Echoes what the plugin received. */
 const echo =
   (http: Http["Service"], version: number): Handler =>
@@ -346,6 +356,29 @@ describe("forwarding", () => {
     });
     const response = await request("/api/plugins/demo/v1/upper", { method: "POST", body });
     expect(await response.text()).toBe("HELLO STREAMING WORLD");
+  });
+
+  test("a failed response stream ends its request even when the plugin's logger throws", async () => {
+    const host = makeHost({
+      routes: { drainTimeout: "5 seconds" },
+      manager: {
+        logger: () => ({
+          info: () => {},
+          warn: () => {},
+          error: () => {
+            throw new Error("the logger is broken");
+          },
+        }),
+      },
+    });
+    await host.manager(m => Effect.andThen(m.register(plugin("demo", failing)), m.enable("demo")));
+    const response = await host.request("/api/plugins/demo/v1/events", { headers: admin });
+    // The host's own error, not the logger's: the request ends as it would with a working logger.
+    await expect(response.text()).rejects.toThrow("the plugin response stream failed");
+    // Nothing is in flight any more: the release does not wait for the drain deadline.
+    const started = performance.now();
+    await host.manager(m => m.disable("demo"));
+    expect(performance.now() - started).toBeLessThan(1000);
   });
 
   test("a client abort reaches the handler", async () => {

@@ -299,7 +299,11 @@ function track(
         } else controller.enqueue(chunk.value);
       } catch (error) {
         if (finished) return;
-        failed(error);
+        try {
+          failed(error);
+        } catch {
+          // A logger that throws must not decide how the stream ends: it still ends as below.
+        }
         controller.error(new Error("the plugin response stream failed"));
         done();
       }
