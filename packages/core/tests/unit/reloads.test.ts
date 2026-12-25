@@ -695,6 +695,52 @@ describe("a plugin whose lazy import fails in enable (#13)", () => {
     expect(await state("lazy")).toBe("enabled");
   });
 
+  test("a module it loaded and rewrites before failing does not retry it again and again", async () => {
+    const attempts = "stampAttempts";
+    const { run, watch } = await setup({ retryDelay: "100 millis", watchMaxWait: "100 millis" });
+    await writePackage(join(paths.plugins, "stamper"), {
+      "package.json": manifest("stamper"),
+      "src/stamp.ts": `export const stamp = 0;`,
+      "src/part.ts": `export const part = ;`,
+      "src/plugin.ts": recorder("stamper", {
+        prelude: `import { stamp } from "./stamp";\nvoid stamp;`,
+        body: `Reflect.set(globalThis, "${attempts}", (Reflect.get(globalThis, "${attempts}") ?? 0) + 1);
+    const { writeFileSync } = yield* Effect.promise(() => import("node:fs"));
+    writeFileSync(new URL("./stamp.ts", import.meta.url), "export const stamp = " + Date.now() + ";");
+    const { part } = yield* Effect.promise(() => import("./part"));
+    void part;`,
+      }),
+    });
+    await run(loader => loader.discover);
+    await watch();
+    await run((_, manager) => manager.enableAll);
+    await eventually(() => Reflect.get(globalThis, attempts) === 1);
+    await Bun.sleep(3000);
+    expect(Number(Reflect.get(globalThis, attempts))).toBeLessThanOrEqual(2);
+  });
+
+  test("someone's edit retries it after the short delay, however often it failed", async () => {
+    const attempts = "editAttempts";
+    await lazyBroken(
+      "edited",
+      `Reflect.set(globalThis, "${attempts}", (Reflect.get(globalThis, "${attempts}") ?? 0) + 1);`
+    );
+    const { run, state, watch } = await setup({ retryDelay: "100 millis" });
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    await watch();
+    const part = join(paths.plugins, "edited", "src", "part.ts");
+    // Five edits that do not fix it: the growing delay would now be 1.6 seconds.
+    for (let round = 1; round <= 5; round++) {
+      // oxlint-disable-next-line no-await-in-loop -- one failed attempt per edit, on purpose.
+      await writeFile(part, `export const part = ${";".repeat(round)};`);
+      // oxlint-disable-next-line no-await-in-loop -- same.
+      await eventually(() => Reflect.get(globalThis, attempts) === round + 1);
+    }
+    await writeFile(part, `export const part = "fixed";`);
+    await eventually(async () => (await state("edited")) === "enabled", Date.now() + 800);
+  });
+
   test("a plugin disabled by hand is not started by a fix", async () => {
     await lazyBroken("lazy");
     const { run, state, watch } = await setup();

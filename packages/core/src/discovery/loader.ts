@@ -518,11 +518,15 @@ export const makePluginLoader = (
         backoff.set(path, { count: (backoff.get(path)?.count ?? 0) + 1, at: now });
       });
 
-    /** How long the next automatic retry of `path` must still wait. */
-    const waitFor = (path: string): Effect.Effect<number> =>
+    /**
+     * How long the next automatic retry of `path` must still wait: the delay that grows with the
+     * failures in a row, or only the first delay (`growing: false`, for someone's edit).
+     */
+    const waitFor = (path: string, growing: boolean): Effect.Effect<number> =>
       Effect.map(Clock.currentTimeMillis, now => {
         const last = backoff.get(path);
-        return last === undefined ? 0 : last.at + Math.min(retryDelay * 2 ** (last.count - 1), MAX_RETRY_DELAY) - now;
+        if (last === undefined) return 0;
+        return last.at + (growing ? Math.min(retryDelay * 2 ** (last.count - 1), MAX_RETRY_DELAY) : retryDelay) - now;
       });
 
     /**
@@ -1096,7 +1100,11 @@ export const makePluginLoader = (
      * not count; when someone else started it (the host's `enableAll`), with the package as it was
      * before the load, and as the import left it.
      */
-    const changedSinceStart = (entry: Installed, changed: readonly string[], rescan: boolean): Effect.Effect<boolean> =>
+    const changedSinceStart = (
+      entry: Installed,
+      changed: readonly string[],
+      rescan: boolean
+    ): Effect.Effect<"edited" | "appeared" | undefined> =>
       Effect.gen(function* () {
         const { path, root } = entry.package;
         const { digests: before, existing } = entry.failedStart ?? {
@@ -1106,16 +1114,18 @@ export const makePluginLoader = (
         const candidates = rescan
           ? new Set([...before.keys(), ...(yield* loadableFiles(root))])
           : changedFiles(path, root, changed);
+        let appeared = false;
         for (const file of candidates) {
           if (!LOADABLE.test(file) || ignored(file, root)) continue;
           const earlier = before.get(file);
-          // A file the attempt created itself is its own output, not a fix.
-          if (earlier === undefined && existing.has(file)) continue;
-          if (earlier === undefined ? yield* files.isFile(file) : (yield* digestNow(file, root)) !== earlier) {
-            return true;
+          if (earlier !== undefined) {
+            if ((yield* digestNow(file, root)) !== earlier) return "edited";
+          } else if (!existing.has(file) && (yield* files.isFile(file))) {
+            // A file the attempt created itself (in `existing`) is its own output, not a fix.
+            appeared = true;
           }
         }
-        return false;
+        return appeared ? "appeared" : undefined;
       });
 
     /**
@@ -1141,6 +1151,35 @@ export const makePluginLoader = (
           }
         }
         return appeared ? "appeared" : undefined;
+      });
+
+    /**
+     * Whether changes call for an upgrade of an installed package, and how long it waits first:
+     * not at all for someone's edit of a file the running version read; the first retry delay for
+     * an edit of a version that failed to start (someone's fix, or what the plugin's own code
+     * keeps writing); the growing delay for what the plugin itself may cause (files it creates,
+     * files it rewrote before failing to start, a version that changed while it loaded).
+     */
+    const upgradeFor = (
+      entry: Installed,
+      changed: readonly string[],
+      rescan: boolean
+    ): Effect.Effect<"none" | "short" | "growing" | undefined> =>
+      Effect.gen(function* () {
+        const { id, path } = entry.package;
+        const failing = yield* failedToStart(id);
+        if (failing && entry.retry === undefined) {
+          // Not the loaded snapshot: `enable` may have rewritten a module it read before failing.
+          if (entry.stale === true && (yield* changedCode(entry, changed, rescan))) return "growing";
+          if (yield* moved(path, entry.snapshot, changed, rescan)) return "short";
+          const why = yield* changedSinceStart(entry, changed, rescan);
+          return why === undefined ? undefined : why === "edited" ? "short" : "growing";
+        }
+        // A failed upgrade: `worthRetrying` tells, as for a package that failed to load.
+        const retry = entry.retry === undefined ? undefined : yield* worthRetrying(entry.retry, path, changed, rescan);
+        if (retry === undefined && !(yield* changedCode(entry, changed, rescan))) return undefined;
+        if (failing) return retry === "edited" ? "short" : "growing";
+        return entry.stale === true || retry === "appeared" ? "growing" : "none";
       });
 
     /** Whether a failure only says the plugin is installed already, from this very path. */
@@ -1174,9 +1213,9 @@ export const makePluginLoader = (
          * Whether an automatic retry of `path` may run now. If not, the changes that call for it
          * (or a rescan) come back once the delay has passed.
          */
-        const ready = (path: string) =>
+        const ready = (path: string, growing = true) =>
           Effect.gen(function* () {
-            const wait = yield* waitFor(path);
+            const wait = yield* waitFor(path, growing);
             if (wait <= 0) return true;
             const mine = absolute.filter(change => change !== path && isWithin(change, path));
             later(mine.length > 0 ? mine.map(change => relative(directory, change)) : [""], wait);
@@ -1187,22 +1226,9 @@ export const makePluginLoader = (
         for (const entry of [...installed.values()].filter(({ package: { path } }) => inSlot(path))) {
           const { id, path } = entry.package;
           if (present.has(path)) {
-            const retry =
-              entry.retry === undefined ? undefined : yield* worthRetrying(entry.retry, path, absolute, rescan);
-            const code = retry !== undefined || (yield* changedCode(entry, absolute, rescan));
-            // A version that failed to start: any loadable file may hold its error. It may also be
-            // the plugin's own output, so the retry waits the growing delay. Not after a failed
-            // upgrade, which `retry` covers already, nor while the manager retries it itself.
-            const restart =
-              !code &&
-              entry.retry === undefined &&
-              (yield* failedToStart(id)) &&
-              (yield* changedSinceStart(entry, absolute, rescan));
-            if (!code && !restart) continue;
-            // The growing delay holds back what the plugin itself causes (files it creates, a
-            // version that changed while it loaded), not someone's edit of a file it read.
-            const automatic = entry.stale === true || retry === "appeared" || restart;
-            if (automatic && !(yield* ready(path))) continue;
+            const wait = yield* upgradeFor(entry, absolute, rescan);
+            if (wait === undefined) continue;
+            if (wait !== "none" && !(yield* ready(path, wait === "growing"))) continue;
             const candidate = yield* Effect.result(readCandidate(path));
             const replaced = Result.isSuccess(candidate) && Option.getOrUndefined(candidate.success)?.id !== id;
             if (!replaced) {
@@ -1213,13 +1239,7 @@ export const makePluginLoader = (
                   Effect.gen(function* () {
                     const now = installed.get(id);
                     if (now === undefined) return;
-                    if (
-                      now.module !== entry.module &&
-                      !(yield* changedCode(now, absolute, rescan)) &&
-                      !((yield* failedToStart(id)) && (yield* changedSinceStart(now, absolute, rescan)))
-                    ) {
-                      return;
-                    }
+                    if (now.module !== entry.module && (yield* upgradeFor(now, absolute, rescan)) === undefined) return;
                     yield* upgrade(id);
                   })
                 )
