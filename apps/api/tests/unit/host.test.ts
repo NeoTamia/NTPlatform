@@ -234,6 +234,57 @@ describe("retries", () => {
 });
 
 describe("shutdown", () => {
+  test("cancels the migrations of an upgrade the watcher runs, so the watcher stops at once", async () => {
+    const { root, directory } = await pluginsDirectory();
+    const events: string[] = [];
+    const runs: string[] = [];
+    const migrator = Layer.succeed(PluginMigrator, {
+      migrate: () =>
+        Effect.andThen(
+          Effect.sync(() => void runs.push("migrating")),
+          Effect.never.pipe(Effect.onInterrupt(() => Effect.sync(() => void runs.push("cancelled"))))
+        ),
+    });
+    const writeVersion = async (version: number) => {
+      await writeFile(
+        join(directory, "upgraded", "package.json"),
+        JSON.stringify({
+          name: "upgraded",
+          version: `${version}.0.0`,
+          ntplatform: { id: "upgraded", plugin: "./src/plugin.ts" },
+        })
+      );
+      const migrations = version > 1 ? `, migrations: "/plugins/upgraded/migrations"` : "";
+      await writeFile(
+        join(directory, "upgraded", "src", "plugin.ts"),
+        `import { definePlugin } from "@neotamia/ntplatform-sdk";
+export default definePlugin({ id: "upgraded", name: "upgraded v${version}"${migrations} });
+`
+      );
+    };
+    await mkdir(join(directory, "upgraded", "src"), { recursive: true });
+    await writeVersion(1);
+    host = await createHost({
+      corsOrigins: [],
+      adminToken,
+      log: (_level, event) => void events.push(event),
+      discovery: { directory, allow: { paths: [root] }, logger: silent, watchDebounce: "20 millis", watch: true },
+      migrator,
+      stopTimeout: "2 seconds",
+    });
+    await writeVersion(2);
+    await eventually(async () => runs.includes("migrating"));
+
+    const started = performance.now();
+    await host.stop();
+    host = undefined;
+    // `replace` is never interruptible, and holds the loader and the manager: without the halt,
+    // the wait for the watcher would run out first.
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(events).not.toContain("shutdown.plugin_watcher.timeout");
+    expect(runs).toEqual(["migrating", "cancelled"]);
+  });
+
   test("stops the plugins even while an operation of the watcher still runs", async () => {
     const { root, directory, writeProbe } = await pluginsDirectory();
     await writeProbe("found", "hostFound");
