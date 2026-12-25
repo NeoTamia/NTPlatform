@@ -1331,7 +1331,8 @@ export const makePluginLoader = (
           if (Result.isFailure(added)) {
             if (!installedThere(path, added.failure)) yield* report({ path, error: added.failure }, { quiet: true });
           } else if (Option.isSome(added.success)) {
-            yield* Effect.ignore(manager.enable(added.success.value.id));
+            // Outside the lock: an admin may have disabled it already, or the host started to stop.
+            yield* Effect.ignore(manager.enable(added.success.value.id, { unlessDisabled: true }));
             yield* noteStart(added.success.value.id);
           }
         }
