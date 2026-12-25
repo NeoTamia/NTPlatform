@@ -16,7 +16,8 @@ import type {
   PluginLoadSource,
 } from "@neotamia/ntplatform-contracts";
 import { KNOWN_ERROR_NAMES, type ReplaceFailed } from "@neotamia/ntplatform-core";
-import { ImportTimeout, type RecordedLoadFailure } from "@neotamia/ntplatform-core/discovery";
+import { ImportTimeout, type RecordedLoadFailure, type UpgradeError } from "@neotamia/ntplatform-core/discovery";
+import { PluginNotReloadable, PluginReloadFailed } from "./app";
 
 /** Where the loader looks for packages, as given to it, and what it installed. */
 export interface LoadFailureSources {
@@ -62,6 +63,21 @@ export function describeLoadFailure(failure: RecordedLoadFailure, sources: LoadF
     message: truncate(redactPaths(messageOf(failure.error), failure.path, sources)),
     since: failure.since.toISOString(),
   };
+}
+
+/**
+ * What a failed reload answers (`POST /api/v1/plugins/:id/reload`): the loader's `upgrade` error,
+ * described as `/api/v1/plugin-load-failures` would. `path` is the plugin's package directory.
+ */
+export function describeReloadFailure(
+  error: UpgradeError,
+  path: string,
+  sources: LoadFailureSources = {}
+): PluginNotReloadable | PluginReloadFailed {
+  // The loader did not install it: the host's code registered it, or it was just uninstalled.
+  if (error["_tag"] === "UnknownPlugin") return new PluginNotReloadable();
+  const described = describeLoadFailure({ path, error, since: new Date(0) }, sources);
+  return new PluginReloadFailed({ error: described.error, description: described.message });
 }
 
 function packageOf(path: string, { directory, hostPackage }: LoadFailureSources) {

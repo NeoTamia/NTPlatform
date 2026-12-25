@@ -20,7 +20,11 @@ The API image ships the repository's plugins in `/app/plugins`, with their produ
 only (the `api-plugins` stage), owned by root. The bundled API does not contain them: the loader
 imports them at runtime. The image trusts them by id (`PLUGINS_DIR=/app/plugins` and
 `PLUGINS_ALLOW_IDS=example` are set in the image; list your own plugins' ids there in a derived
-project). `PLUGINS_WATCH` is off in production, so a change of plugins means a restart.
+project). `PLUGINS_WATCH` is off in production, so a new or removed plugin means a restart; an
+installed plugin whose code changed in a mounted volume reloads with
+`POST /api/v1/plugins/<id>/reload`. Turned on, the watch reloads a package as the
+[README](../README.md#plugins-of-the-api) says: touching a `package.json` retries only a package
+that failed to load.
 
 The allowlist is an OR: a package loads when its id is in `PLUGINS_ALLOW_IDS` or its real path is
 below one of `PLUGINS_ALLOW_PATHS`. That is why the image does not trust `/app/plugins` as a path: a

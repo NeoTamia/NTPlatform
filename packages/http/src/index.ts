@@ -9,14 +9,22 @@ export {
   ApiVersionSunset,
   PluginDisabled,
   PluginFailed,
+  PluginNotReloadable,
+  PluginReloadFailed,
   PluginStarting,
   PluginWaiting,
+  ReloadUnavailable,
   UnknownApiVersion,
   createHttpApp,
   type HttpApp,
   type HttpAppOptions,
 } from "./app";
-export { describeLoadFailure, describeLoadFailures, type LoadFailureSources } from "./load-failures";
+export {
+  describeLoadFailure,
+  describeLoadFailures,
+  describeReloadFailure,
+  type LoadFailureSources,
+} from "./load-failures";
 export { log, type Log, type LogFields } from "./logger";
 export {
   MountClosed,

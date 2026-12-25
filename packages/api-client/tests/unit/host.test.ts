@@ -1,7 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { PluginManager } from "@neotamia/ntplatform-core";
-import { NotAllowed } from "@neotamia/ntplatform-core/discovery";
-import { RequestAbilities, createHttpApp, describeLoadFailures, makePluginRoutes } from "@neotamia/ntplatform-http";
+import { ImportFailed, NotAllowed } from "@neotamia/ntplatform-core/discovery";
+import {
+  RequestAbilities,
+  createHttpApp,
+  describeLoadFailures,
+  describeReloadFailure,
+  makePluginRoutes,
+} from "@neotamia/ntplatform-http";
 import { definePlugin } from "@neotamia/ntplatform-sdk";
 import { Http } from "@neotamia/ntplatform-sdk/http";
 import { Context, Effect, Layer, ManagedRuntime } from "effect";
@@ -36,6 +42,17 @@ const app = createHttpApp({
       { directory }
     )
   ),
+  // The loader's upgrade, as the API host wires it: `greeter` reloads, any other id fails to import.
+  reloadPlugin: id =>
+    id === "greeter"
+      ? Effect.succeed({ id, name: "Greeter", state: "enabled" as const })
+      : Effect.fail(
+          describeReloadFailure(
+            new ImportFailed({ path: `${directory}/${id}/src/plugin.ts`, cause: new Error("x") }),
+            `${directory}/${id}`,
+            { directory }
+          )
+        ),
 });
 
 const greeter = definePlugin({
@@ -113,6 +130,21 @@ describe("host client on the real host app", () => {
     ].get();
     expect(anonymous.status).toBe(403);
     expect(anonymous.error?.value).toMatchObject({ code: "FORBIDDEN" });
+  });
+
+  test("reloads a plugin, or says why it did not, typed from the host's route", async () => {
+    const reloaded = await client().api.v1.plugins({ id: "greeter" }).reload.post();
+    expect(reloaded.error).toBeNull();
+    const state: string | undefined = reloaded.data?.state;
+    expect(state).toBeDefined();
+    expect(reloaded.data?.id).toBe("greeter");
+
+    await runtime.runPromise(
+      PluginManager.use(manager => manager.register(definePlugin({ id: "other", name: "Other" })))
+    );
+    const failed = await client().api.v1.plugins({ id: "other" }).reload.post();
+    expect(failed.status).toBe(409);
+    expect(failed.error?.value).toMatchObject({ code: "PLUGIN_RELOAD_FAILED", loadError: "ImportFailed" });
   });
 
   test("returns the host's problem documents", async () => {
