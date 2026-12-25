@@ -16,6 +16,7 @@ export {
   type HttpApp,
   type HttpAppOptions,
 } from "./app";
+export { describeLoadFailure, describeLoadFailures, type LoadFailureSources } from "./load-failures";
 export { log, type Log, type LogFields } from "./logger";
 export {
   MountClosed,

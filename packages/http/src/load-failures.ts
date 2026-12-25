@@ -1,0 +1,142 @@
+/**
+ * The loader's failures as the admin API shows them (`/api/v1/plugin-load-failures`).
+ *
+ * The loader keeps each failure with its error, whose cause may carry anything a module threw and
+ * whose message names absolute paths. Neither leaves the host: the package is named by where it
+ * was found, and the message is written here from the fields the loader logs anyway (its own
+ * reasons, plugin ids, the class of an import's cause).
+ *
+ * @module
+ */
+import { isAbsolute, relative, resolve, sep } from "node:path";
+import type { PluginLoadError, PluginLoadFailure, PluginLoadSource } from "@neotamia/ntplatform-contracts";
+import type { RecordedLoadFailure } from "@neotamia/ntplatform-core/discovery";
+
+/** Where the loader looks for packages, as given to it. */
+export interface LoadFailureSources {
+  /** The plugins directory. */
+  readonly directory?: string;
+  /** The host's `package.json`, whose dependencies are plugins too. */
+  readonly hostPackage?: string;
+}
+
+/** Longest message served: a reason quoting a large manifest value stays readable. */
+const MAX_MESSAGE_LENGTH = 500;
+
+type LoaderError = RecordedLoadFailure["error"];
+
+/**
+ * The contract lists every tag the loader reports: a new error fails to compile here. Bracket
+ * access: `bun lint` flags `._tag` even though the configuration allows `_tag`.
+ */
+const tagOf = (error: LoaderError): PluginLoadError => error["_tag"];
+
+/** Describes the loader's failures, oldest first, without absolute paths or raw causes. */
+export function describeLoadFailures(
+  failures: readonly RecordedLoadFailure[],
+  sources: LoadFailureSources = {}
+): PluginLoadFailure[] {
+  return failures
+    .toSorted((left, right) => left.since.getTime() - right.since.getTime())
+    .map(failure => describeLoadFailure(failure, sources));
+}
+
+export function describeLoadFailure(failure: RecordedLoadFailure, sources: LoadFailureSources = {}): PluginLoadFailure {
+  const { source, name } = packageOf(failure.path, sources);
+  const pluginId = pluginIdOf(failure.error);
+  return {
+    source,
+    package: name,
+    ...(pluginId === undefined ? {} : { pluginId }),
+    error: tagOf(failure.error),
+    message: truncate(redactPaths(messageOf(failure.error), failure.path, sources)),
+    since: failure.since.toISOString(),
+  };
+}
+
+function packageOf(path: string, { directory, hostPackage }: LoadFailureSources) {
+  const absolute = resolve(path);
+  if (directory !== undefined) {
+    const inside = relative(resolve(directory), absolute);
+    if (inside === "") return { source: "directory" as PluginLoadSource, name: "." };
+    if (!inside.startsWith("..") && !isAbsolute(inside)) {
+      return { source: "directory" as PluginLoadSource, name: inside.split(sep).join("/") };
+    }
+  }
+  if (hostPackage !== undefined && absolute === resolve(hostPackage)) {
+    return { source: "dependency" as PluginLoadSource, name: "package.json" };
+  }
+  // The last `node_modules` holds the package itself, even in a nested or isolated install.
+  const marker = `${sep}node_modules${sep}`;
+  const at = absolute.lastIndexOf(marker);
+  if (at !== -1) {
+    return {
+      source: "dependency" as PluginLoadSource,
+      name: absolute
+        .slice(at + marker.length)
+        .split(sep)
+        .join("/"),
+    };
+  }
+  return { source: "path" as PluginLoadSource, name: absolute.split(sep).at(-1) ?? "" };
+}
+
+function pluginIdOf(error: LoaderError): string | undefined {
+  switch (error["_tag"]) {
+    case "NotAllowed":
+    case "DuplicatePlugin":
+    case "InvalidPlugin":
+    case "UnknownPlugin":
+    case "ReplaceFailed":
+      return error.id;
+    case "ServiceConflict":
+      return error.plugin;
+    case "InvalidManifest":
+    case "ImportFailed":
+    case "InvalidPluginExport":
+    case "FileSystemError":
+      return undefined;
+  }
+}
+
+/** The loader's message without the paths it names; an import's cause shows by its class only. */
+function messageOf(error: LoaderError): string {
+  switch (error["_tag"]) {
+    case "InvalidManifest":
+      return `Invalid plugin package: ${error.reason}`;
+    case "NotAllowed":
+      return `Plugin "${error.id}" is not on the allowlist: its code was not run`;
+    case "ImportFailed": {
+      const { cause } = error;
+      if (isTaggedAs(cause, "ImportTimeout")) return `Cannot import the plugin module: ${cause.message}`;
+      return `Cannot import the plugin module (${cause instanceof Error ? cause.name : typeof cause})`;
+    }
+    case "InvalidPluginExport":
+      return `Invalid plugin module: ${error.reason}`;
+    case "FileSystemError":
+      return "A directory or file of the package could not be read";
+    case "DuplicatePlugin":
+    case "InvalidPlugin":
+    case "ServiceConflict":
+    case "UnknownPlugin":
+    case "ReplaceFailed":
+      return error.message;
+  }
+}
+
+function isTaggedAs(value: unknown, tag: string): value is Error {
+  return value instanceof Error && "_tag" in value && value["_tag"] === tag;
+}
+
+/** A reason may quote a path of the package (a schema issue): it reads relative to the package. */
+function redactPaths(message: string, path: string, { directory, hostPackage }: LoadFailureSources): string {
+  const roots = [resolve(path), directory && resolve(directory), hostPackage && resolve(hostPackage, "..")]
+    .filter((root): root is string => typeof root === "string" && root !== sep)
+    // The longest first, so that a package path is not cut at its directory.
+    .toSorted((left, right) => right.length - left.length);
+  return roots.reduce((text, root) => text.split(root).join("."), message);
+}
+
+function truncate(message: string): string {
+  return message.length <= MAX_MESSAGE_LENGTH ? message : `${message.slice(0, MAX_MESSAGE_LENGTH - 1)}…`;
+}
