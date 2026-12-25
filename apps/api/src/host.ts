@@ -172,7 +172,9 @@ export async function createHost(options: HostOptions) {
      * after the other, an open SSE stream would hold the listener until the shutdown deadline.
      * Connections still open a second after the plugins stopped are cut. The runtime goes last:
      * disposing it interrupts the request fibers, which would answer 500. It closes the loader
-     * (which unregisters its plugins and releases their modules), then the manager.
+     * (which unregisters its plugins and releases their modules), then the manager. A release
+     * still running past the budget is a detached fiber that the dispose does not wait for: the
+     * process exit that follows `stop` cuts it.
      */
     async stop(): Promise<void> {
       await runtime.runPromise(PluginManager.use(manager => manager.halt));

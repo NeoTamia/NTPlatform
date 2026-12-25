@@ -55,10 +55,11 @@ the session sees its client gone within a second (`client_connection_check_inter
 same way, only after the cancelled run returned. Then the watcher and the retries stop (waiting at
 most 5 seconds for them), and the plugins stop, those that do not depend on each other in parallel,
 the ones that require a service before its provider. A release still running at the end of the
-budget goes on until the process exits, as one past `disableTimeout` does; open connections still
-left a second after the plugins stopped are cut. A 25 second deadline remains as a last resort: it
-exits with status 1 (logged as `shutdown.deadline`) if the database does not answer while the pool
-closes.
+budget goes on in the background, as one past `disableTimeout` does, until the process exits: the
+runtime is disposed and the process ends without waiting for it, so it is cut wherever it is. Open
+connections still left a second after the plugins stopped are cut. A 25 second deadline remains as a
+last resort: it exits with status 1 (logged as `shutdown.deadline`) if the database does not answer
+while the pool closes.
 
 What is not cut: a migration that committed before its session was terminated stays applied (an
 upgrade cut after its migrations started keeps the new version, whose migrations the next start runs
