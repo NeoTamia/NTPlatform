@@ -8,6 +8,7 @@
 export {
   FileSystemError,
   ImportFailed,
+  ImportTimeout,
   InvalidManifest,
   InvalidPluginExport,
   NotAllowed,

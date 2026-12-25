@@ -5,6 +5,7 @@ import { DuplicatePlugin, ReplaceFailed } from "@neotamia/ntplatform-core";
 import {
   FileSystemError,
   ImportFailed,
+  ImportTimeout,
   InvalidManifest,
   InvalidPluginExport,
   NotAllowed,
@@ -172,10 +173,23 @@ describe("describeLoadFailure", () => {
     const module = join(path, "src", "plugin.ts");
     const cases: [RecordedLoadFailure["error"], string][] = [
       [
-        new ImportFailed({ path: module, cause: Object.assign(new Error("timed out"), { _tag: "ImportTimeout" }) }),
-        "Cannot import the plugin module: timed out",
+        new ImportFailed({ path: module, cause: new ImportTimeout({ milliseconds: 30_000 }) }),
+        "Cannot import the plugin module: the import did not finish within 30000 ms",
       ],
-      [new ImportFailed({ path: module, cause: "a string" }), "Cannot import the plugin module (string)"],
+      // Shaped like a timeout, but not one: a module's own error.
+      [
+        new ImportFailed({ path: module, cause: Object.assign(new Error("secret"), { _tag: "ImportTimeout" }) }),
+        "Cannot import the plugin module (Error)",
+      ],
+      [
+        new ImportFailed({ path: module, cause: new SyntaxError("x") }),
+        "Cannot import the plugin module (SyntaxError)",
+      ],
+      [
+        new ImportFailed({ path: module, cause: Object.assign(new Error("x"), { name: "sk_live_4242" }) }),
+        "Cannot import the plugin module (it threw an error)",
+      ],
+      [new ImportFailed({ path: module, cause: "a string" }), "Cannot import the plugin module (it threw an error)"],
       [
         new InvalidPluginExport({ path: module, reason: 'it exports plugin "other", package.json declares "notes"' }),
         'Invalid plugin module: it exports plugin "other", package.json declares "notes"',

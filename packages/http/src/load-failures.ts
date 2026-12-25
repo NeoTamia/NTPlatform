@@ -16,7 +16,7 @@ import type {
   PluginLoadSource,
 } from "@neotamia/ntplatform-contracts";
 import type { ReplaceFailed } from "@neotamia/ntplatform-core";
-import type { RecordedLoadFailure } from "@neotamia/ntplatform-core/discovery";
+import { ImportTimeout, type RecordedLoadFailure } from "@neotamia/ntplatform-core/discovery";
 
 /** Where the loader looks for packages, as given to it. */
 export interface LoadFailureSources {
@@ -25,6 +25,21 @@ export interface LoadFailureSources {
   /** The host's `package.json`, whose dependencies are plugins too. */
   readonly hostPackage?: string;
 }
+
+/**
+ * Classes of an import's cause that are shown by name: the runtime's and the language's. Any other
+ * name is the module's own choice, and could say anything.
+ */
+const KNOWN_CAUSES: ReadonlySet<string> = new Set([
+  "BuildMessage",
+  "ResolveMessage",
+  "SyntaxError",
+  "TypeError",
+  "ReferenceError",
+  "RangeError",
+  "AggregateError",
+  "Error",
+]);
 
 /** Longest message served: a reason quoting a large manifest value stays readable. */
 const MAX_MESSAGE_LENGTH = 500;
@@ -114,8 +129,9 @@ function messageOf(error: LoaderError): string {
       return `Plugin "${error.id}" is not on the allowlist: its code was not run`;
     case "ImportFailed": {
       const { cause } = error;
-      if (isTaggedAs(cause, "ImportTimeout")) return `Cannot import the plugin module: ${cause.message}`;
-      return `Cannot import the plugin module (${cause instanceof Error ? cause.name : typeof cause})`;
+      if (cause instanceof ImportTimeout) return `Cannot import the plugin module: ${cause.message}`;
+      const known = cause instanceof Error && KNOWN_CAUSES.has(cause.name);
+      return `Cannot import the plugin module (${known ? cause.name : "it threw an error"})`;
     }
     case "InvalidPluginExport":
       return `Invalid plugin module: ${error.reason}`;
@@ -165,10 +181,6 @@ function reasonText(reason: FailureReason): string {
     case "pending":
       return "its migrations still run";
   }
-}
-
-function isTaggedAs(value: unknown, tag: string): value is Error {
-  return value instanceof Error && "_tag" in value && value["_tag"] === tag;
 }
 
 /** A reason may quote a path of the package (a schema issue): it reads relative to the package. */
