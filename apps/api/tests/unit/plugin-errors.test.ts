@@ -198,7 +198,7 @@ describe("a plugin's error text", () => {
     expectNoSecret(views.plugins, views.loadFailures);
   });
 
-  test("stays out of the logs when one of its handlers throws", async () => {
+  test("stays out of the logs when one of its handlers throws, as a defect of the runner", async () => {
     const throwing = definePlugin({
       id: "handler",
       name: "Handler",
