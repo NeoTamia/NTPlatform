@@ -726,7 +726,9 @@ describe("a plugin whose lazy import fails in enable (#13)", () => {
       "src/mode.ts": `export const mode = "broken 0";`,
       "src/plugin.ts": recorder("edited", {
         prelude: `import { mode } from "./mode";`,
+        // It counts, then waits: the count comes before the start has failed.
         body: `${counter(attempts)}
+    yield* Effect.sleep(100);
     if (mode.startsWith("broken")) throw new Error(mode);`,
       }),
     });
@@ -741,6 +743,9 @@ describe("a plugin whose lazy import fails in enable (#13)", () => {
       await writeFile(mode, `export const mode = "broken ${round}";`);
       // oxlint-disable-next-line no-await-in-loop -- same.
       await eventually(() => Reflect.get(globalThis, attempts) === round + 1);
+      // The upgrade that counted holds the loader's lock until it noted the failed start.
+      // oxlint-disable-next-line no-await-in-loop -- same.
+      await run(loader => loader.discover);
     }
     await writeFile(mode, `export const mode = "fixed";`);
     await eventually(async () => (await state("edited")) === "enabled", Date.now() + 800);
@@ -844,7 +849,8 @@ setInterval(() => writeFileSync(new URL("../cache.js", import.meta.url), "export
 
   test("an upgrade that still fails to start says so once, not that it upgraded", async () => {
     const attempts = "loggedAttempts";
-    await lazyBroken("logged", counter(attempts));
+    // Its enable counts, then waits: the count comes before the start has failed.
+    await lazyBroken("logged", `${counter(attempts)}\n    yield* Effect.sleep(100);`);
     const { logs, run, state, watch } = await setup({ retryDelay: "50 millis" });
     await run(loader => loader.discover);
     await run((_, manager) => manager.enableAll);
@@ -856,6 +862,10 @@ setInterval(() => writeFileSync(new URL("../cache.js", import.meta.url), "export
       await writeFile(part, `export const part = ${";".repeat(round)};`);
       // oxlint-disable-next-line no-await-in-loop -- same.
       await eventually(() => Reflect.get(globalThis, attempts) === round + 1);
+      // The upgrade that counted holds the loader's lock until it noted the failed start: the next
+      // edit must come after that, or it lands in the baseline and retries nothing.
+      // oxlint-disable-next-line no-await-in-loop -- same.
+      await run(loader => loader.discover);
     }
     expect(said("plugin upgraded but did not start")).toBe(1);
     expect(said("plugin upgraded")).toBe(0);
