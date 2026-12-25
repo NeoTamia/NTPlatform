@@ -1266,9 +1266,10 @@ function holds(context: Context.Context<never>, key: string): boolean {
 }
 
 function consoleLogger(pluginId: string): Logger {
-  const write = (level: "info" | "warn" | "error") => (message: string, data?: Readonly<Record<string, unknown>>) =>
-    console[level](
-      JSON.stringify({ time: new Date().toISOString(), level, plugin: pluginId, message, ...withoutErrors(data) })
-    );
+  const write = (level: "info" | "warn" | "error") => (message: string, data?: Readonly<Record<string, unknown>>) => {
+    const own = { time: new Date().toISOString(), level, plugin: pluginId, message };
+    // The host's fields first in the line, and last to be set: a plugin cannot log as another.
+    console[level](JSON.stringify(Object.assign({ ...own }, withoutErrors(data), own)));
+  };
   return { info: write("info"), warn: write("warn"), error: write("error") };
 }

@@ -107,3 +107,10 @@ test("never calls a toJSON given among the fields themselves", async () => {
   expect(line).toMatchObject({ message: "fields", attempts: 2 });
   expect(all).not.toContain(secret);
 });
+
+test("keeps the host's fields when a plugin logs fields of the same names", async () => {
+  const { line } = await logged({ plugin: "other", level: "error", time: "1970-01-01", message: "fake", count: 1 });
+  expect(line).toMatchObject({ plugin: "chatty", level: "info", message: "fields", count: 1 });
+  expect(line["time"]).not.toBe("1970-01-01");
+  expect(Object.keys(line).slice(0, 4)).toEqual(["time", "level", "plugin", "message"]);
+});

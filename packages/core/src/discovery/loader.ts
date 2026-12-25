@@ -1622,15 +1622,10 @@ function isWithin(path: string, directory: string): boolean {
   return path === directory || path.startsWith(directory.endsWith(sep) ? directory : directory + sep);
 }
 
-const writeLog = (level: "info" | "warn" | "error") => (message: string, data?: Readonly<Record<string, unknown>>) =>
-  console[level](
-    JSON.stringify({
-      time: new Date().toISOString(),
-      level,
-      component: "plugin-loader",
-      message,
-      ...withoutErrors(data),
-    })
-  );
+const writeLog = (level: "info" | "warn" | "error") => (message: string, data?: Readonly<Record<string, unknown>>) => {
+  const line = { time: new Date().toISOString(), level, component: "plugin-loader", message };
+  // The loader's fields first in the line, and last to be set: no field can replace them.
+  console[level](JSON.stringify(Object.assign({ ...line }, withoutErrors(data), line)));
+};
 
 const consoleLogger: Logger = { info: writeLog("info"), warn: writeLog("warn"), error: writeLog("error") };
