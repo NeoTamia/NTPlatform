@@ -23,8 +23,11 @@
  *   included), or when its directory is replaced (a link switched, a directory renamed onto it).
  *   Touching its `package.json` (a change of its times alone) does not reload it, whether it runs
  *   or failed to start: its own code may be what wrote it back with the same contents, and would
- *   do so again at each reload. After a change outside the package, reload it with `upgrade` (or,
- *   for one that failed to start, the manager's `enable`);
+ *   do so again at each reload. After a change of code it does not watch (outside the package,
+ *   in its `node_modules`), reload it with `upgrade`: from the host's code, or through the API
+ *   host's `POST /api/v1/plugins/:id/reload`. The manager's `enable` starts the code already
+ *   loaded again: it is enough after a fix of a data file its `enable` reads with `fs`, or once
+ *   a cause outside the host passed, not after a change of code;
  * - a package that failed to load, or whose upgrade failed, is retried when one of its loadable
  *   files (`.ts`, `.js`, `.json`...) changes contents or appears, which may be the one it was
  *   missing; a file written during a failed attempt that the import did not read is the package's
@@ -572,7 +575,9 @@ export const makePluginLoader = (
      * recorded as it is now, whether the attempt created it or rewrote it: a crash log or a last
      * error it wrote does not retry it, unless it changes again. Its `package.json` counts as read.
      * A file it read whose contents changed meanwhile is recorded as before, and `during` keeps how
-     * the attempt left it.
+     * the attempt left it. A `package.json` written back with the same contents meanwhile counts as
+     * the attempt's own doing, so a person's `touch package.json` during a slow import that then
+     * fails retries nothing: touch it again once the failure is logged.
      */
     const failedSnapshot = (root: string, before: Fingerprints, read: Iterable<string>): Effect.Effect<Snapshot> =>
       Effect.gen(function* () {
