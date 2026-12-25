@@ -46,8 +46,8 @@
  *   `enable` reads with `fs` (run `upgrade`, or the manager's `enable`). What its
  *   `enable` wrote before failing (a crash log) is compared with the package as the loader saw
  *   it once the start failed, so it retries nothing; a start the loader did not run (the host's
- *   `enableAll`, `retryFailedPlugins`, an admin's `enable`) is not seen, so such a file retries
- *   it once more. An edit of a file the version read retries it after the first `retryDelay`;
+ *   `enableAll`, `retryFailedPlugins`, an admin's `enable`, the manager starting a `waiting`
+ *   plugin once its provider comes) is not seen, so such a file retries it once more. An edit of a file the version read retries it after the first `retryDelay`;
  *   other code that changes or appears (a module it imports lazily, code it generates) waits the
  *   growing delay, so a version whose code keeps writing a code file once it failed is retried at
  *   that pace, at most once a minute;
