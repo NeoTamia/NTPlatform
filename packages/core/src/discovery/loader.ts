@@ -307,9 +307,11 @@ export const makePluginLoader = (
 
     /**
      * Records a failure and logs it, unless `quiet` and the same kind of failure is already
-     * recorded for this path (a retry that fails again). Only the loader's own messages are logged,
-     * and the class of an import's cause: the cause itself may carry anything, so it is kept in
-     * `failures` for the caller to show. The date comes from the `Clock`, as the backoff's does.
+     * recorded for this path (a retry that fails again). The log carries the error's message, which
+     * is the loader's or the manager's own text except for a failed upgrade: a `ReplaceFailed`'s
+     * reason is the message the new version's `enable` failed with, as the manager reports it. Of an
+     * import's cause, only its class is logged: the cause itself may carry anything, so it is kept
+     * in `failures` for the caller to decide. The date comes from the `Clock`, as the backoff's does.
      */
     const report = (failure: LoadFailure, { quiet = false } = {}): Effect.Effect<void> =>
       Effect.map(Clock.currentTimeMillis, now => {
