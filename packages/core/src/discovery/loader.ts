@@ -31,12 +31,22 @@
  *   the contents it had before counts too, by its times: the import may have read something else
  *   in between (a double save, a restored file). Rewritten so in two loads in a row, it is taken
  *   for the plugin's own doing and no longer counts, so a plugin that regenerates a file it
- *   imports at load time reloads once, not forever;
+ *   imports at load time reloads once, not forever. Limits of the times: for a plugin that
+ *   regenerates a file at each import, any such change of that file goes unseen, until its
+ *   contents change; on a filesystem whose times are coarse (FAT keeps 2 seconds, some network
+ *   mounts more), a change and its undoing within that resolution go unseen; a change of the
+ *   status time alone during the load (`chmod`, `chown`, `ln`, `touch`) reloads once for nothing;
  * - a plugin that failed to start (its `enable` failed, for a reason the manager does not retry)
  *   is upgraded when a loadable file of its package changes contents or appears, even one it
- *   never loaded (a lazy `import()` that failed): a plugin disabled by hand is not;
+ *   never loaded (a lazy `import()` that failed): a plugin disabled by hand is not. What its
+ *   `enable` wrote before failing (a crash log) is compared with the package as the loader saw
+ *   it once the start failed, so it retries nothing; a start by the host (`enableAll`) is not
+ *   seen, so such a file retries it once. An edit retries it after the first `retryDelay`, a new
+ *   file after the growing delay; a version whose code keeps writing new contents to a loadable
+ *   file once it failed is retried at that pace;
  * - every automatic retry, and every reload of a stale version, waits a delay that grows with the
- *   failures in a row (`retryDelay`);
+ *   failures in a row (`retryDelay`), but an edit of a version that failed to start waits only
+ *   the first delay, counted from the last failure;
  * - a package uninstalled with `uninstall` stays uninstalled until its `package.json` changes or
  *   is touched, or until it is installed again;
  * - files outside the package directory (`plugins/_shared/util.ts`) and in its `node_modules`
@@ -451,6 +461,10 @@ export const makePluginLoader = (
      * import may have read what it held for a moment. Nothing tells that apart from a plugin that
      * rewrites, as it loads, a file it imports, with the same contents. So a file `rewritten` by
      * the previous load as well is taken for the plugin's doing: it reloads once, not forever.
+     * For a plugin that does so at each load, a change of that file during a load is then never
+     * seen by its times, only by its contents. A change and its undoing within the resolution of
+     * the filesystem's times are not seen either, and a status change alone (`chmod`, `touch`)
+     * reloads once for nothing.
      */
     const loadedSnapshot = (
       root: string,
