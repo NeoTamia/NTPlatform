@@ -38,12 +38,15 @@
  *   status time alone during the load (`chmod`, `chown`, `ln`, `touch`) reloads once for nothing;
  * - a plugin that failed to start (its `enable` failed, for a reason the manager does not retry)
  *   is upgraded when a loadable file of its package changes contents or appears, even one it
- *   never loaded (a lazy `import()` that failed): a plugin disabled by hand is not. What its
+ *   never loaded (a lazy `import()` that failed): a plugin disabled by hand is not. Only code
+ *   files and files the version imported count: data that its code keeps writing once it failed
+ *   (a timer, a detached fiber) retries nothing, and neither does a fix of a data file that its
+ *   `enable` reads with `fs` (run `upgrade`, or the manager's `enable`). What its
  *   `enable` wrote before failing (a crash log) is compared with the package as the loader saw
  *   it once the start failed, so it retries nothing; a start by the host (`enableAll`) is not
  *   seen, so such a file retries it once. An edit retries it after the first `retryDelay`, a new
- *   file after the growing delay; a version whose code keeps writing new contents to a loadable
- *   file once it failed is retried at that pace;
+ *   file after the growing delay; a version whose code keeps writing new contents to a code file
+ *   once it failed is retried at that pace;
  * - every automatic retry, and every reload of a stale version, waits a delay that grows with the
  *   failures in a row (`retryDelay`), but an edit of a version that failed to start waits only
  *   the first delay, counted from the last failure;
@@ -240,6 +243,8 @@ const MISSING = "";
 const REWRITTEN = "\0rewritten";
 /** Files a plugin may import: a new one may be the module a failed load was missing. */
 const LOADABLE = /\.(?:[cm]?[jt]sx?|json5?|jsonc|toml|ya?ml|txt|html|wasm|node)$/u;
+/** Code files: what a plugin is made of, not the data it may write next to it. */
+const CODE = /\.(?:[cm]?[jt]sx?|wasm|node)$/u;
 /** Retries of an upgrade that another host's migrations held back. */
 const MIGRATION_RETRIES = 5;
 const MAX_RETRY_DELAY = 60_000;
@@ -1123,9 +1128,11 @@ export const makePluginLoader = (
       });
 
     /**
-     * Whether a loadable file of the package changed contents or appeared since the version failed
-     * to start: any of them may hold its error, even a module it never loaded (a lazy `import()` in
-     * `enable` that failed is neither read nor listed by the module). Compared with the package
+     * Whether a code file of the package, or a file the version read, changed contents or appeared
+     * since the version failed to start: any of them may hold its error, even a module it never
+     * loaded (a lazy `import()` in `enable` that failed is neither read nor listed by the module).
+     * A data file that only its code reads with `fs` does not count: its fix needs an `upgrade`
+     * or an `enable`. Compared with the package
      * as the loader saw it once the start failed, so that what `enable` wrote before failing does
      * not count; when someone else started it (the host's `enableAll`), with the package as it was
      * before the load, and as the import left it.
@@ -1144,9 +1151,14 @@ export const makePluginLoader = (
         const candidates = rescan
           ? new Set([...before.keys(), ...(yield* loadableFiles(root))])
           : changedFiles(path, root, changed);
+        // Read when it is compared: modules the version imported since it loaded count too.
+        const loaded = new Set(yield* entry.module.files);
         let appeared = false;
         for (const file of candidates) {
           if (!LOADABLE.test(file) || ignored(file, root)) continue;
+          // Code, or a file the version read: data its code may keep writing once it failed (a
+          // timer, a detached fiber, an enable that timed out) retries nothing.
+          if (!CODE.test(file) && !loaded.has(file) && !entry.snapshot.read.has(file)) continue;
           const earlier = before.get(file);
           if (earlier !== undefined) {
             if ((yield* digestNow(file, root)) !== earlier) return "edited";

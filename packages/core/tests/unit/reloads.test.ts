@@ -764,7 +764,7 @@ describe("a plugin whose lazy import fails in enable (#13)", () => {
         files: bun => ({
           ...bun,
           isFile: path => {
-            if (path.endsWith("note.json")) decided.resolve();
+            if (path.endsWith("note.ts")) decided.resolve();
             return bun.isFile(path);
           },
         }),
@@ -775,8 +775,8 @@ describe("a plugin whose lazy import fails in enable (#13)", () => {
     expect(await state("waited")).toBe("failed");
     await watch();
     const installing = run(loader => loader.install(slow));
-    // A new loadable file: the watcher decides to retry, then waits for the lock.
-    await writeFile(join(paths.plugins, "waited", "note.json"), "{}");
+    // A new code file: the watcher decides to retry, then waits for the lock.
+    await writeFile(join(paths.plugins, "waited", "note.ts"), "export {};");
     await decided.promise;
     await Bun.sleep(50);
     await run((_, manager) => manager.disable("waited"));
@@ -837,6 +837,34 @@ describe("a plugin whose lazy import fails in enable (#13)", () => {
     expect(said("plugin upgraded")).toBe(1);
   });
 
+  test("data its code keeps writing once it failed does not retry it", async () => {
+    const imports = "writerImports";
+    await writePackage(join(paths.plugins, "ticking"), {
+      "package.json": manifest("ticking"),
+      "src/part.ts": `export const part = ;`,
+      "src/plugin.ts": recorder("ticking", {
+        // A timer of the module's, which outlives the failed start (as would a detached fiber).
+        prelude: `${counter(imports)}
+import { writeFileSync } from "node:fs";
+setInterval(() => {
+  writeFileSync(new URL("../state.json", import.meta.url), JSON.stringify({ at: Date.now() }));
+  writeFileSync(new URL("../status.txt", import.meta.url), String(Date.now()));
+}, 20);`,
+        body: `const { part } = yield* Effect.promise(() => import("./part"));\n    void part;`,
+      }),
+    });
+    const { run, state, watch } = await setup({ retryDelay: "100 millis", watchMaxWait: "100 millis" });
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    expect(await state("ticking")).toBe("failed");
+    await watch();
+    await Bun.sleep(3000);
+    expect(Reflect.get(globalThis, imports)).toBe(1);
+    // A fix of its code still starts it.
+    await writeFile(join(paths.plugins, "ticking", "src", "part.ts"), `export const part = "fixed";`);
+    await eventually(async () => (await state("ticking")) === "enabled");
+  });
+
   test("a plugin disabled by hand is not started by a fix", async () => {
     await lazyBroken("lazy");
     const { run, state, watch } = await setup();
@@ -855,14 +883,16 @@ describe("a plugin whose lazy import fails in enable (#13)", () => {
       const attempts = startedBy === "the host" ? "hostCrashAttempts" : "watcherCrashAttempts";
       const { run, state, watch } = await setup({ retryDelay: "100 millis", watchMaxWait: "100 millis" });
       if (startedBy === "the watcher") await watch();
-      // Each start writes a fixed last error and a crash log that differs each time, then fails.
+      // Each start writes a fixed last error, then a crash log and code that differ each time, then
+      // fails. The data files never count; the code file does, unless compared with the baseline.
       await lazyBroken(
         "crashy",
         `const n = (Reflect.get(globalThis, "${attempts}") ?? 0) + 1;
     Reflect.set(globalThis, "${attempts}", n);
     const { writeFileSync } = yield* Effect.promise(() => import("node:fs"));
     writeFileSync(new URL("../last-error.json", import.meta.url), '{ "error": "part" }');
-    writeFileSync(new URL("../crash.txt", import.meta.url), "attempt " + n + " at " + Date.now());`
+    writeFileSync(new URL("../crash.txt", import.meta.url), "attempt " + n + " at " + Date.now());
+    writeFileSync(new URL("../last-run.ts", import.meta.url), "export const at = " + Date.now() + ";");`
       );
       if (startedBy === "the host") {
         await run(loader => loader.discover);
@@ -898,13 +928,13 @@ describe("what does not retry a plugin that failed to start (#13)", () => {
     await run((_, manager) => manager.enableAll);
     expect(await run((_, manager) => manager.status("notes"))).toMatchObject({ failure: { reason: "locked" } });
     await watch();
-    await writeFile(join(paths.plugins, "notes", "extra.json"), "{}");
+    await writeFile(join(paths.plugins, "notes", "extra.ts"), "export {};");
     await Bun.sleep(400);
     expect(Reflect.get(globalThis, imports)).toBe(1);
     expect(await state("notes")).toBe("failed");
   });
 
-  test("a loadable file its import created", async () => {
+  test("a code file its import created", async () => {
     const imports = "generatedImports";
     await writePackage(join(paths.plugins, "generator"), {
       "package.json": manifest("generator"),
@@ -912,7 +942,7 @@ describe("what does not retry a plugin that failed to start (#13)", () => {
       "src/plugin.ts": recorder("generator", {
         prelude: `${counter(imports)}
 import { writeFileSync } from "node:fs";
-writeFileSync(new URL("../generated.json", import.meta.url), "{}");`,
+writeFileSync(new URL("../generated.ts", import.meta.url), "export {};");`,
         body: `const { part } = yield* Effect.promise(() => import("./part"));\n    void part;`,
       }),
     });
@@ -921,7 +951,7 @@ writeFileSync(new URL("../generated.json", import.meta.url), "{}");`,
     await run((_, manager) => manager.enableAll);
     await watch();
     // Started by the host, so compared with what the import left.
-    await writeFile(join(paths.plugins, "generator", "generated.json"), "{}");
+    await writeFile(join(paths.plugins, "generator", "generated.ts"), "export {};");
     await Bun.sleep(400);
     expect(Reflect.get(globalThis, imports)).toBe(1);
   });
@@ -934,7 +964,7 @@ writeFileSync(new URL("../generated.json", import.meta.url), "{}");`,
       "src/plugin.ts": recorder("marked", {
         prelude: `${counter(imports)}
 import { existsSync } from "node:fs";
-if (existsSync(new URL("../broken.txt", import.meta.url))) throw new Error("marked broken");`,
+if (existsSync(new URL("../broken.ts", import.meta.url))) throw new Error("marked broken");`,
         body: `const { part } = yield* Effect.promise(() => import("./part"));\n    void part;`,
       }),
     });
@@ -943,11 +973,11 @@ if (existsSync(new URL("../broken.txt", import.meta.url))) throw new Error("mark
     await run((_, manager) => manager.enableAll);
     await watch();
     // A new file retries it, and that upgrade fails to load.
-    await writeFile(join(paths.plugins, "marked", "broken.txt"), "yes");
+    await writeFile(join(paths.plugins, "marked", "broken.ts"), "export {};");
     await eventually(async () => (await run(loader => loader.failures)).length === 1);
     expect(Reflect.get(globalThis, imports)).toBe(2);
     // Written again as the failed upgrade read it: nothing to retry.
-    await writeFile(join(paths.plugins, "marked", "broken.txt"), "yes");
+    await writeFile(join(paths.plugins, "marked", "broken.ts"), "export {};");
     await Bun.sleep(400);
     expect(Reflect.get(globalThis, imports)).toBe(2);
   });
