@@ -68,6 +68,8 @@ export interface HttpAppOptions {
 /** `/api/plugins/<id>/<version>/<rest>`, on the raw path: ids and versions are never decoded. */
 const pluginPath = /^\/api\/plugins\/([^/]*)\/([^/]*)(\/.*)?$/;
 const versionSegment = /^v([1-9]\d{0,8})$/;
+/** An absolute URL whose path is under `/api/v1/`, the admin API. */
+const adminPath = /^[a-z][a-z\d+.-]*:\/\/[^/?#]*\/api\/v1(?:[/?#]|$)/i;
 /** Methods a client may repeat without changing the outcome (RFC 9110, section 9.2.2). */
 const idempotent: ReadonlySet<string> = new Set(["GET", "HEAD", "OPTIONS", "TRACE", "PUT", "DELETE"]);
 
@@ -150,6 +152,9 @@ export function createHttpApp(options: HttpAppOptions) {
       const requestId = crypto.randomUUID();
       requests.set(incoming, { requestId, startedAt: performance.now() });
       set.headers["x-request-id"] = requestId;
+      // The admin API describes the host's current state, its problems included: never cache it.
+      // Plugin routes decide for themselves; the gate marks its own answers.
+      if (adminPath.test(incoming.url)) set.headers["cache-control"] = "no-store";
     })
     .use(
       problemErrors({

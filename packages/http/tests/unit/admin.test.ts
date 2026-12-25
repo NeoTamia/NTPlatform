@@ -208,3 +208,36 @@ describe("host routes", () => {
     expect(await problemOf(response)).toMatchObject({ type: "not-found", code: "NOT_FOUND", status: 404 });
   });
 });
+
+describe("caching", () => {
+  test("marks every answer of the admin API no-store, problems included", async () => {
+    const { request } = await hostWith(example, broken);
+    const answers = await Promise.all([
+      request("/api/v1/plugins", { headers: admin }),
+      request("/api/v1/plugins/example", { headers: admin }),
+      request("/api/v1/plugins/example/enable", { method: "POST", headers: admin }),
+      request("/api/v1/plugin-load-failures", { headers: admin }),
+      request("/api/v1/plugins/nope", { headers: admin }),
+      request("/api/v1/plugins"),
+      request("/api/v1/plugin-load-failures"),
+      request("/api/v1/nope", { headers: admin }),
+      request("/api/v1/plugins/Bad%20Id", { headers: admin }),
+    ]);
+    expect(answers.map(response => response.status)).toEqual([200, 200, 200, 200, 404, 403, 403, 404, 404]);
+    for (const response of answers) expect(response.headers.get("cache-control")).toBe("no-store");
+  });
+
+  test("leaves the other host routes and the plugins' own routes alone", async () => {
+    const { request } = makeHost();
+    const answers = await Promise.all(
+      ["/health", "/ready", "/nope", "/api/v1x", "/api/plugins/nope/v1/x"].map(path => request(path))
+    );
+    expect(answers.map(response => response.headers.get("cache-control"))).toEqual([
+      null,
+      null,
+      null,
+      null,
+      "no-store",
+    ]);
+  });
+});
