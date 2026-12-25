@@ -17,4 +17,13 @@ describe("admin client headers", () => {
     expect(absoluteBaseURL("/", origin)).toBe(origin);
     expect(absoluteBaseURL("/backend/", origin)).toBe(`${origin}/backend`);
   });
+
+  test("pass any other base URL on, without throwing on a malformed one", () => {
+    const origin = "https://web.example";
+    // Not a path: never resolved against the origin (Eden adds the scheme itself).
+    expect(absoluteBaseURL("api.example.com", origin)).toBe("api.example.com");
+    // Malformed: the requests fail, not the dashboard's setup.
+    expect(absoluteBaseURL("http://", origin)).toBe("http://");
+    expect(absoluteBaseURL("http://[::1", origin)).toBe("http://[::1");
+  });
 });

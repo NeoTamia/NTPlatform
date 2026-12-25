@@ -12,10 +12,16 @@ export function adminRequestHeaders(token: string, development: boolean): Record
 }
 
 /**
- * The API's base URL, made absolute against the page's origin. Eden prefixes `https://` to any URL
- * without a scheme, so an empty or relative value (an API served by the same origin, behind the
- * same proxy) would become `https:///api/...`.
+ * The API's base URL: an absolute URL with a scheme, or a path that is resolved against the page's
+ * origin (empty for the origin itself). Eden prefixes `https://` to any URL without a scheme, so a
+ * path would otherwise become `https:///api/...`. Never throws: a malformed value is returned as it
+ * is, so that the requests fail (`NETWORK_ERROR`) instead of the dashboard's setup.
  */
 export function absoluteBaseURL(baseURL: string, origin: string): string {
-  return new URL(baseURL === "" ? "/" : baseURL, origin).href.replace(/\/+$/, "");
+  try {
+    const url = baseURL === "" || baseURL.startsWith("/") ? new URL(baseURL || "/", origin) : new URL(baseURL);
+    return url.href.replace(/\/+$/, "");
+  } catch {
+    return baseURL;
+  }
 }

@@ -136,8 +136,8 @@ Answers are still checked at runtime against the Effect schemas of `@neotamia/nt
 because the dashboard and the host are deployed apart; one that does not match is an
 `INVALID_RESPONSE`. Every failure is thrown as an `ApiProblem` carrying the RFC 9457 problem
 document, and toasts show its title, detail and request id. A request that gets no response is a
-`NETWORK_ERROR`. An empty or relative `NUXT_PUBLIC_API_BASE_URL` is resolved against the page's
-origin.
+`NETWORK_ERROR`. `NUXT_PUBLIC_API_BASE_URL` is an absolute URL with a scheme, or a path (`/api`, or
+empty for the page's own origin), which is resolved against the page's origin.
 
 `usePlugins()` holds the statuses for the whole dashboard. Actions are optimistic, and the list is
 reloaded after each one; only the latest list response is applied. Requests time out after 10
