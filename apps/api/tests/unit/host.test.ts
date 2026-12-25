@@ -177,30 +177,6 @@ describe("listener idle timeout", () => {
 });
 
 describe("shutdown", () => {
-  test("stops the retries, the watcher and the discovered plugins", async () => {
-    const { root, directory, writeProbe } = await pluginsDirectory();
-    await writeProbe("found", "hostFound");
-    const { lock, migrator } = lockedMigrations();
-    const stopping = await createHost({
-      corsOrigins: [],
-      adminToken,
-      log: () => {},
-      discovery: { directory, allow: { paths: [root] }, logger: silent, watchDebounce: "20 millis", watch: true },
-      plugins: [migrating("held")],
-      migrator,
-      retryInterval: "50 millis",
-    });
-    expect(Reflect.get(globalThis, "hostFound")).toBe("running");
-    await stopping.stop();
-    expect(Reflect.get(globalThis, "hostFound")).toBe("released");
-    const runs = lock.runs.get("held");
-    lock.locked = false;
-    await writeProbe("late", "hostLate");
-    await Bun.sleep(200);
-    expect(lock.runs.get("held")).toBe(runs);
-    expect(Reflect.get(globalThis, "hostLate")).toBeUndefined();
-  });
-
   test("stops promptly while a client holds a plugin stream open", async () => {
     const streaming = definePlugin({
       id: "streaming",

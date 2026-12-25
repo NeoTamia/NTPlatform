@@ -150,6 +150,22 @@ describe("periodic retry", () => {
     );
   });
 
+  test("starts nothing once the plugins are stopping, until they are enabled again", async () => {
+    const { state: lock, migrator } = lockable();
+    await withRetry(migrator, manager =>
+      Effect.gen(function* () {
+        lock.locked = false;
+        yield* manager.disableAll;
+        yield* TestClock.adjust("5 minutes");
+        expect(yield* manager.retryFailed()).toEqual([]);
+        expect(lock.runs).toBe(1);
+        expect(yield* state(manager)).toBe("failed");
+        yield* manager.enableAll;
+        expect(yield* state(manager)).toBe("enabled");
+      })
+    );
+  });
+
   test("does nothing once the manager is closed", async () => {
     const { state: lock, migrator } = lockable();
     await withRetry(migrator, manager =>

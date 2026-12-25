@@ -248,12 +248,17 @@ export interface PluginManagerShape {
   /**
    * Enables again the plugins that failed for a reason that may pass (`interrupted`, `locked`,
    * `pending`), then the plugins waiting for them, and returns the ids it tried. A plugin disabled
-   * explicitly is never retried, nor one whose migrations still run, and nothing else is enabled. When no plugin is due, it returns at
+   * explicitly is never retried, nor one whose migrations still run, and nothing else is enabled.
+   * After `disableAll`, it does nothing until `enableAll` runs: a retry never restarts a plugin
+   * while the host stops. When no plugin is due, it returns at
    * once, without waiting for the operation that runs. Once the manager is closed it does nothing.
    * `retryFailedPlugins` calls it periodically.
    */
   readonly retryFailed: (options?: RetryFailedOptions) => Effect.Effect<readonly string[]>;
-  /** Stops every plugin, dependents first, without recording it as an explicit disable. */
+  /**
+   * Stops every plugin, dependents first, without recording it as an explicit disable. Until the
+   * next `enableAll`, `retryFailed` starts nothing.
+   */
   readonly disableAll: Effect.Effect<void>;
   /**
    * `disableAll`, waits for background releases, then refuses any further operation (they die).
@@ -356,6 +361,8 @@ export const makePluginManager = <HostServices = never>(
     const migrator = yield* Effect.serviceOption(PluginMigrator);
     const clock = yield* Clock.Clock;
     let closed = false;
+    /** Set by `disableAll`, cleared by `enableAll`: `retryFailed` starts nothing in between. */
+    let stopping = false;
 
     /**
      * One operation at a time, never cancelled halfway (see the module documentation). Once the
@@ -920,6 +927,7 @@ export const makePluginManager = <HostServices = never>(
         ),
       enableAll: serialized(op =>
         Effect.gen(function* () {
+          stopping = false;
           const candidates = ordered().filter(
             entry =>
               entry.wanted && (entry.state !== "failed" || (entry.failure && RETRYABLE.has(entry.failure.reason)))
@@ -946,10 +954,11 @@ export const makePluginManager = <HostServices = never>(
             // A retry while this host still migrates it would only start the same run again.
             !migratingHere(entry);
           // Checked again under the lock: the operation that runs may change the plugins.
-          if (closed || ![...entries.values()].some(due)) return Effect.succeed([]);
+          if (closed || stopping || ![...entries.values()].some(due)) return Effect.succeed([]);
           return serialized(
             op =>
               Effect.gen(function* () {
+                if (stopping) return [];
                 op.migrationTimeout =
                   retry.migrationTimeout === undefined
                     ? Duration.min(Duration.seconds(10), migrationTimeout)
@@ -967,7 +976,14 @@ export const makePluginManager = <HostServices = never>(
             Effect.succeed([])
           );
         }),
-      disableAll: serialized(() => disableEverything),
+      disableAll: serialized(() =>
+        Effect.andThen(
+          Effect.sync(() => {
+            stopping = true;
+          }),
+          disableEverything
+        )
+      ),
       close: lock.withPermits(1)(
         Effect.uninterruptible(
           Effect.suspend(() =>
