@@ -226,6 +226,16 @@ describe("upgrade", () => {
     expect(events.at(-1)).toBe("greeter open fixed");
   });
 
+  test("uninstalling a plugin whose upgrade failed forgets that failure", async () => {
+    const { run } = await running();
+    await writeFile(greeterFile("greeting.ts"), "export const greeting = ;");
+    expect(await run(loader => Effect.flip(loader.upgrade("greeter")))).toMatchObject({ _tag: "ImportFailed" });
+    expect((await run(loader => loader.failures)).map(({ error }) => error.name)).toEqual(["ImportFailed"]);
+
+    await run(loader => loader.uninstall("greeter"));
+    expect(await run(loader => loader.failures)).toEqual([]);
+  });
+
   test("an install that failed to import succeeds once the package is fixed", async () => {
     const path = join(paths.tmp, "dropped", "later");
     await writePackage(path, { "package.json": manifest("later"), "src/plugin.ts": `import "./missing";` });

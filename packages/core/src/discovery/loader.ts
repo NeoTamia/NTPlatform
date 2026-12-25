@@ -776,6 +776,8 @@ export const makePluginLoader = (
         yield* cancelRetry(id);
         yield* Effect.ignore(manager.unregister(id));
         installed.delete(id);
+        // A failed upgrade said the plugin still runs: it no longer does.
+        forget(current.package.path);
         yield* retire(current.module);
         log.info("plugin uninstalled", { plugin: id, path: current.package.path });
       });
