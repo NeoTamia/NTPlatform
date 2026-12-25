@@ -11,7 +11,11 @@
 import { isAbsolute } from "node:path";
 import { Context, Effect, type Scope } from "effect";
 
-/** Structured logger given to each plugin, already tagged with the plugin id. */
+/**
+ * Structured logger given to each plugin, already tagged with the plugin id. It is how a plugin
+ * explains a failure: the host logs and serves only the type of what a plugin's code throws, never
+ * its message. Log scalar fields the plugin chose to share, never a raw error or a secret.
+ */
 export interface Logger {
   info(message: string, data?: Readonly<Record<string, unknown>>): void;
   warn(message: string, data?: Readonly<Record<string, unknown>>): void;

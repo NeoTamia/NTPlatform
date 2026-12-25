@@ -110,6 +110,29 @@ the loader's watch therefore shows when a package is added or removed, and on a 
 `DATABASE_URL`. `NTPLATFORM_PLUGINS_DIR` is another setting: where the web build looks for dashboard
 layers. See [Docker deployment](deploy/README.md#plugins) for the image.
 
+The host never logs nor serves the text of what a plugin's code throws (its message, its stack, its
+class name unless the language or the runtime defines it): it may carry a path, a secret or user
+data. A failed plugin's status in `GET /api/v1/plugins` carries a `reason`, a message the host
+writes from it, and `errorType`: the `_tag` of a tagged error, the class of a standard one, otherwise
+`Error`. A plugin that wants to explain why it failed logs it itself, with the `log` of its `Plugin`
+service and scalar fields it chose to share, before failing:
+
+```ts
+export default definePlugin({
+  id: "notes",
+  name: "Notes",
+  enable: Effect.gen(function* () {
+    const { log } = yield* Plugin;
+    const store = yield* connect(config).pipe(
+      // Fields the plugin chose to share: never the error itself.
+      Effect.tapError(() => Effect.sync(() => log.error("notes store unreachable", { host: config.host }))),
+      Effect.mapError(() => new StoreUnreachable())
+    );
+    // ...
+  }),
+});
+```
+
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 ### Uses
