@@ -364,7 +364,9 @@ describe("packages not loaded", () => {
       },
     ]);
     const wrapper = await mountRoute("/plugins");
-    expect(section(wrapper).text()).toContain("The host could not load these packages as they are on disk.");
+    // The list is what the host saw last, not necessarily what is on disk now.
+    expect(section(wrapper).text()).toContain("The last time the host tried to load these packages, it failed.");
+    expect(section(wrapper).text()).not.toContain("as they are on disk");
     expect(section(wrapper).text()).not.toContain("did not become plugins");
     const notes = section(wrapper).findAll("[data-testid=plugin-load-upgrade]");
     expect(notes.map(note => note.element.closest("li")?.getAttribute("data-package"))).toEqual(["hello"]);

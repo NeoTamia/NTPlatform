@@ -19,7 +19,10 @@
   <section class="flex flex-col gap-2" aria-labelledby="plugin-load-failures-title" data-testid="plugin-load-failures">
     <div class="flex flex-col gap-0.5">
       <h2 id="plugin-load-failures-title" class="text-sm font-medium text-highlighted">Packages not loaded</h2>
-      <p class="text-xs text-muted">The host could not load these packages as they are on disk.</p>
+      <p class="text-xs text-muted">
+        The last time the host tried to load these packages, it failed. The files may have changed since: the host tries
+        again when it restarts, and on its own if it watches the plugins directory.
+      </p>
     </div>
     <ul class="flex flex-col divide-y divide-default rounded-md border border-default">
       <li
