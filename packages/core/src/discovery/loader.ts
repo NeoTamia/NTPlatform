@@ -59,7 +59,10 @@
  *   that pace, at most once a minute;
  * - every automatic retry, and every reload of a stale version, waits a delay that grows with the
  *   failures in a row (`retryDelay`), but an edit of a file that a version that failed to start
- *   read waits only the first delay, counted from the last failure;
+ *   read waits only the first delay, counted from the last failure. A file that a failed attempt
+ *   read and that changed while it ran, or that changed while the loader started a version, may
+ *   be the plugin's own doing (a stamp its import or its `enable` writes): its retry, or the
+ *   reload, waits the growing delay too, unless the file changes again;
  * - a package uninstalled with `uninstall` stays uninstalled until its `package.json` changes or
  *   is touched (once the version it stopped is released, after `releaseDelay`: until then that
  *   version's code may be what touched it), or until it is installed again;
@@ -72,7 +75,9 @@
  * - Bun caches path resolution for the process: a file renamed (`greeting.ts` to `greeting.js`)
  *   or a symbolic link repointed inside a package is not seen by the next load, which fails until
  *   the host restarts (the loader logs it);
- * - a plugin that rewrites a file it imports with new contents is reloaded each time it does;
+ * - a plugin that rewrites a file it imports (or its `package.json`) with new contents is reloaded
+ *   each time it does: after the growing delay when its import or its `enable` writes it, at once
+ *   when its code writes it later (a timer);
  * - operations run one at a time: while an upgrade migrates its database, the changes that come
  *   are applied in the next batch, once it is done.
  *
@@ -294,6 +299,12 @@ interface Snapshot {
   readonly before: ReadonlyMap<string, string>;
   /** For an attempt that failed: the files it read itself, its `package.json` included. */
   readonly imported?: ReadonlySet<string>;
+  /**
+   * For an attempt that failed: the files it read whose contents changed while it ran, as it left
+   * them. The change may be its own doing (a stamp it writes before throwing): it retries with the
+   * growing delay, unless they change again.
+   */
+  readonly during?: ReadonlyMap<string, string>;
 }
 
 interface Installed {
@@ -311,6 +322,12 @@ interface Installed {
    * `enable` wrote before failing (a crash log, a last error) is its own output, not a fix.
    */
   readonly failedStart?: Baseline;
+  /**
+   * Files this version depends on whose contents changed while the loader started it, as its
+   * start left them: likely its own doing (a stamp its `enable` writes), so a reload for them waits
+   * the growing delay, unless they change again.
+   */
+  readonly startWrites?: ReadonlyMap<string, string>;
 }
 
 /** The package's files, and the digests of its loadable ones, at one point in time. */
@@ -554,12 +571,15 @@ export const makePluginLoader = (
      * any), as it was before the attempt for the files it read. A file the attempt did not read is
      * recorded as it is now, whether the attempt created it or rewrote it: a crash log or a last
      * error it wrote does not retry it, unless it changes again. Its `package.json` counts as read.
+     * A file it read whose contents changed meanwhile is recorded as before, and `during` keeps how
+     * the attempt left it.
      */
     const failedSnapshot = (root: string, before: Fingerprints, read: Iterable<string>): Effect.Effect<Snapshot> =>
       Effect.gen(function* () {
         const all = yield* files.listFiles(root);
         const readByIt = new Set([join(root, "package.json"), ...read]);
         const recorded = new Map<string, string>();
+        const during = new Map<string, string>();
         for (const file of own(root, [
           ...before.digests.keys(),
           ...all.filter(entry => LOADABLE.test(entry)),
@@ -570,6 +590,7 @@ export const makePluginLoader = (
           // Its `package.json` written back with the same contents is the attempt's own doing.
           const kept = earlier !== undefined && readByIt.has(file) && !matches(now, earlier);
           recorded.set(file, kept ? earlier : now);
+          if (kept) during.set(file, now);
         }
         return {
           root,
@@ -578,6 +599,7 @@ export const makePluginLoader = (
           existing: new Set(all),
           before: before.digests,
           imported: new Set(own(root, readByIt)),
+          ...(during.size > 0 ? { during } : {}),
         };
       });
 
@@ -792,22 +814,33 @@ export const makePluginLoader = (
     /**
      * After the loader started a version: whether it failed to start, and if so the package as it
      * is now, which `changedSinceStart` compares with. A version that started drops what an earlier
-     * failure recorded. Kept only if that version still runs: an upgrade may have replaced it
-     * meanwhile (the watcher's `enable` runs outside the lock).
+     * failure recorded, and keeps the files its start changed (`startWrites`), which make the next
+     * automatic reload wait longer. Kept only if that version still runs: an upgrade may have
+     * replaced it meanwhile (the watcher's `enable` runs outside the lock).
      */
-    const noteStart = (id: string): Effect.Effect<boolean> =>
+    const noteStart = (id: string): Effect.Effect<"started" | "wrote" | "failed"> =>
       Effect.gen(function* () {
         const failure = yield* startFailure(id);
         const entry = installed.get(id);
         if (failure === undefined) {
           failingToStart.delete(id);
-          if (entry?.failedStart !== undefined) {
-            const { failedStart: _, ...started } = entry;
-            installed.set(id, started);
+          if (!entry) return "started";
+          // A stale version reloads anyway, after its own delay.
+          const { root } = entry.package;
+          const drift =
+            entry.stale === true
+              ? new Map<string, string>()
+              : yield* driftOf(entry, own(root, [...entry.snapshot.read.keys(), ...(yield* entry.module.files)]));
+          const now = installed.get(id);
+          if (now?.module === entry.module) {
+            const { failedStart: _, startWrites: __, ...started } = now;
+            installed.set(id, drift.size > 0 ? { ...started, startWrites: drift } : started);
           }
-          return false;
+          if (drift.size === 0) return "started";
+          yield* backOff(entry.package.path);
+          return "wrote";
         }
-        if (!entry) return true;
+        if (!entry) return "failed";
         const { root } = entry.package;
         const all = yield* files.listFiles(root);
         const digests = new Map<string, string>();
@@ -821,7 +854,7 @@ export const makePluginLoader = (
         if (now?.module === entry.module) {
           installed.set(id, { ...now, failedStart: { digests, existing: new Set(all), failure } });
         }
-        return true;
+        return "failed";
       });
 
     const cancelRetry = (id: string): Effect.Effect<void> =>
@@ -983,7 +1016,8 @@ export const makePluginLoader = (
               }
               // A version that loaded but fails to start again makes the next automatic retry wait
               // longer, as a version that fails to load does.
-              if (yield* noteStart(id)) {
+              const started = yield* noteStart(id);
+              if (started === "failed") {
                 if (stale.length === 0) yield* backOff(path);
                 // Said once while it keeps failing (the failure before this upgrade is the one the
                 // last upgrade left); the manager logs each failure, with its cause.
@@ -995,7 +1029,8 @@ export const makePluginLoader = (
                 }
                 if (failure !== undefined) failingToStart.set(id, failure);
               } else {
-                if (stale.length === 0) backoff.delete(path);
+                // A start that changed what the version depends on backed off instead.
+                if (stale.length === 0 && started === "started") backoff.delete(path);
                 log.info("plugin upgraded", { plugin: id, path });
               }
               return yield* Effect.orDie(manager.status(id));
@@ -1167,28 +1202,49 @@ export const makePluginLoader = (
     const toCompare = (read: Snapshot, path: string, changed: readonly string[], rescan: boolean) =>
       new Set([...changedFiles(path, read.root, changed), ...(rescan ? read.read.keys() : [])]);
 
-    /** Whether changes below a package altered what its installed version runs. */
-    const changedCode = (entry: Installed, changed: readonly string[], rescan: boolean): Effect.Effect<boolean> =>
+    /**
+     * Of `candidates`, the files whose contents differ from what the installed version runs, with
+     * their digest now. The time of `package.json` does not count: the version's code may be what
+     * wrote it back with the same contents (#22), and would at each reload.
+     */
+    const driftOf = (entry: Installed, candidates: Iterable<string>): Effect.Effect<Map<string, string>> =>
       Effect.gen(function* () {
-        const { path, root } = entry.package;
-        if (yield* moved(path, entry.snapshot, changed, rescan)) return true;
+        const { root } = entry.package;
+        const drift = new Map<string, string>();
         // Read when it is compared: modules the plugin imported since it loaded count too.
         const loaded = new Set(yield* entry.module.files);
-        for (const file of toCompare(entry.snapshot, path, changed, rescan)) {
-          const recorded = entry.snapshot.read.get(file);
-          if (recorded === undefined) {
-            // A module imported after the load: compared with what it held before the load, the
-            // closest to what it held when it was imported.
-            if (!loaded.has(file)) continue;
-            const earlier = entry.snapshot.before.get(file);
-            if (earlier === undefined || !matches(yield* digestNow(file, root), earlier)) return true;
-            continue;
-          }
-          // The time of `package.json` does not count: the version's code may be what wrote it back
-          // with the same contents (#22), and would at each reload.
-          if (!matches(yield* digestNow(file, root), recorded)) return true;
+        for (const file of candidates) {
+          const read = entry.snapshot.read.has(file);
+          if (!read && !loaded.has(file)) continue;
+          // A module imported after the load is compared with what it held before the load, the
+          // closest to what it held when it was imported.
+          const recorded = read ? entry.snapshot.read.get(file) : entry.snapshot.before.get(file);
+          const now = yield* digestNow(file, root);
+          if (recorded === undefined || !matches(now, recorded)) drift.set(file, now);
         }
-        return false;
+        return drift;
+      });
+
+    /**
+     * Whether changes below a package altered what its installed version runs: `own` when only
+     * files its start changed did, as it left them.
+     */
+    const changedCode = (
+      entry: Installed,
+      changed: readonly string[],
+      rescan: boolean
+    ): Effect.Effect<"edited" | "own" | undefined> =>
+      Effect.gen(function* () {
+        const { path } = entry.package;
+        if (yield* moved(path, entry.snapshot, changed, rescan)) return "edited";
+        const drift = yield* driftOf(entry, toCompare(entry.snapshot, path, changed, rescan));
+        if (drift.size === 0) return undefined;
+        const writes = entry.startWrites;
+        const itsOwn = [...drift].every(([file, now]) => {
+          const left = writes?.get(file);
+          return left !== undefined && matches(now, left);
+        });
+        return itsOwn ? "own" : "edited";
       });
 
     /**
@@ -1265,8 +1321,12 @@ export const makePluginLoader = (
           if (recorded !== undefined) {
             // `touch package.json` retries a package that failed to load, when no code of it runs:
             // neither a version (a failed upgrade) nor a stopped one not released yet.
-            if (matches(yield* digestNow(file, failed.root), recorded, !running && !retiringAt(path))) continue;
-            if (read) return "edited";
+            const time = !running && !retiringAt(path);
+            const now = yield* digestNow(file, failed.root);
+            if (matches(now, recorded, time)) continue;
+            // Changed while the attempt ran, and left so: maybe its own doing, as for other code.
+            const left = failed.during?.get(file);
+            if (read && (left === undefined || !matches(now, left, time))) return "edited";
             other = "changed";
           } else if (LOADABLE.test(file) && !failed.existing.has(file) && (yield* files.isFile(file))) {
             other ??= "appeared";
@@ -1293,7 +1353,7 @@ export const makePluginLoader = (
         const failing = failure !== undefined;
         if (failure !== undefined && entry.retry === undefined) {
           // Not the loaded snapshot: `enable` may have rewritten a module it read before failing.
-          if (entry.stale === true && (yield* changedCode(entry, changed, rescan))) return "growing";
+          if (entry.stale === true && (yield* changedCode(entry, changed, rescan)) !== undefined) return "growing";
           if (yield* moved(path, entry.snapshot, changed, rescan)) return "short";
           // Only an edit of what it read waits the first delay: other code may be its own output.
           const why = yield* changedSinceStart(entry, failure, changed, rescan);
@@ -1308,8 +1368,9 @@ export const makePluginLoader = (
         if (retry === undefined && !code) return undefined;
         if (failing) return retry === "edited" ? "short" : "growing";
         if (entry.stale === true) return "growing";
-        // Someone's edit of what runs, or of what the failed attempt read, upgrades at once.
-        return retry === "edited" || code ? "none" : "growing";
+        // Someone's edit of what runs, or of what the failed attempt read, upgrades at once; what
+        // the version's start wrote waits the growing delay.
+        return retry === "edited" || code === "edited" ? "none" : "growing";
       });
 
     /** Whether a failure only says the plugin is installed already, from this very path. */

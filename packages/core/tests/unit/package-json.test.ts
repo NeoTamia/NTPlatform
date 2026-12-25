@@ -16,6 +16,8 @@ const imports = (name: string) => Number(Reflect.get(globalThis, name) ?? 0);
 /** Code that writes the package's `package.json` back with the bytes it holds. */
 const rewrite = `writeFileSync(new URL("../package.json", import.meta.url), readFileSync(new URL("../package.json", import.meta.url)))`;
 const fs = `import { readFileSync, writeFileSync } from "node:fs";`;
+/** Code that writes a new stamp in the package's `package.json`. */
+const stamp = `writeFileSync(new URL("../package.json", import.meta.url), JSON.stringify({ ...JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")), stamp: performance.now() }))`;
 
 /** Moves the times of a file one second ahead, as `touch` would, without changing its contents. */
 const touch = async (file: string) => {
@@ -213,5 +215,47 @@ describe("code of a stopped version, until it is released", () => {
     await Bun.sleep(1000);
     await touch(packageJson);
     await eventually(async () => (await state("held")) === "enabled");
+  });
+});
+
+describe("a plugin that stamps its package.json with new contents", () => {
+  test("in enable is reloaded with the growing delay, and someone's edit still reloads it at once", async () => {
+    const name = "stampedImports";
+    const { events, state } = await watched(
+      "stamped",
+      recorder("stamped", {
+        prelude: `${counter(name)}\n${fs}\nimport { greeting } from "./greeting";`,
+        body: `${stamp};\n    probe.record("stamped " + greeting);`,
+      }),
+      { retryDelay: "300 millis", files: { "src/greeting.ts": `export const greeting = "one";` } }
+    );
+    await eventually(async () => (await state("stamped")) === "enabled");
+    // 300, 600, 1200 ms: the fourth import comes after 2.1 s.
+    await Bun.sleep(1500);
+    const reloaded = imports(name);
+    expect(reloaded).toBeGreaterThanOrEqual(2);
+    expect(reloaded).toBeLessThanOrEqual(3);
+    await writeFile(join(paths.plugins, "stamped", "src", "greeting.ts"), `export const greeting = "two";`);
+    await eventually(() => events.includes("stamped two"), Date.now() + 500);
+  });
+
+  test("at import time before throwing is retried with the growing delay, and someone's fix at once", async () => {
+    const name = "stampedFailures";
+    const { packageJson, state } = await watched(
+      "stampfail",
+      `${counter(name)}\n${fs}\n${stamp};\nthrow new Error("broken");`,
+      {
+        retryDelay: "300 millis",
+        files: { "src/fixed.ts": recorder("stampfail") },
+      }
+    );
+    await eventually(() => imports(name) >= 1);
+    await Bun.sleep(1500);
+    const tried = imports(name);
+    expect(tried).toBeGreaterThanOrEqual(2);
+    expect(tried).toBeLessThanOrEqual(3);
+    // Someone points it at a module that loads: no need to wait for the next retry.
+    await writeFile(packageJson, manifest("stampfail", { plugin: "./src/fixed.ts" }));
+    await eventually(async () => (await state("stampfail")) === "enabled", Date.now() + 500);
   });
 });
