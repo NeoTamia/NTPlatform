@@ -219,7 +219,7 @@ describe("describeLoadFailure", () => {
       ],
       [
         new ReplaceFailed({ id: "notes", reason: "waits for Database", restored: true, current: "previous" }),
-        'The new version of "notes" did not start (it waits for services); the previous version runs again',
+        'The new version of "notes" did not start; the previous version runs again',
       ],
     ];
     for (const [error, message] of cases) expect(describeAt(path, error, { directory }).message).toBe(message);

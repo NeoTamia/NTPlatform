@@ -159,7 +159,10 @@ function replaceMessage({ id, failure, current, restored }: ReplaceFailed): stri
       : restored
         ? "the previous version runs again"
         : "the previous version did not restart either";
-  return `The new version of "${id}" did not start (${failure === undefined ? "it waits for services" : reasonText(failure)}); ${outcome}`;
+  // Without a failure, the new version waited for services, or its start was cut short before it
+  // ran (it stayed registered or disabled): the manager does not say which.
+  const why = failure === undefined ? "" : ` (${reasonText(failure)})`;
+  return `The new version of "${id}" did not start${why}; ${outcome}`;
 }
 
 function reasonText(reason: FailureReason): string {
