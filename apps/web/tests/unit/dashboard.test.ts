@@ -123,34 +123,43 @@ describe("plugins page", () => {
     const greeter = wrapper.get("li[data-plugin=greeter]");
     expect(greeter.get("[data-testid=plugin-waiting]").text()).toContain("Waiting for Database.");
     expect(greeter.text()).toContain("It was running until postgres was disabled.");
-    // The label of the reason, never the failure's message.
-    expect(wrapper.get("li[data-plugin=broken] [data-testid=plugin-failure]").text()).toBe("Startup timed out");
+    expect(wrapper.get("li[data-plugin=broken] [data-testid=plugin-failure]").text()).toBe(
+      "Startup timed out: No answer after 5s"
+    );
   });
 
-  test("shows a failure by its reason and error type, never by the text an older host serves", async () => {
+  test("shows the host's failure message, never the plugin text an older host serves", async () => {
     const secret = "/run/secrets/token-XYZ";
+    // A host from before `errorType` put what the plugin threw in the message of these reasons.
     let failed: { id: string; name: string; state: string; failure: Record<string, string> } = {
       id: "leaky",
       name: "Leaky",
       state: "failed",
       failure: { reason: "error", message: secret },
     };
+    const recent = {
+      id: "recent",
+      name: "Recent",
+      state: "failed",
+      failure: { reason: "migration", message: "migrations failed (42704)", errorType: "MigrationFailed" },
+    };
     api(async (_path, method) => {
-      if (method !== "POST") return [failed];
-      failed = { ...failed, failure: { reason: "migration", message: secret, errorType: "MigrationFailed" } };
+      if (method !== "POST") return [failed, recent];
+      failed = { ...failed, failure: { reason: "migration", message: secret } };
       return failed;
     });
     const wrapper = await mountRoute("/plugins");
     expect(wrapper.get("li[data-plugin=leaky] [data-testid=plugin-failure]").text()).toBe("Startup error");
+    expect(wrapper.get("li[data-plugin=recent] [data-testid=plugin-failure]").text()).toBe(
+      "Migration failed: migrations failed (42704)"
+    );
 
     await button(wrapper, "Enable Leaky").trigger("click");
     await flushPromises();
-    expect(wrapper.get("li[data-plugin=leaky] [data-testid=plugin-failure]").text()).toBe(
-      "Migration failed (MigrationFailed)"
-    );
+    expect(wrapper.get("li[data-plugin=leaky] [data-testid=plugin-failure]").text()).toBe("Migration failed");
     // The toasts as the page asked for them: their rendering depends on the toaster being mounted.
     const toasted = useToast().toasts.value.map(({ title, description }) => ({ title, description }));
-    expect(toasted).toEqual([{ title: "Leaky failed to start", description: "Migration failed (MigrationFailed)" }]);
+    expect(toasted).toEqual([{ title: "Leaky failed to start", description: "Migration failed" }]);
     expect(wrapper.html()).not.toContain(secret);
   });
 
@@ -673,7 +682,7 @@ describe("review follow-ups", () => {
     expect(wrapper.find("button[aria-label='Enable Audit']").exists()).toBe(true);
     expect(wrapper.find("button[aria-label='Disable Audit']").exists()).toBe(true);
     const failure = wrapper.get("li[data-plugin=audit] [data-testid=plugin-failure]");
-    expect(failure.text()).toBe("Another host is migrating it");
+    expect(failure.text()).toBe("Another host is migrating it: host b holds it");
     expect(failure.classes()).not.toContain("text-error");
 
     await button(wrapper, "Enable Db").trigger("click");

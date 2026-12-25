@@ -37,12 +37,16 @@ export const isPluginLoadFailureList: (value: unknown) => value is readonly Plug
   Schema.is(PluginLoadFailureListSchema);
 
 /**
- * What the Plugins page says about a failure: the label of its reason, and the type of the error
- * the plugin failed with. Never the failure's message: a host from before it was written by the
- * host serves the text of what the plugin threw, which may carry a secret.
+ * What the Plugins page says about a failure: the label of its reason, then the host's message
+ * (the members of a cycle, the services not provided, a timeout's duration). For `error` and
+ * `migration`, a host from before `errorType` put the text of what the plugin threw in the
+ * message, which may carry a secret: without `errorType`, only the label is shown.
  */
-export function failureText({ reason, errorType }: PluginFailure): string {
-  return errorType === undefined ? failureLabel(reason) : `${failureLabel(reason)} (${errorType})`;
+export function failureText({ reason, message, errorType }: PluginFailure): string {
+  const label = failureLabel(reason);
+  const fromPlugin = reason === "error" || reason === "migration";
+  if ((fromPlugin && errorType === undefined) || message === "") return label;
+  return `${label}: ${message}`;
 }
 
 /** Short label for a failure reason. */

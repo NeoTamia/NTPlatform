@@ -131,11 +131,20 @@ describe("plugin status", () => {
     expect(failureLabel("pending")).toBe("Migration still running");
   });
 
-  test("describes a failure by its reason and error type, never by its message", () => {
-    expect(failureText({ reason: "error", message: "/run/secrets/token-XYZ", errorType: "TypeError" })).toBe(
-      "Startup error (TypeError)"
+  test("describes a failure with the host's message, never with an older host's plugin text", () => {
+    const secret = "/run/secrets/token-XYZ";
+    expect(failureText({ reason: "error", message: "enable failed (TypeError)", errorType: "TypeError" })).toBe(
+      "Startup error: enable failed (TypeError)"
     );
-    expect(failureText({ reason: "timeout", message: "/run/secrets/token-XYZ" })).toBe("Startup timed out");
+    expect(failureText({ reason: "cycle", message: "dependency cycle: a -> b -> a" })).toBe(
+      "Dependency cycle: dependency cycle: a -> b -> a"
+    );
+    expect(failureText({ reason: "timeout", message: "enable did not finish within 10s" })).toBe(
+      "Startup timed out: enable did not finish within 10s"
+    );
+    expect(failureText({ reason: "error", message: secret })).toBe("Startup error");
+    expect(failureText({ reason: "migration", message: secret })).toBe("Migration failed");
+    expect(failureText({ reason: "locked", message: "" })).toBe("Another host is migrating it");
   });
 
   test("picks the action a toggle performs", () => {
