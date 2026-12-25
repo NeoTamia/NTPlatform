@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { PluginLoaderShape } from "@neotamia/ntplatform-core/discovery";
 import { Clock, Effect, Fiber } from "effect";
+import { TestClock } from "effect/testing";
 import {
   eventually,
   greeterSource,
@@ -250,6 +251,42 @@ describe("upgrade", () => {
       data: { plugin: "once", path: join(paths.plugins, "once") },
     });
     expect((await run(loader => loader.failures))[0]?.error.message).toContain("did not restart either");
+  });
+
+  test("keeps the date of a failed upgrade whose plugin fails with another text each time", async () => {
+    const key = "ntplatformVaryingStarts";
+    await writePackage(join(paths.plugins, "varying"), {
+      "package.json": manifest("varying"),
+      // Each load gets its number: the first one runs, every later one fails with its number.
+      "src/plugin.ts": recorder("varying", {
+        prelude: `const load = (Reflect.get(globalThis, "${key}") ?? 0) + 1;
+        Reflect.set(globalThis, "${key}", load);`,
+        body: `if (load > 1) yield* Effect.fail(new Error("load " + load));`,
+      }),
+    });
+    const { run } = await setup();
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    const failures = await run(loader =>
+      Effect.gen(function* () {
+        const seen = [];
+        for (const _ of [1, 2]) {
+          const error = yield* Effect.flip(loader.upgrade("varying"));
+          const [failure] = yield* loader.failures;
+          seen.push({
+            tag: error.name,
+            reason: "reason" in error ? error.reason : "",
+            since: failure?.since.getTime(),
+          });
+          yield* TestClock.adjust("1 minute");
+        }
+        return seen;
+      }).pipe(Effect.provide(TestClock.layer()))
+    );
+    expect(failures.map(({ tag }) => tag)).toEqual(["ReplaceFailed", "ReplaceFailed"]);
+    expect(failures[0]?.reason).not.toBe(failures[1]?.reason);
+    expect(failures.map(({ since }) => since)).toEqual([0, 0]);
+    Reflect.deleteProperty(globalThis, key);
   });
 
   test("refuses a package whose manifest now declares another id", async () => {

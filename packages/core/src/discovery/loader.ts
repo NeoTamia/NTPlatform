@@ -164,7 +164,8 @@ export interface LoadFailure {
 export interface RecordedLoadFailure extends LoadFailure {
   /**
    * When the package started failing this way: a retry that fails with the same error and message
-   * keeps it. The loader keeps it in memory only, so a restart dates the failure again.
+   * keeps it (for a failed upgrade, the same outcome: its reason is the plugin's own text). The
+   * loader keeps it in memory only, so a restart dates the failure again.
    */
   readonly since: Date;
 }
@@ -314,9 +315,9 @@ export const makePluginLoader = (
       Effect.map(Clock.currentTimeMillis, now => {
         const { path, error } = failure;
         const previous = failures.get(path);
-        // The same kind of failure is not logged again; a new message (another reason) is a new date.
+        // The same kind of failure is not logged again; one that reads otherwise is a new date.
         const repeated = previous?.error.name === error.name;
-        const same = repeated && previous.error.message === error.message;
+        const same = repeated && signature(previous.error) === signature(error);
         failures.set(path, { ...failure, since: same ? previous.since : new Date(now) });
         if (quiet && repeated) return;
         log.warn("plugin not loaded", {
@@ -1263,6 +1264,18 @@ export const makePluginLoader = (
       watch,
     };
   });
+
+/**
+ * What a failure says, as far as its date goes. A `ReplaceFailed`'s reason is the text the new
+ * version's `enable` failed with, which may change at each attempt (a time, a counter): its
+ * outcome is what stays the same.
+ */
+function signature(error: LoadFailure["error"]): string {
+  if (error instanceof ReplaceFailed) {
+    return [error.name, error.id, error.failure ?? "", error.current, String(error.restored)].join(" ");
+  }
+  return `${error.name} ${error.message}`;
+}
 
 function millis(input: Duration.Input | undefined, fallback: Duration.Input): number {
   return Duration.toMillis(Duration.fromInputUnsafe(input ?? fallback));
