@@ -144,8 +144,11 @@ reloaded after each one; only the latest list response is applied. Requests time
 seconds and are not retried. `DashboardPage` polls while a plugin is `enabling`, `migrating` or
 `waiting`, or failed for a reason the host retries on its own (`interrupted`, `locked`, `pending`),
 backing off up to 30 seconds and pausing while the page is hidden or the user may not read plugins.
-Such a failure is shown as "Retried automatically", with both Enable and Disable: the host's
-`retryFailedPlugins` tries it again every 30 seconds by default. The Plugins
+Such a failure is shown as "Retried automatically", with both Enable and Disable. That label
+assumes a host that runs the core's `retryFailedPlugins` (or `PluginRetryLayer`), as `apps/api`
+does: it tries the plugin again after 30 seconds, then waits longer after each failure. A host
+without it retries these plugins only at its next start (`enableAll`), and the label is then
+wrong for it. The Plugins
 page reloads the list each time it opens, and has a Refresh button.
 
 An enabled plugin lists the API versions it mounted (`v1`, `v2`...) under its id, from the status's

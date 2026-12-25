@@ -51,8 +51,8 @@ export function failureLabel(reason: FailureReason): string {
 }
 
 /**
- * Failures the host retries on its own, like the core's (`retryFailedPlugins`, every 30 seconds by
- * default): not an error to fix. The dashboard polls while a plugin is in one, to show the outcome;
+ * Failures the host retries on its own, like the core's (`retryFailedPlugins`, which the dashboard
+ * assumes the host runs): not an error to fix. The dashboard polls while a plugin is in one, to show the outcome;
  * the admin may enable the plugin now or disable it.
  */
 export function isRetryableFailure(reason: FailureReason): boolean {

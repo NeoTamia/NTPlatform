@@ -13,7 +13,8 @@
       case "migrating":
         return { label: "Migrating", color: "info", icon: "i-lucide-loader-circle" };
       case "failed":
-        // The host retries these on its own: not an error for the admin to fix.
+        // The host retries these on its own: not an error for the admin to fix. This assumes a host
+        // that runs the core's `retryFailedPlugins`, as apps/api does (see the README).
         return props.plugin.failure !== undefined && isRetryableFailure(props.plugin.failure.reason)
           ? { label: "Retried automatically", color: "neutral", icon: "i-lucide-rotate-cw" }
           : { label: "Failed", color: "error" };
