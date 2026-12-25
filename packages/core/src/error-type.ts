@@ -35,13 +35,22 @@ export const UNKNOWN_ERROR_TYPE = "UnknownError";
 /**
  * The type of an error, safe to log and to serve: the `_tag` of a tagged error when it reads as an
  * identifier, the class name of an `Error` when it is a known one, `Error` for any other `Error`,
- * and {@link UNKNOWN_ERROR_TYPE} for anything else.
+ * and {@link UNKNOWN_ERROR_TYPE} for anything else, or when reading the error throws. Never throws.
  */
 export function errorType(error: unknown): string {
-  if (typeof error === "object" && error !== null && "_tag" in error) {
-    const tag: unknown = error["_tag"];
-    if (typeof tag === "string" && TAG.test(tag)) return tag;
+  // A getter that throws, or a proxy whose traps do: the type is then unknown, and the caller,
+  // which is reporting a failure already, must not fail in turn.
+  try {
+    if (typeof error === "object" && error !== null && "_tag" in error) {
+      const tag: unknown = error["_tag"];
+      if (typeof tag === "string" && TAG.test(tag)) return tag;
+    }
+    if (error instanceof Error) {
+      const name: unknown = error.name;
+      return typeof name === "string" && KNOWN_ERROR_NAMES.has(name) ? name : "Error";
+    }
+  } catch {
+    // Falls through to the unknown type.
   }
-  if (error instanceof Error) return KNOWN_ERROR_NAMES.has(error.name) ? error.name : "Error";
   return UNKNOWN_ERROR_TYPE;
 }

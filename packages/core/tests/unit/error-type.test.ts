@@ -22,3 +22,22 @@ test("never repeats a name or a tag the code chose freely", () => {
   expect(errorType(secret)).toBe("UnknownError");
   expect(errorType(undefined)).toBe("UnknownError");
 });
+
+const throwing = () => {
+  throw new Error(secret);
+};
+
+test("never throws, whatever reading the error does", () => {
+  class Getter extends Error {
+    override get name(): string {
+      return throwing();
+    }
+  }
+  const tagTrap = new Proxy({}, { has: throwing });
+  const prototypeTrap = new Proxy({}, { getPrototypeOf: throwing });
+  const tagGetter = Object.defineProperty({}, "_tag", { get: throwing });
+  expect(errorType(new Getter())).toBe("UnknownError");
+  expect(errorType(tagTrap)).toBe("UnknownError");
+  expect(errorType(prototypeTrap)).toBe("UnknownError");
+  expect(errorType(tagGetter)).toBe("UnknownError");
+});
