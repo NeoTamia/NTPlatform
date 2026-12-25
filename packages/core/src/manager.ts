@@ -1093,7 +1093,8 @@ export const makePluginManager = <HostServices = never>(
         serialized(op =>
           Effect.gen(function* () {
             const entry = yield* find(id);
-            // Starting a plugin by hand means the host runs again, unless it is stopping right now.
+            // Starting a plugin by hand means the host runs again, unless it is stopping right now:
+            // `retryFailed` would otherwise go on trying the failed plugins.
             if (!halting()) stopping = false;
             yield* enableEntry(entry, op);
             yield* startWaiting(op);

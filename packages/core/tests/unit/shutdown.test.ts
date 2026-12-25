@@ -63,6 +63,12 @@ function hourLongMigrations() {
   return { events, migrator, finishFast: () => (slow = false) };
 }
 
+/** `plugin`, whose `enable` returns `context`: the services it provides. */
+const withContext = (plugin: PluginDefinition, context: Context.Context<never>): PluginDefinition => ({
+  ...plugin,
+  enable: Effect.andThen(plugin.enable, Effect.succeed(context)),
+});
+
 /** A plugin with migrations, named after its version. */
 const flaky = (name: string) => definePlugin({ id: "flaky", name, migrations });
 
@@ -324,6 +330,26 @@ describe("after halt", () => {
   });
 });
 
+describe("stopping, after halt", () => {
+  test("an enable or enableAll leaves it set: retryFailed tries no failed plugin", () => {
+    const migrator: PluginMigratorShape = {
+      migrate: ({ pluginId }) => Effect.fail(new MigrationLocked({ pluginId, waited: Duration.seconds(1) })),
+    };
+    return onTestClock([flaky("Flaky")], { migrator }, manager =>
+      Effect.gen(function* () {
+        yield* manager.enableAll;
+        expect((yield* manager.status("flaky")).failure?.reason).toBe("locked");
+        yield* manager.halt;
+        yield* manager.disableAll;
+        yield* manager.enable("flaky");
+        expect(yield* manager.retryFailed()).toEqual([]);
+        yield* manager.enableAll;
+        expect(yield* manager.retryFailed()).toEqual([]);
+      })
+    );
+  });
+});
+
 describe("releases during a shutdown", () => {
   test("plugins that do not depend on each other release in parallel", () => {
     const events: string[] = [];
@@ -371,6 +397,40 @@ describe("releases during a shutdown", () => {
           "disabled",
           "disabled",
           "disabled",
+        ]);
+      })
+    );
+  });
+
+  test("a diamond releases its top first, both sides in parallel, then its base", () => {
+    class Base extends Context.Service<Base, { readonly name: string }>()("base") {}
+    class Left extends Context.Service<Left, { readonly name: string }>()("left") {}
+    class Right extends Context.Service<Right, { readonly name: string }>()("right") {}
+    const events: string[] = [];
+    const plugins = [
+      slowRelease("top", 1_000, events, { requires: [Left, Right] }),
+      withContext(
+        slowRelease("left", 1_000, events, { provides: [Left], requires: [Base] }),
+        Context.make(Left, { name: "left" })
+      ),
+      withContext(
+        slowRelease("right", 1_000, events, { provides: [Right], requires: [Base] }),
+        Context.make(Right, { name: "right" })
+      ),
+      withContext(slowRelease("base", 1_000, events, { provides: [Base] }), Context.make(Base, { name: "base" })),
+    ];
+    return onTestClock(plugins, { shutdownTimeout: "6 seconds" }, manager =>
+      Effect.gen(function* () {
+        yield* manager.enableAll;
+        expect((yield* manager.list).every(plugin => plugin.state === "enabled")).toBe(true);
+        const stopping = yield* timed(manager.disableAll);
+        yield* TestClock.adjust("4 seconds");
+        expect(endedAt(stopping)).toBe(3_000);
+        expect(events.toSorted()).toEqual([
+          "base released at 3000",
+          "left released at 2000",
+          "right released at 2000",
+          "top released at 1000",
         ]);
       })
     );
