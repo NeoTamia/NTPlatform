@@ -43,14 +43,26 @@ An id is what a package claims to be, though: whoever can write to the volume ca
 that claims one of them. To trust the whole volume instead, set `PLUGINS_ALLOW_PATHS: /app/plugins`.
 Whatever loads runs with the API's privileges.
 
-Stopping: on `SIGTERM` the API stops the watcher and the retries (waiting at most 5 seconds for
-them), then its plugins, within a 25 second deadline (`stop_grace_period` is 30 seconds). Plugin
-operations are never cut halfway, so one that holds the plugin manager at that moment (an admin
-`enable`, an install or an upgrade by the watcher, while the plugin's migrations run) keeps the
-plugins from stopping until it ends. Past the deadline the API exits with status 1 without having
-stopped them: their scopes do not close, but the migrations themselves are transactions, rolled
-back when the connection goes. Likewise, migrations that never end keep their plugin out of the
-automatic retries until the API restarts (logged once).
+Stopping: on `SIGTERM` the API stops its plugins within 15 seconds, then closes its database pool
+(5 seconds at most); `stop_grace_period` is 30 seconds. First the plugin manager halts: an operation
+that holds it (an admin `enable`, an install or an upgrade by the watcher) stops waiting, its plugin
+fails as `interrupted`, and the migrations that run are cancelled. The migration session is
+terminated (`pg_terminate_backend`), so PostgreSQL rolls back its transaction, which holds every
+pending migration of the plugin, and releases its advisory lock: no migration is left half applied,
+and the next start runs them again. Then the watcher and the retries stop (waiting at most 5
+seconds for them), and the plugins stop, those that do not depend on each other in parallel, the
+ones that require a service before its provider. A release still running at the end of the budget
+goes on until the process exits, as one past `disableTimeout` does; open connections still left a
+second after the plugins stopped are cut. A 25 second deadline remains as a last resort: it exits
+with status 1 (logged as `shutdown.deadline`) if the database does not answer while the pool closes.
+
+What is not cut: a migration that committed before its session was terminated stays applied, and
+loading a plugin module (the watcher waits for it, bounded by its `loadTimeout`) goes on until the
+process exits. A `SIGTERM` before the API listens (its own migrations, then the first start of the
+plugins) ends the process at once, without cancelling: PostgreSQL rolls the transaction back once it
+sees the connection gone, at the latest when the statement that runs ends. Migrations that never
+end, outside a shutdown, keep their plugin out of the automatic retries until the API restarts
+(logged once).
 
 ## Production
 
