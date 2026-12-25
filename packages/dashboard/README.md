@@ -142,9 +142,10 @@ empty for the page's own origin), which is resolved against the page's origin.
 `usePlugins()` holds the statuses for the whole dashboard. Actions are optimistic, and the list is
 reloaded after each one; only the latest list response is applied. Requests time out after 10
 seconds and are not retried. `DashboardPage` polls while a plugin is `enabling`, `migrating` or
-`waiting`, backing off up to 30 seconds and pausing while the page is hidden or the user may not
-read plugins. A failure the host retries at its next start (`interrupted`, `locked`, `pending`) is
-shown as "Retried at the next start", with both Enable and Disable; it is not polled. The Plugins
+`waiting`, or failed for a reason the host retries on its own (`interrupted`, `locked`, `pending`),
+backing off up to 30 seconds and pausing while the page is hidden or the user may not read plugins.
+Such a failure is shown as "Retried automatically", with both Enable and Disable: the host's
+`retryFailedPlugins` tries it again every 30 seconds by default. The Plugins
 page reloads the list each time it opens, and has a Refresh button.
 
 An enabled plugin lists the API versions it mounted (`v1`, `v2`...) under its id, from the status's

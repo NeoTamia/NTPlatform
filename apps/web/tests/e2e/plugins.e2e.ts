@@ -213,7 +213,7 @@ test("shows the shell at once on a deep link while the list is slow", async ({ p
   await expect(page.getByText("Hello from the fixture plugin layer.")).toBeVisible();
 });
 
-test("offers both actions for a failure retried at the next start", async ({ page }) => {
+test("offers both actions for a failure retried automatically", async ({ page }) => {
   const state = await mockPluginsApi(page, [
     { id: "audit", name: "Audit", state: "failed", failure: { reason: "locked", message: "host b holds the lock" } },
   ]);
@@ -224,7 +224,7 @@ test("offers both actions for a failure retried at the next start", async ({ pag
   });
   await page.goto("/plugins");
 
-  await expect(row(page, "audit").getByTestId("plugin-state")).toHaveText("Retried at the next start");
+  await expect(row(page, "audit").getByTestId("plugin-state")).toHaveText("Retried automatically");
   await expect(row(page, "audit").getByTestId("plugin-failure")).toHaveText(
     "Another host is migrating it: host b holds the lock"
   );

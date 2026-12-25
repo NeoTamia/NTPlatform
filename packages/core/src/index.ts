@@ -12,6 +12,7 @@ export {
   type PluginManagerShape,
   type PluginState,
   type PluginStatus,
+  type RetryFailedOptions,
 } from "./manager";
 export {
   MigrationFailed,
@@ -20,3 +21,4 @@ export {
   type PluginMigrations,
   type PluginMigratorShape,
 } from "./migrator";
+export { PluginRetryLayer, retryFailedPlugins, type PluginRetryOptions } from "./retry";

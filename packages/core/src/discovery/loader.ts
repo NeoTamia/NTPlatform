@@ -601,18 +601,25 @@ export const makePluginLoader = (
             installed.set(id, rest);
           };
           for (let round = 1; round <= MIGRATION_RETRIES; round++) {
-            yield* Effect.sleep(Math.min(retryDelay * 2 ** (round - 1), MAX_RETRY_DELAY));
+            const delay = Math.min(retryDelay * 2 ** (round - 1), MAX_RETRY_DELAY);
+            yield* Effect.sleep(delay);
             if (closed || !installed.has(id)) return;
             if (target === "new") {
               // Only a plugin that still waits for those migrations: one disabled by hand stays so.
               const before = yield* Effect.option(manager.status(id));
+              if (Option.isSome(before) && before.value.state === "enabled") return settled();
               const waiting =
                 Option.isSome(before) && before.value.state === "failed" ? before.value.failure : undefined;
               if (waiting?.reason !== "locked" && waiting?.reason !== "pending") return;
               log.warn("plugin upgrade retried", { plugin: id, round });
-              const status = yield* serialized(manager.enable(id)).pipe(Effect.option);
+              // Under the manager's lock, and only if nobody (a periodic `retryFailedPlugins`, an
+              // admin) tried it again while this round waited: never twice in a row. Half the
+              // delay, since a timer may fire a little early.
+              const retried = yield* serialized(manager.retryFailed({ ids: [id], olderThan: delay / 2 }));
+              const status = yield* Effect.option(manager.status(id));
               if (Option.isNone(status)) return;
               if (status.value.state === "enabled") return settled();
+              if (retried.length === 0 && status.value.state !== "failed") return;
               const failure = status.value.state === "failed" ? status.value.failure : undefined;
               if (failure?.reason === "locked" || failure?.reason === "pending") continue;
               // It failed otherwise: `failures` says so, not the pending migrations any more.
