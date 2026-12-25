@@ -12,7 +12,7 @@ interface PluginStatus {
   };
   waitingFor?: string[];
   suspendedBy?: string;
-  versions?: { version: number; deprecated?: { since: string; sunset?: string } }[];
+  versions?: { version: number; deprecated?: { since: string; sunset?: string; link?: string } }[];
 }
 
 const api = "http://api.ntplatform.test/api/v1/plugins";
@@ -52,16 +52,33 @@ test("shows the API versions of an enabled plugin and flags a deprecated one", a
       name: "Hello",
       state: "enabled",
       versions: [
-        { version: 1, deprecated: { since: "2026-01-01T00:00:00.000Z", sunset: "2999-03-01T00:00:00.000Z" } },
-        { version: 2 },
+        {
+          version: 1,
+          deprecated: {
+            since: "2026-01-01T00:00:00.000Z",
+            sunset: "2999-03-01T00:00:00.000Z",
+            link: "https://docs.example/v1",
+          },
+        },
+        { version: 2, deprecated: { since: "2999-01-01T00:00:00.000Z" } },
+        { version: 3 },
       ],
     },
   ]);
   await page.goto("/plugins");
 
   const versions = row(page, "hello").getByTestId("plugin-versions");
-  await expect(versions.locator("[data-version]")).toHaveText(["v1 deprecated, sunset Mar 1, 2999", "v2"]);
+  await expect(versions.locator("[data-version]")).toHaveText([
+    "v1 deprecated, sunset Mar 1, 2999",
+    "v2 deprecated from Jan 1, 2999",
+    "v3",
+  ]);
   await expect(versions.locator("[data-version=v1]")).toHaveAttribute("data-status", "deprecated");
+  await expect(versions.locator("[data-version=v2]")).toHaveAttribute("data-status", "scheduled");
+  await expect(versions.getByRole("link", { name: /v1 deprecated/ })).toHaveAttribute(
+    "href",
+    "https://docs.example/v1"
+  );
 });
 
 test("enables a plugin with optimistic feedback", async ({ page }) => {

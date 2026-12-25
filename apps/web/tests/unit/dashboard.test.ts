@@ -123,8 +123,9 @@ describe("plugins page", () => {
         state: "enabled",
         versions: [
           { version: 1, deprecated: { since, sunset: "2000-01-01T00:00:00.000Z" } },
-          { version: 2, deprecated: { since, sunset: "2999-03-01T00:00:00.000Z" } },
-          { version: 3 },
+          { version: 2, deprecated: { since, sunset: "2999-03-01T00:00:00.000Z", link: "https://docs.example/v2" } },
+          { version: 3, deprecated: { since: "2999-01-01T00:00:00.000Z" } },
+          { version: 4 },
         ],
       },
       { id: "idle", name: "Idle", state: "disabled" },
@@ -135,8 +136,13 @@ describe("plugins page", () => {
     expect(badges.map(badge => [badge.attributes("data-status"), badge.text()])).toEqual([
       ["sunset", "v1 past its sunset (Jan 1, 2000)"],
       ["deprecated", "v2 deprecated, sunset Mar 1, 2999"],
-      ["live", "v3"],
+      ["scheduled", "v3 deprecated from Jan 1, 2999"],
+      ["live", "v4"],
     ]);
+    const link = wrapper.get("li[data-plugin=hello] a[data-version-link=v2]");
+    expect(link.attributes("href")).toBe("https://docs.example/v2");
+    expect(link.attributes("target")).toBe("_blank");
+    expect(wrapper.findAll("li[data-plugin=hello] a[data-version-link]")).toHaveLength(1);
     expect(wrapper.find("li[data-plugin=idle] [data-testid=plugin-versions]").exists()).toBe(false);
   });
 

@@ -100,25 +100,54 @@ export function optimisticStatus(plugin: PluginStatus, action: PluginAction): Pl
 export interface ApiVersionView {
   /** `v<N>`, the path segment clients call. */
   readonly label: string;
-  /** `sunset`: past its sunset date, the host answers 410 Gone on it. */
-  readonly status: "live" | "deprecated" | "sunset";
-  /** The label, with the deprecation and the sunset date when there is one. */
+  /**
+   * `scheduled`: deprecated from a later date, still live. `sunset`: past its sunset date, the
+   * host answers 410 Gone on it.
+   */
+  readonly status: "live" | "scheduled" | "deprecated" | "sunset";
+  /** The label, with the deprecation and its dates. */
   readonly text: string;
+  /** Where clients learn about the deprecation or the sunset: an http(s) URL only. */
+  readonly href?: string;
 }
 
-// Sunset is an instant (an HTTP-date in the `Sunset` header): its UTC day is the one clients see.
-const sunsetDate = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeZone: "UTC" });
+// Deprecation and sunset are instants (HTTP header dates): their UTC day is the one clients see.
+const day = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeZone: "UTC" });
 
-/** Describes a version the plugin mounted, at `now`: live, deprecated, or past its sunset. */
+/** Time of an ISO 8601 date, or `NaN` when it is missing or not a date. */
+const timeOf = (value: string | undefined): number => (value === undefined ? Number.NaN : Date.parse(value));
+
+/** A plugin sets the links: never render one that could run script (`javascript:`) or is relative. */
+function safeLink(value: string | undefined): string | undefined {
+  if (value === undefined || !URL.canParse(value)) return undefined;
+  const url = new URL(value);
+  return url.protocol === "https:" || url.protocol === "http:" ? url.href : undefined;
+}
+
+/** Describes a version the plugin mounted, at `now`: live, deprecated (now or later), or past its sunset. */
 export function describeApiVersion({ version, deprecated }: ApiVersion, now: Date): ApiVersionView {
   const label = `v${version}`;
   if (deprecated === undefined) return { label, status: "live", text: label };
-  const sunset = deprecated.sunset === undefined ? Number.NaN : Date.parse(deprecated.sunset);
-  if (Number.isNaN(sunset)) return { label, status: "deprecated", text: `${label} deprecated` };
-  const day = sunsetDate.format(sunset);
-  return sunset <= now.getTime()
-    ? { label, status: "sunset", text: `${label} past its sunset (${day})` }
-    : { label, status: "deprecated", text: `${label} deprecated, sunset ${day}` };
+  const since = timeOf(deprecated.since);
+  const sunset = timeOf(deprecated.sunset);
+  const link = safeLink(deprecated.link);
+  const sunsetLink = safeLink(deprecated.sunsetLink);
+  const withHref = (view: Omit<ApiVersionView, "href">, href: string | undefined): ApiVersionView =>
+    href === undefined ? view : { ...view, href };
+  if (sunset <= now.getTime()) {
+    return withHref(
+      { label, status: "sunset", text: `${label} past its sunset (${day.format(sunset)})` },
+      sunsetLink ?? link
+    );
+  }
+  const until = Number.isNaN(sunset) ? "" : `, sunset ${day.format(sunset)}`;
+  if (since > now.getTime()) {
+    return withHref(
+      { label, status: "scheduled", text: `${label} deprecated from ${day.format(since)}${until}` },
+      link ?? sunsetLink
+    );
+  }
+  return withHref({ label, status: "deprecated", text: `${label} deprecated${until}` }, link ?? sunsetLink);
 }
 
 /** Window title: the page's title then the product's, or the product's alone. */

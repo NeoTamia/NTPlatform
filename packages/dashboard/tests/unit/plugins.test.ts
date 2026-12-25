@@ -66,6 +66,32 @@ describe("plugin status", () => {
     expect(describeApiVersion({ version: 1, deprecated: { since, sunset: "soon" } }, now).text).toBe("v1 deprecated");
   });
 
+  test("tells a deprecation announced for later", () => {
+    const now = new Date("2027-01-15T12:00:00Z");
+    expect(describeApiVersion({ version: 1, deprecated: { since: "2027-02-01T00:00:00.000Z" } }, now)).toEqual({
+      label: "v1",
+      status: "scheduled",
+      text: "v1 deprecated from Feb 1, 2027",
+    });
+    const both = { since: "2027-02-01T00:00:00.000Z", sunset: "2027-06-01T00:00:00.000Z" };
+    expect(describeApiVersion({ version: 1, deprecated: both }, now).text).toBe(
+      "v1 deprecated from Feb 1, 2027, sunset Jun 1, 2027"
+    );
+  });
+
+  test("links a version to its deprecation or sunset page, over http(s) only", () => {
+    const now = new Date("2027-01-15T12:00:00Z");
+    const since = "2026-06-01T00:00:00.000Z";
+    const link = "https://docs.example/v1-deprecation";
+    const sunsetLink = "https://docs.example/v1-sunset";
+    expect(describeApiVersion({ version: 1, deprecated: { since, link, sunsetLink } }, now).href).toBe(link);
+    expect(describeApiVersion({ version: 1, deprecated: { since, sunsetLink } }, now).href).toBe(sunsetLink);
+    const gone = { since, sunset: "2027-01-01T00:00:00.000Z", link, sunsetLink };
+    expect(describeApiVersion({ version: 1, deprecated: gone }, now).href).toBe(sunsetLink);
+    for (const unsafe of ["javascript:alert(1)", "/docs/v1", "data:text/html,x"])
+      expect(describeApiVersion({ version: 1, deprecated: { since, link: unsafe } }, now)).not.toHaveProperty("href");
+  });
+
   test("labels every failure reason", () => {
     expect(failureLabel("timeout")).toBe("Startup timed out");
     expect(failureLabel("migration")).toBe("Migration failed");
