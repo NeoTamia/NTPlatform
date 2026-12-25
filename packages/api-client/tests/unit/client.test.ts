@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { createHostClient } from "../../src";
 
 // A stand-in for the host: the client is only about how requests leave and answers come back.
@@ -56,5 +56,15 @@ describe("host client", () => {
     expect(seen).toHaveLength(1);
     // A fresh signal per request: the next one is not aborted at once.
     expect((await client.api.v1.plugins.get()).error).toBeNull();
+  });
+
+  test("creates one timeout signal per request", async () => {
+    const timeout = spyOn(AbortSignal, "timeout");
+    try {
+      await createHostClient(baseURL, { timeoutMs: 1000 }).api.v1.plugins({ id: "x" }).enable.post();
+      expect(timeout).toHaveBeenCalledTimes(1);
+    } finally {
+      timeout.mockRestore();
+    }
   });
 });

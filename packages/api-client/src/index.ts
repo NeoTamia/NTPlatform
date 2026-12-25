@@ -23,9 +23,18 @@ export interface HostClientOptions {
   readonly timeoutMs?: number;
 }
 
+/** `fetch`, with a timeout. */
+const hostFetch = (timeoutMs: number | undefined) =>
+  async function fetchHost(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    // A signal per request: one created with the client would expire for every later request.
+    const timeout = timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs);
+    const signal = timeout && init?.signal ? AbortSignal.any([init.signal, timeout]) : (timeout ?? init?.signal);
+    return fetch(input, { ...init, ...(signal ? { signal } : {}) });
+  };
+
 /**
- * Client of the host at `baseURL`. Eden never retries, and it answers a request that got no
- * response (network error, timeout) with an error whose `response` is undefined.
+ * Client of the host at `baseURL`, an absolute URL. Eden never retries, and it answers a request
+ * that got no response (network error, timeout) with an error whose `response` is undefined.
  */
 export function createHostClient(baseURL: string, options: HostClientOptions = {}): HostClient {
   const { headers, timeoutMs } = options;
@@ -33,7 +42,7 @@ export function createHostClient(baseURL: string, options: HostClientOptions = {
     // The contracts carry dates as ISO 8601 strings: Eden must not turn them into `Date`s.
     parseDate: false,
     ...(headers ? { headers: { ...headers } } : {}),
-    // A signal per request: one created with the client would expire for every later request.
-    ...(timeoutMs === undefined ? {} : { onRequest: () => ({ signal: AbortSignal.timeout(timeoutMs) }) }),
+    // Eden declares Bun's `typeof fetch`, whose `preconnect` it never calls.
+    fetcher: Object.assign(hostFetch(timeoutMs), { preconnect: fetch.preconnect }),
   });
 }
