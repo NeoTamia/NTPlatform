@@ -198,6 +198,32 @@ describe("a shutdown during a slow enable", () => {
   });
 });
 
+describe("an enable waiting for the previous release of its plugin", () => {
+  test("stops waiting when the host stops, and starts nothing", () => {
+    const hanging = definePlugin({ id: "hanging", name: "Hanging", enable: Effect.addFinalizer(() => Effect.never) });
+    return onTestClock([hanging], { disableTimeout: "10 seconds", shutdownTimeout: "15 seconds" }, manager =>
+      Effect.gen(function* () {
+        yield* manager.enable("hanging");
+        // Its release outlives `disableTimeout`, and goes on in the background.
+        const disabling = yield* Effect.forkChild(manager.disable("hanging"));
+        yield* TestClock.adjust("10 seconds");
+        expect((yield* Fiber.join(disabling)).state).toBe("disabled");
+        // The next enable waits for that release again, holding the manager.
+        const enabling = yield* timed(manager.enable("hanging"));
+        yield* TestClock.adjust("1 second");
+        yield* manager.halt;
+        const stopping = yield* timed(manager.disableAll);
+        yield* TestClock.adjust("1 second");
+        expect(endedAt(enabling)).toBe(11_000);
+        expect((yield* manager.status("hanging")).state).toBe("disabled");
+        // `disableAll` still has its budget: it waits `disableTimeout` for the release, then ends.
+        yield* TestClock.adjust("20 seconds");
+        expect(endedAt(stopping)).toBe(21_000);
+      })
+    );
+  });
+});
+
 describe("after halt", () => {
   test("a queued operation starts nothing, until close", () => {
     const plugin = definePlugin({ id: "late", name: "Late" });

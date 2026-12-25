@@ -579,16 +579,20 @@ export const makePluginManager = <HostServices = never>(
 
     /**
      * Waits for the cleanups that match, in parallel and at most `disableTimeout` in total. A
-     * cleanup that outlives that wait is marked expired and never waited for again.
+     * cleanup that outlives that wait is marked expired and never waited for again. With
+     * `untilHalt`, for a plugin about to start, the wait ends as soon as a shutdown starts: the
+     * plugin will not start, and the shutdown needs the time.
      */
-    const awaitCleanups = (match: (cleanup: Cleanup) => boolean, log: Logger) =>
+    const awaitCleanups = (match: (cleanup: Cleanup) => boolean, log: Logger, until?: { readonly untilHalt: true }) =>
       Effect.gen(function* () {
         const pending = [...cleanups].filter(cleanup => !cleanup.expired && match(cleanup));
         if (pending.length === 0) return;
-        const done = yield* within(
-          Effect.forEach(pending, cleanup => Fiber.await(cleanup.fiber), { concurrency: "unbounded", discard: true }),
-          disableTimeout
-        );
+        const all = Effect.forEach(pending, cleanup => Fiber.await(cleanup.fiber), {
+          concurrency: "unbounded",
+          discard: true,
+        });
+        const done = until?.untilHalt ? yield* untilHalt(all, disableTimeout) : yield* within(all, disableTimeout);
+        if (done === HALTED) return;
         if (Option.isNone(done)) {
           for (const cleanup of pending) cleanup.expired = true;
           log.warn("an earlier release is still running in the background", {
@@ -744,7 +748,7 @@ export const makePluginManager = <HostServices = never>(
           return setState(entry, "waiting", suspendedBy === undefined ? {} : { suspendedBy });
         }
 
-        yield* awaitCleanups(cleanup => cleanup.pluginId === entry.definition.id, entry.log);
+        yield* awaitCleanups(cleanup => cleanup.pluginId === entry.definition.id, entry.log, { untilHalt: true });
         // The only wait before the migrations start: a shutdown may have begun during it.
         if (halting()) {
           op.interrupted = true;
