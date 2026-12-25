@@ -166,6 +166,20 @@ describe("periodic retry", () => {
     );
   });
 
+  test("retries again once the plugins are enabled again after a stop", async () => {
+    const { state: lock, migrator } = lockable();
+    await withRetry(migrator, manager =>
+      Effect.gen(function* () {
+        yield* manager.disableAll;
+        // Still locked: enableAll fails it again, and the retries resume.
+        yield* manager.enableAll;
+        expect(lock.runs).toBe(2);
+        yield* TestClock.adjust("30 seconds");
+        expect(lock.runs).toBe(3);
+      })
+    );
+  });
+
   test("does nothing once the manager is closed", async () => {
     const { state: lock, migrator } = lockable();
     await withRetry(migrator, manager =>
