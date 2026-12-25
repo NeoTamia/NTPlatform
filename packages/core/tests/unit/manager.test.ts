@@ -995,18 +995,18 @@ describe("third review", () => {
 
   test("a release that outlived its timeout is waited for once more, then never again", async () => {
     const plugin = definePlugin({ id: "a", name: "A", enable: Effect.addFinalizer(() => Effect.never) });
-    const { run } = await managerWith([plugin], { disableTimeout: "30 millis" });
+    const { run } = await managerWith([plugin], { disableTimeout: "100 millis" });
     await run(m => m.enable("a"));
     await run(m => m.disable("a"));
-    // The next enable waits for the hanging release once (30ms)...
+    // The next enable waits for the hanging release once (100ms)...
     let started = performance.now();
     await run(m => m.enable("a"));
-    expect(performance.now() - started).toBeGreaterThanOrEqual(25);
+    expect(performance.now() - started).toBeGreaterThanOrEqual(90);
     await run(m => m.disable("a"));
-    // ...then only for the new hanging release, never again for the first one.
+    // ...then only for the new hanging release, never again for the first one (twice would be 200ms).
     started = performance.now();
     await run(m => m.enable("a"));
-    expect(performance.now() - started).toBeLessThan(55);
+    expect(performance.now() - started).toBeLessThan(190);
   });
 
   test("register rejects a value that is not a definition", async () => {
