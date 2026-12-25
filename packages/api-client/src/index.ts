@@ -9,7 +9,8 @@
  * would install a second Elysia whose types no longer match the host's.
  *
  * The public types are built from `elysia` and `@neotamia/ntplatform-http`, hence peer
- * dependencies: the workspace that hosts the API provides both, resolved against TypeScript 7.
+ * dependencies. In this monorepo they resolve through this package's devDependencies, against
+ * TypeScript 7: a consumer such as the dashboard does not declare them.
  *
  * @module
  */
