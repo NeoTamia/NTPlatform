@@ -17,13 +17,16 @@
   const router = useRouter();
   const { can } = useAbility<AppAbility>();
   const { plugins, loaded, problem, refreshing, pending, load, ensureLoaded, run } = usePlugins();
+  const { failures: loadFailures, load: loadFailuresList } = usePluginLoadFailures();
 
   const canRead = computed(() => can("read", "Plugin"));
   // The rights may arrive after the page mounts (an ability source that loads them, a sign-in).
   watch(
     canRead,
     allowed => {
-      if (allowed) void ensureLoaded();
+      if (!allowed) return;
+      void ensureLoaded();
+      void loadFailuresList();
     },
     { immediate: true }
   );
@@ -31,6 +34,10 @@
   onMounted(() => {
     if (canRead.value && loaded.value) void load({ silent: true });
   });
+  const refresh = () => {
+    void load();
+    void loadFailuresList();
+  };
 
   // `subject()` tags its argument, so it gets a copy rather than the reactive row.
   const allowed = (plugin: PluginStatus, action: PluginAction) => can(action, subject("Plugin", { ...plugin }));
@@ -60,7 +67,7 @@
         variant="ghost"
         icon="i-lucide-refresh-cw"
         :loading="refreshing"
-        @click="load()"
+        @click="refresh()"
       >
         Refresh
       </UButton>
@@ -82,7 +89,7 @@
       icon="i-lucide-circle-alert"
       :title="problem.title"
       :description="describeProblem(problem)"
-      :actions="[{ label: 'Retry', color: 'neutral', variant: 'outline', onClick: () => load() }]"
+      :actions="[{ label: 'Retry', color: 'neutral', variant: 'outline', onClick: refresh }]"
     />
 
     <div v-else-if="!loaded" class="flex flex-col gap-3" role="status" aria-label="Loading plugins">
@@ -160,5 +167,7 @@
         </UCard>
       </li>
     </ul>
+
+    <PluginLoadFailures v-if="canRead && loaded && loadFailures.length" :failures="loadFailures" />
   </div>
 </template>

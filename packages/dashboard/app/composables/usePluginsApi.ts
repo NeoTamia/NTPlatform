@@ -1,6 +1,13 @@
 import { createHostClient } from "@neotamia/ntplatform-api-client";
 import { absoluteBaseURL, adminRequestHeaders } from "../utils/admin";
-import { isPluginStatus, isPluginStatusList, type PluginAction, type PluginStatus } from "../utils/plugins";
+import {
+  isPluginLoadFailureList,
+  isPluginStatus,
+  isPluginStatusList,
+  type PluginAction,
+  type PluginLoadFailure,
+  type PluginStatus,
+} from "../utils/plugins";
 import { ApiProblem, failedRequestProblem, invalidResponseProblem, toProblem } from "../utils/problem";
 
 /** Typed client for the plugin admin API. Every failure is thrown as an `ApiProblem`. */
@@ -9,6 +16,8 @@ export interface PluginsApi {
   get(id: string): Promise<PluginStatus>;
   /** Resolves with the new status; a failed enable resolves with `state: "failed"`. */
   run(id: string, action: PluginAction): Promise<PluginStatus>;
+  /** The packages the host could not load: they never became plugins, so `list` does not show them. */
+  loadFailures(): Promise<readonly PluginLoadFailure[]>;
 }
 
 /** A request the API does not answer within this delay fails, instead of leaving the page waiting. */
@@ -55,5 +64,6 @@ export function usePluginsApi(): PluginsApi {
     list: () => answerOf(plugins.get(), isPluginStatusList),
     get: id => answerOf(plugins({ id }).get(), isPluginStatus),
     run: (id, action) => answerOf(plugins({ id })[action].post(), isPluginStatus),
+    loadFailures: () => answerOf(client.api.v1["plugin-load-failures"].get(), isPluginLoadFailureList),
   };
 }

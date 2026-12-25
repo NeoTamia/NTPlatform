@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { flushPromises, type VueWrapper } from "@vue/test-utils";
 import { mountSuspended } from "@nuxt/test-utils/runtime";
 import { DashboardPage, NuxtLayout, UApp } from "#components";
@@ -15,11 +15,17 @@ class Failure {
   ) {}
 }
 
-const { fetchMock } = vi.hoisted(() => ({
+const { fetchMock, failuresMock } = vi.hoisted(() => ({
   fetchMock: vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(),
+  // The packages the host could not load: a request of their own, kept out of `fetchMock`, so that
+  // the tests of the plugin list count only its requests.
+  failuresMock: vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(),
 }));
+const loadFailuresPath = "/api/v1/plugin-load-failures";
 // The Eden client calls the global `fetch` at each request.
-vi.stubGlobal("fetch", fetchMock);
+vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+  (new URL(url).pathname === loadFailuresPath ? failuresMock : fetchMock)(url, init)
+);
 
 /** The response the API sends for a handler's answer, or the rejection of a request it never answers. */
 const respond = async (answer: Promise<unknown>): Promise<Response> => {
@@ -40,6 +46,9 @@ const respond = async (answer: Promise<unknown>): Promise<Response> => {
 /** Routes the mocked `fetch` calls to a handler that sees the path and the method. */
 const api = (handler: Handler) =>
   fetchMock.mockImplementation((url, init) => respond(handler(new URL(url).pathname, init?.method ?? "GET")));
+
+/** What the host answers for the packages it could not load: none by default. */
+const loadFailures = (answer: () => Promise<unknown>) => failuresMock.mockImplementation(() => respond(answer()));
 
 /** The requests sent so far, as `METHOD /path`. */
 const requests = () => fetchMock.mock.calls.map(([url, init]) => `${init?.method ?? "GET"} ${new URL(url).pathname}`);
@@ -85,9 +94,14 @@ const stateOf = (wrapper: VueWrapper, id: string) =>
 const button = (wrapper: VueWrapper, label: string) => wrapper.get(`button[aria-label='${label}']`);
 const toasts = () => document.body.textContent ?? "";
 
+beforeEach(() => {
+  loadFailures(async () => []);
+});
+
 afterEach(() => {
   for (const wrapper of mounted.splice(0)) wrapper.unmount();
   fetchMock.mockReset();
+  failuresMock.mockReset();
   useToast().clear();
   // Only the dashboard state: Nuxt UI keeps its toasts in useState too.
   clearNuxtState(key => key.startsWith("ntplatform:"));
@@ -286,6 +300,104 @@ describe("plugins page", () => {
 
     expect(stateOf(wrapper, "idle")).toBe("Enabled");
     expect(toasts()).toContain("Could not refresh the plugins");
+  });
+});
+
+const section = (wrapper: VueWrapper) => wrapper.find("[data-testid=plugin-load-failures]");
+
+describe("packages not loaded", () => {
+  const failures = [
+    {
+      source: "directory",
+      package: "@acme/broken",
+      error: "InvalidManifest",
+      message: "Invalid plugin package: package.json is missing or is not valid JSON",
+      since: "2026-11-30T08:00:00.000Z",
+    },
+    {
+      source: "directory",
+      package: "stranger",
+      pluginId: "stranger",
+      error: "NotAllowed",
+      message: 'Plugin "stranger" is not on the allowlist: its code was not run',
+      since: "2026-12-01T10:00:00.000Z",
+    },
+  ];
+
+  test("lists the packages the host could not load, under the plugins", async () => {
+    api(async () => plugins);
+    loadFailures(async () => failures);
+    const wrapper = await mountRoute("/plugins");
+
+    expect(failuresMock).toHaveBeenCalledTimes(1);
+    const rows = section(wrapper).findAll("li[data-package]");
+    expect(rows.map(row => row.attributes("data-package"))).toEqual(["@acme/broken", "stranger"]);
+    expect(rows.map(row => row.get("[data-testid=plugin-load-error]").text())).toEqual([
+      "Invalid manifest",
+      "Not on the allowlist",
+    ]);
+    expect(rows[1]?.get("[data-testid=plugin-load-message]").text()).toBe(
+      'Plugin "stranger" is not on the allowlist: its code was not run'
+    );
+    expect(rows[1]?.get("time").attributes("datetime")).toBe("2026-12-01T10:00:00.000Z");
+    expect(rows[0]?.text()).toContain("Plugins directory");
+  });
+
+  test("shows them even when no plugin loaded", async () => {
+    api(async () => []);
+    loadFailures(async () => failures);
+    const wrapper = await mountRoute("/plugins");
+    expect(wrapper.text()).toContain("No plugin installed");
+    expect(section(wrapper).findAll("li[data-package]")).toHaveLength(2);
+  });
+
+  test("shows nothing when every package loaded", async () => {
+    api(async () => plugins);
+    const wrapper = await mountRoute("/plugins");
+    expect(failuresMock).toHaveBeenCalledTimes(1);
+    expect(section(wrapper).exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("Packages not loaded");
+  });
+
+  test("shows nothing, and no error, when the host cannot answer them", async () => {
+    const answers = [
+      // A host older than the route.
+      () => Promise.reject(new Failure(404, { type: "about:blank", title: "Not Found", status: 404 })),
+      () => Promise.reject(forbidden),
+      () => Promise.reject(unreachable),
+      // Another version of the contract.
+      async () => [{ ...failures[0], error: "SomethingNew" }],
+    ];
+    for (const answer of answers) {
+      api(async () => plugins);
+      loadFailures(answer);
+      // oxlint-disable-next-line no-await-in-loop -- one page at a time, each with its own answer
+      const wrapper = await mountRoute("/plugins");
+      expect(section(wrapper).exists()).toBe(false);
+      expect(wrapper.findAll("li[data-plugin]")).toHaveLength(plugins.length);
+      expect(toasts()).not.toContain("Not Found");
+      wrapper.unmount();
+      mounted.splice(mounted.indexOf(wrapper), 1);
+      clearNuxtState(key => key.startsWith("ntplatform:"));
+    }
+  });
+
+  test("reloads them with the plugins on Refresh, and drops the ones fixed since", async () => {
+    api(async () => plugins);
+    loadFailures(async () => failures);
+    const wrapper = await mountRoute("/plugins");
+    expect(section(wrapper).findAll("li[data-package]")).toHaveLength(2);
+
+    loadFailures(async () => failures.slice(1));
+    const refresh = wrapper.findAll("button").find(candidate => candidate.text() === "Refresh");
+    await refresh?.trigger("click");
+    await flushPromises();
+    expect(failuresMock).toHaveBeenCalledTimes(2);
+    expect(
+      section(wrapper)
+        .findAll("li[data-package]")
+        .map(row => row.attributes("data-package"))
+    ).toEqual(["stranger"]);
   });
 });
 

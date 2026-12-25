@@ -1,0 +1,48 @@
+<script setup lang="ts">
+  import { loadErrorLabel, type PluginLoadFailure } from "../utils/plugins";
+
+  defineProps<{ failures: readonly PluginLoadFailure[] }>();
+
+  // The host's clock wrote the date: shown in the reader's time zone, as a moment of their day.
+  const moment = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" });
+  const sinceOf = (failure: PluginLoadFailure) => {
+    const time = Date.parse(failure.since);
+    return Number.isNaN(time) ? undefined : moment.format(time);
+  };
+  const sourceOf = ({ source }: PluginLoadFailure) =>
+    source === "directory" ? "Plugins directory" : source === "dependency" ? "Host dependency" : "Installed by path";
+</script>
+
+<template>
+  <section class="flex flex-col gap-2" aria-labelledby="plugin-load-failures-title" data-testid="plugin-load-failures">
+    <div class="flex flex-col gap-0.5">
+      <h2 id="plugin-load-failures-title" class="text-sm font-medium text-highlighted">Packages not loaded</h2>
+      <p class="text-xs text-muted">These packages were found on the host but did not become plugins.</p>
+    </div>
+    <ul class="flex flex-col divide-y divide-default rounded-md border border-default" aria-label="Packages not loaded">
+      <li
+        v-for="failure in failures"
+        :key="`${failure.source}:${failure.package}`"
+        class="flex flex-col gap-1 px-4 py-3"
+        :data-package="failure.package"
+      >
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="font-mono text-sm text-highlighted break-all">{{ failure.package }}</span>
+          <UBadge color="error" variant="subtle" data-testid="plugin-load-error">
+            {{ loadErrorLabel(failure.error) }}
+          </UBadge>
+        </div>
+        <p class="text-sm break-words text-toned" data-testid="plugin-load-message">{{ failure.message }}</p>
+        <p class="text-xs text-muted">
+          <span>{{ sourceOf(failure) }}</span>
+          <template v-if="failure.pluginId && failure.pluginId !== failure.package">
+            · declares <span class="font-mono">{{ failure.pluginId }}</span>
+          </template>
+          <template v-if="sinceOf(failure)">
+            · failing since <time :datetime="failure.since">{{ sinceOf(failure) }}</time>
+          </template>
+        </p>
+      </li>
+    </ul>
+  </section>
+</template>
