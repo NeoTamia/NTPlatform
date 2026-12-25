@@ -1,3 +1,4 @@
+export { KNOWN_ERROR_NAMES, UNKNOWN_ERROR_TYPE, errorType } from "./error-type";
 export {
   DuplicatePlugin,
   InvalidPlugin,

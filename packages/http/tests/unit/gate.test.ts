@@ -435,11 +435,11 @@ describe("forwarding", () => {
     ]);
     expect(broken).toMatchObject({
       state: "failed",
-      failure: { message: "v1: `deprecated.since` is not a valid date" },
+      failure: { reason: "error", errorType: "RangeError" },
     });
     expect(early).toMatchObject({
       state: "failed",
-      failure: { message: "v1: `deprecated.sunset` is before `deprecated.since`" },
+      failure: { reason: "error", errorType: "RangeError" },
     });
     const list = await host.request("/api/v1/plugins", { headers: admin });
     expect(list.status).toBe(200);
@@ -497,7 +497,11 @@ describe("forwarding", () => {
     const status = await manager(m => m.enable("demo"));
     expect(status).toMatchObject({
       state: "failed",
-      failure: { reason: "error", message: '"demo" already mounted v1' },
+      failure: {
+        reason: "error",
+        message: "enable failed (VersionAlreadyMounted)",
+        errorType: "VersionAlreadyMounted",
+      },
     });
   });
 

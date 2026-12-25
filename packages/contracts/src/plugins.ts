@@ -32,7 +32,20 @@ export const FailureReasonSchema = Schema.Literals([
   "pending",
 ]);
 
-export const PluginFailureSchema = Schema.Struct({ reason: FailureReasonSchema, message: Schema.String });
+export const PluginFailureSchema = Schema.Struct({
+  reason: FailureReasonSchema,
+  /**
+   * What happened, as the host words it from the reason: never the text of what the plugin's code
+   * threw, which may carry a path, a secret or user data.
+   */
+  message: Schema.String,
+  /**
+   * The type of what the plugin's code failed with, when it failed with an error (`error`,
+   * `migration`): the tag of a tagged error, the class of a standard one, otherwise `Error` or
+   * `UnknownError`. Never the plugin's message.
+   */
+  errorType: Schema.optionalKey(Schema.String),
+});
 
 /** A deprecated API version, as dates in ISO 8601. */
 export const ApiDeprecationSchema = Schema.Struct({

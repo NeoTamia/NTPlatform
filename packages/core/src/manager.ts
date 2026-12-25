@@ -50,6 +50,7 @@ import {
   Semaphore,
   Tracer,
 } from "effect";
+import { errorType } from "./error-type";
 import { MigrationLocked, PluginMigrator } from "./migrator";
 
 export type PluginState = "registered" | "migrating" | "enabling" | "enabled" | "waiting" | "disabled" | "failed";
@@ -90,7 +91,16 @@ export const RETRYABLE: ReadonlySet<FailureReason> = new Set(["interrupted", "lo
 
 export interface PluginFailure {
   readonly reason: FailureReason;
+  /**
+   * What happened, as the host words it: never the text of what the plugin threw, which may carry
+   * a path, a secret or user data. A plugin that wants to explain a failure logs it itself.
+   */
   readonly message: string;
+  /**
+   * The type of what the plugin's code failed with (see {@link errorType}), when it failed with an
+   * error: `enable`'s for `error`, the migrator's for `migration`.
+   */
+  readonly errorType?: string;
 }
 
 export interface PluginStatus {
@@ -140,6 +150,10 @@ export class ServiceConflict extends Data.TaggedError("ServiceConflict")<{
  */
 export class ReplaceFailed extends Data.TaggedError("ReplaceFailed")<{
   readonly id: string;
+  /**
+   * The host's own text: the new version's failure message (never what its code threw, see
+   * {@link PluginFailure.message}), or the services it waits for.
+   */
   readonly reason: string;
   readonly restored: boolean;
   /**
@@ -149,6 +163,8 @@ export class ReplaceFailed extends Data.TaggedError("ReplaceFailed")<{
   readonly current: "previous" | "new";
   /** Why the new version failed, when it failed rather than waited for a service. */
   readonly failure?: FailureReason;
+  /** The type of what the new version's code failed with, as {@link PluginFailure.errorType}. */
+  readonly errorType?: string;
 }> {
   override get message(): string {
     const outcome =
@@ -518,10 +534,11 @@ export const makePluginManager = <HostServices = never>(
       Object.assign(entry, details);
     };
 
-    const fail = (entry: Entry, reason: FailureReason, message: string) => {
-      setState(entry, "failed", { failure: { reason, message } });
+    /** `message` is the host's own text; the plugin's error only shows through its `type`. */
+    const fail = (entry: Entry, reason: FailureReason, message: string, type?: string) => {
+      setState(entry, "failed", { failure: { reason, message, ...(type === undefined ? {} : { errorType: type }) } });
       entry.failedAt = elapsedMillis();
-      entry.log.error("plugin failed", { reason, error: message });
+      entry.log.error("plugin failed", { reason, detail: message, ...(type === undefined ? {} : { errorType: type }) });
     };
 
     /**
@@ -633,7 +650,7 @@ export const makePluginManager = <HostServices = never>(
             timeout: Duration.format(disableTimeout),
           });
         } else if (Exit.isFailure(outcome.value)) {
-          entry.log.error("plugin release failed", { error: describe(Cause.squash(outcome.value.cause)) });
+          entry.log.error("plugin release failed", { errorType: errorType(Cause.squash(outcome.value.cause)) });
         }
       });
 
@@ -665,7 +682,7 @@ export const makePluginManager = <HostServices = never>(
               else if (Cause.hasInterruptsOnly(exit.cause)) entry.log.info("plugin migrations cancelled");
               else {
                 entry.log.error("plugin migrations failed in the background", {
-                  error: describe(Cause.squash(exit.cause)),
+                  errorType: errorType(Cause.squash(exit.cause)),
                 });
               }
             })
@@ -710,7 +727,14 @@ export const makePluginManager = <HostServices = never>(
       if (error instanceof MigrationLocked) {
         fail(entry, "locked", `${error.message} after ${Duration.format(error.waited)}; it is retried later`);
       } else {
-        fail(entry, "migration", describe(error));
+        const type = errorType(error);
+        // The migrator's own error says nothing more than the reason; another one is a defect.
+        fail(
+          entry,
+          "migration",
+          type === "MigrationFailed" ? "migrations failed" : `migrations failed (${type})`,
+          type
+        );
       }
       return false;
     };
@@ -805,7 +829,8 @@ export const makePluginManager = <HostServices = never>(
         const exit = outcome.value.value;
         if (Exit.isFailure(exit)) {
           yield* release(entry, scope, exit);
-          return fail(entry, "error", describe(Cause.squash(exit.cause)));
+          const type = errorType(Cause.squash(exit.cause));
+          return fail(entry, "error", `enable failed (${type})`, type);
         }
         const value = exit.value;
         if (value !== undefined && !Context.isContext(value)) {
@@ -1047,7 +1072,7 @@ export const makePluginManager = <HostServices = never>(
                 reason,
                 restored: false,
                 current: "new",
-                ...(entry.failure ? { failure: entry.failure.reason } : {}),
+                ...failureOf(entry.failure),
               });
             }
             if (entry.state !== "enabled") {
@@ -1057,7 +1082,7 @@ export const makePluginManager = <HostServices = never>(
                       .map(key => `"${key}"`)
                       .join(", ")}`
                   : (entry.failure?.message ?? "it failed");
-              const failure = entry.state === "failed" && entry.failure ? { failure: entry.failure.reason } : {};
+              const failure = entry.state === "failed" ? failureOf(entry.failure) : {};
               /**
                * The host stops: nothing restarts. The new version stays once its migrations
                * started, since they may have committed before their cancellation took effect
@@ -1068,7 +1093,7 @@ export const makePluginManager = <HostServices = never>(
                 const current = op.migrated ? "new" : "previous";
                 if (current === "previous") entry.definition = previous;
                 if (entry.state !== "failed") fail(entry, "interrupted", "the host stopped during the upgrade");
-                const stoppedBy = entry.failure ? { failure: entry.failure.reason } : {};
+                const stoppedBy = failureOf(entry.failure);
                 return new ReplaceFailed({ id, reason, restored: false, current, ...stoppedBy });
               };
               if (halting()) return yield* stoppedDuringUpgrade();
@@ -1212,31 +1237,15 @@ export const makePluginManager = <HostServices = never>(
     };
   });
 
+/** The fields of a `ReplaceFailed` that describe the new version's failure. */
+function failureOf(failure: PluginFailure | undefined): { failure?: FailureReason; errorType?: string } {
+  if (failure === undefined) return {};
+  return { failure: failure.reason, ...(failure.errorType === undefined ? {} : { errorType: failure.errorType }) };
+}
+
 /** Membership, not `Context.getOption`, which also finds `Context.Reference` defaults. */
 function holds(context: Context.Context<never>, key: string): boolean {
   return context.mapUnsafe.has(key);
-}
-
-/** Message of an error and of its causes. */
-function describe(error: unknown): string {
-  const messages: string[] = [];
-  const seen = new Set<unknown>();
-  for (let current: unknown = error; current !== undefined && current !== null && !seen.has(current);) {
-    seen.add(current);
-    const message = current instanceof Error ? current.message || current.name : stringify(current);
-    if (message) messages.push(message);
-    current = current instanceof Error ? current.cause : undefined;
-  }
-  return messages.length > 0 ? messages.join(": ") : "unknown error";
-}
-
-function stringify(value: unknown): string {
-  if (typeof value !== "object") return String(value);
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return Object.prototype.toString.call(value);
-  }
 }
 
 function consoleLogger(pluginId: string): Logger {

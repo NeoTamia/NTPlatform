@@ -132,7 +132,8 @@ describe("plugin migrations", () => {
       id: "broken",
       name: "Broken",
       state: "failed",
-      failure: { reason: "migration", message: 'migrations failed: type "no_such_type" does not exist' },
+      // What the database answered may quote the plugin's SQL: only the error's type is shown.
+      failure: { reason: "migration", message: "migrations failed", errorType: "MigrationFailed" },
     });
     // The pending migrations run in one transaction: the schema it created was rolled back. Its
     // empty migrations table stays, as Drizzle creates it before that transaction.
@@ -403,7 +404,7 @@ describe("plugin upgrades", () => {
     const manager = await managerWith([databasePlugin("notes")]);
     await Effect.runPromise(manager.enable("notes"));
     const error = await Effect.runPromise(Effect.flip(manager.replace("notes", notesV2(true))));
-    expect(error).toMatchObject({ _tag: "ReplaceFailed", reason: "v2 cannot start", restored: true });
+    expect(error).toMatchObject({ _tag: "ReplaceFailed", reason: "enable failed (Error)", restored: true });
     // Migrations are forward only: the previous version must, and does, run on the new schema.
     expect(await Effect.runPromise(manager.status("notes"))).toMatchObject({ name: "notes", state: "enabled" });
     expect(await appliedMigrations("plugin_notes")).toHaveLength(2);
