@@ -228,6 +228,19 @@ describe("lifecycle", () => {
     expect(await state("a")).toBe("enabled");
   });
 
+  test("status returns the same failure until the next one, which is a new object", async () => {
+    const plugin = definePlugin({ id: "a", name: "A", enable: Effect.fail(new Error("boom")) });
+    const { run } = await managerWith([plugin]);
+    await run(m => m.enable("a"));
+    const first = (await run(m => m.status("a"))).failure;
+    expect(first).toBeDefined();
+    expect((await run(m => m.status("a"))).failure).toBe(first);
+    await run(m => m.enable("a"));
+    const second = (await run(m => m.status("a"))).failure;
+    expect(second).toEqual(first);
+    expect(second).not.toBe(first);
+  });
+
   test("operations on an unknown plugin fail with UnknownPlugin", async () => {
     const { run } = await managerWith([]);
     const error = await run(m => Effect.flip(m.enable("missing")));

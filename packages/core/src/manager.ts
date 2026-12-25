@@ -232,6 +232,11 @@ export interface RetryFailedOptions {
 
 export interface PluginManagerShape {
   readonly list: Effect.Effect<readonly PluginStatus[]>;
+  /**
+   * The plugin's status. Its `failure` is the manager's own object, returned as is until the
+   * plugin changes state, and each failure is a new one: a caller tells one failure from the next
+   * by identity (the plugin loader does, to see that the plugin was started meanwhile).
+   */
   readonly status: (id: string) => Effect.Effect<PluginStatus, UnknownPlugin>;
   /** Adds a plugin in the `registered` state. */
   readonly register: (

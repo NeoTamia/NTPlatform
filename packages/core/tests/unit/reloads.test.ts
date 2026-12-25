@@ -982,6 +982,42 @@ setInterval(() => {
     expect(Reflect.get(globalThis, imports)).toBe(3);
   });
 
+  test("a baseline from an earlier failure does not judge a failure since", async () => {
+    const imports = "genImports";
+    const fails = "genFails";
+    Reflect.set(globalThis, fails, true);
+    await pluginPackage(join(paths.plugins, "gen"), "gen", {
+      // Each import creates its own generated module; each failed start rewrites it.
+      prelude: `${counter(imports)}
+import { writeFileSync } from "node:fs";
+const generated = new URL("../gen-" + Reflect.get(globalThis, "${imports}") + ".ts", import.meta.url);
+writeFileSync(generated, "export const g = 0;");`,
+      body: `if (Reflect.get(globalThis, "${fails}")) {
+      writeFileSync(generated, "export const g = " + Date.now() + ";");
+      throw new Error("not now");
+    }`,
+    });
+    const { run, state, watch } = await setup({ retryDelay: "50 millis" });
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    await watch();
+    // The loader retries it, the start fails again: a baseline is taken after that failure.
+    await codeFile("gen", "one");
+    await eventually(() => Reflect.get(globalThis, imports) === 2);
+    await Bun.sleep(300);
+    expect(Reflect.get(globalThis, imports)).toBe(2);
+    // An admin starts it, then it fails again outside the loader, rewriting its generated module.
+    Reflect.set(globalThis, fails, false);
+    await run((_, manager) => manager.enable("gen"));
+    Reflect.set(globalThis, fails, true);
+    await run((_, manager) => manager.disable("gen"));
+    await run((_, manager) => manager.enable("gen"));
+    expect(await state("gen")).toBe("failed");
+    // That module is what this version's import created: not a fix.
+    await Bun.sleep(600);
+    expect(Reflect.get(globalThis, imports)).toBe(2);
+  });
+
   test("a plugin disabled by hand is not started by a fix", async () => {
     await lazyBroken("lazy");
     const { run, state, watch } = await setup();
