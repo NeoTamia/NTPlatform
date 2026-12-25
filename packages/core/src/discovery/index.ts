@@ -8,6 +8,7 @@
 export {
   FileSystemError,
   ImportFailed,
+  ImportTimeout,
   InvalidManifest,
   InvalidPluginExport,
   NotAllowed,
@@ -23,6 +24,7 @@ export {
   type PluginAllowlist,
   type PluginLoaderOptions,
   type PluginLoaderShape,
+  type RecordedLoadFailure,
   type UpgradeError,
 } from "./loader";
 export {

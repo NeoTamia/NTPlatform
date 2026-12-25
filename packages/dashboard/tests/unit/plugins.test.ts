@@ -2,9 +2,11 @@ import { describe, expect, test } from "bun:test";
 import {
   describeApiVersion,
   failureLabel,
+  isPluginLoadFailureList,
   isPluginStatus,
   isPluginStatusList,
   isPluginTransient,
+  loadErrorLabel,
   optimisticStatus,
   pluginActionFor,
   pluginActionsFor,
@@ -15,6 +17,35 @@ import {
 } from "../../app/utils/plugins";
 
 const status = (state: PluginState, failure?: PluginFailure) => ({ id: "x", name: "X", state, failure });
+
+describe("packages not loaded", () => {
+  const refused = {
+    source: "directory",
+    package: "stranger",
+    pluginId: "stranger",
+    error: "NotAllowed",
+    installed: false,
+    message: "not on the allowlist",
+    since: "2026-12-01T10:00:00.000Z",
+  };
+
+  test("accepts the admin API's shape, and rejects anything else", () => {
+    expect(isPluginLoadFailureList([refused, { ...refused, pluginId: undefined }])).toBe(false);
+    const { pluginId: _, ...withoutId } = refused;
+    expect(isPluginLoadFailureList([refused, { ...withoutId, error: "InvalidManifest" }])).toBe(true);
+    expect(isPluginLoadFailureList([])).toBe(true);
+    expect(isPluginLoadFailureList(refused)).toBe(false);
+    expect(isPluginLoadFailureList([{ ...refused, error: "Oops" }])).toBe(false);
+    expect(isPluginLoadFailureList([{ ...refused, source: "/srv/plugins" }])).toBe(false);
+  });
+
+  test("labels each error", () => {
+    expect(loadErrorLabel("NotAllowed")).toBe("Not on the allowlist");
+    expect(loadErrorLabel("InvalidManifest")).toBe("Invalid manifest");
+    expect(loadErrorLabel("ImportFailed")).toBe("Import failed");
+    expect(loadErrorLabel("ReplaceFailed")).toBe("Upgrade failed");
+  });
+});
 
 describe("plugin status", () => {
   test("accepts the admin API's status shape", () => {

@@ -3,6 +3,7 @@ import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { FileSystemError } from "@neotamia/ntplatform-core/discovery";
 import { Effect } from "effect";
+import { TestClock } from "effect/testing";
 import {
   manifest,
   paths,
@@ -132,6 +133,40 @@ describe("discovery", () => {
     expect(line?.data).toMatchObject({ error: "ImportFailed", cause: "TypeError" });
     expect(JSON.stringify(logs)).not.toContain("secret detail");
   });
+
+  test("dates a failure with the Clock, from its first occurrence until the package fails another way (error or message)", async () => {
+    const path = join(paths.plugins, "flaky");
+    await writePackage(path, { "package.json": manifest("flaky"), "src/plugin.ts": "throw new Error();" });
+    const { run } = await setup();
+    const dates = await run(loader =>
+      Effect.gen(function* () {
+        const sinceNow = () =>
+          Effect.map(loader.failures, ([failure]) => [failure?.error.name, failure?.since.getTime()]);
+        yield* loader.discover;
+        const first = yield* sinceNow();
+        yield* TestClock.adjust("1 minute");
+        yield* loader.discover;
+        const again = yield* sinceNow();
+        yield* Effect.promise(() => writePackage(path, { "package.json": "{" }));
+        yield* TestClock.adjust("1 minute");
+        yield* loader.discover;
+        const other = yield* sinceNow();
+        // Another reason for the same error: the package fails another way.
+        yield* Effect.promise(() =>
+          writePackage(path, { "package.json": manifest("flaky", { plugin: "./src/missing.ts" }) })
+        );
+        yield* TestClock.adjust("1 minute");
+        yield* loader.discover;
+        return [first, again, other, yield* sinceNow()];
+      }).pipe(Effect.provide(TestClock.layer()))
+    );
+    expect(dates).toEqual([
+      ["ImportFailed", 0],
+      ["ImportFailed", 0],
+      ["InvalidManifest", 120_000],
+      ["InvalidManifest", 180_000],
+    ]);
+  });
 });
 
 test("files at the root and a scope that cannot be read do not stop the discovery", async () => {
@@ -156,6 +191,57 @@ test("files at the root and a scope that cannot be read do not stop the discover
   const report = await run(loader => loader.discover);
   expect(report.installed.map(status => status.id).toSorted()).toEqual(["good", "scoped"]);
   expect(report.failed.map(({ path, error }) => [path, error.name])).toEqual([[locked, "FileSystemError"]]);
+});
+
+describe("failures that no longer apply", () => {
+  test("a package that failed and now declares only a dashboard leaves the failures", async () => {
+    const path = join(paths.plugins, "pages");
+    await writePackage(path, { "package.json": manifest("pages"), "src/plugin.ts": "throw new Error();" });
+    const { run } = await setup();
+    await run(loader => loader.discover);
+    expect((await run(loader => loader.failures)).map(({ error }) => error.name)).toEqual(["ImportFailed"]);
+
+    await writePackage(path, {
+      "package.json": JSON.stringify({ name: "pages", ntplatform: { id: "pages", dashboard: "./dashboard" } }),
+    });
+    await run(loader => loader.discover);
+    expect(await run(loader => loader.failures)).toEqual([]);
+  });
+
+  test("a scope, or the directory, that can be read again leaves the failures", async () => {
+    const { plugins } = paths;
+    await pluginPackage(join(plugins, "@open", "scoped"));
+    const scope = join(plugins, "@open");
+    const locked = new Set([scope]);
+    const { run } = await setup(
+      {},
+      {
+        files: bun => ({
+          ...bun,
+          readDirectory: path =>
+            locked.has(path) ? Effect.fail(new FileSystemError({ path, cause: "EACCES" })) : bun.readDirectory(path),
+        }),
+      }
+    );
+    const failed = async () => (await run(loader => loader.failures)).map(({ path }) => path);
+    await run(loader => loader.discover);
+    expect(await failed()).toEqual([scope]);
+    const [first] = await run(loader => loader.failures);
+    // Still locked: the failure stays, with its date.
+    await Bun.sleep(5);
+    await run(loader => loader.discover);
+    expect((await run(loader => loader.failures))[0]?.since).toEqual(first?.since ?? new Date(Number.NaN));
+    locked.delete(scope);
+    await run(loader => loader.discover);
+    expect(await failed()).toEqual([]);
+
+    locked.add(plugins);
+    await run(loader => loader.discover);
+    expect(await failed()).toEqual([plugins]);
+    locked.delete(plugins);
+    await run(loader => loader.discover);
+    expect(await failed()).toEqual([]);
+  });
 });
 
 describe("allowlist", () => {

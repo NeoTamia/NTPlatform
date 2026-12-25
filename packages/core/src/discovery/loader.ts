@@ -49,7 +49,7 @@
  *
  * @module
  */
-import { join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import type { Logger, PluginDefinition } from "@neotamia/ntplatform-sdk";
 import { declaresPlugin, decodePluginPackage } from "@neotamia/ntplatform-sdk/manifest";
 import {
@@ -160,6 +160,16 @@ export interface LoadFailure {
   readonly error: InstallError | UpgradeError | FileSystemError;
 }
 
+/** A failure as `failures` keeps it. */
+export interface RecordedLoadFailure extends LoadFailure {
+  /**
+   * When the package started failing this way: a retry that fails with the same error and message
+   * keeps it (for a failed upgrade, the same outcome: its reason is the plugin's own text). The
+   * loader keeps it in memory only, so a restart dates the failure again.
+   */
+  readonly since: Date;
+}
+
 export interface DiscoveryReport {
   /** Plugins registered by this discovery, in the `registered` state. */
   readonly installed: readonly PluginStatus[];
@@ -184,7 +194,7 @@ export interface PluginLoaderShape {
   readonly uninstall: (id: string) => Effect.Effect<void, UnknownPlugin>;
   readonly packages: Effect.Effect<readonly InstalledPackage[]>;
   /** The last failure of each package path that failed and has not loaded since. */
-  readonly failures: Effect.Effect<readonly LoadFailure[]>;
+  readonly failures: Effect.Effect<readonly RecordedLoadFailure[]>;
   /**
    * Watches the plugins directory until the scope closes: a new package is installed, a package
    * whose loaded files changed is upgraded, a removed one uninstalled. Does nothing without a
@@ -258,7 +268,7 @@ export const makePluginLoader = (
     const modules = yield* ModuleImporter;
     const log = options.logger ?? consoleLogger;
     const installed = new Map<string, Installed>();
-    const failures = new Map<string, LoadFailure>();
+    const failures = new Map<string, RecordedLoadFailure>();
     /** What the last failed attempt read, for each package path that is not installed. */
     const attempts = new Map<string, Snapshot>();
     /** Failed attempts in a row, and when the last one ended, for each package path. */
@@ -297,21 +307,47 @@ export const makePluginLoader = (
 
     /**
      * Records a failure and logs it, unless `quiet` and the same kind of failure is already
-     * recorded for this path (a retry that fails again). Only the loader's own messages are logged,
-     * and the class of an import's cause: the cause itself may carry anything, so it is kept in
-     * `failures` for the caller to show.
+     * recorded for this path (a retry that fails again). The log carries the error's message, which
+     * is the loader's or the manager's own text except for a failed upgrade: a `ReplaceFailed`'s
+     * reason is the message the new version's `enable` failed with, as the manager reports it. Of an
+     * import's cause, only its class is logged: the cause itself may carry anything, so it is kept
+     * in `failures` for the caller to decide. The date comes from the `Clock`, as the backoff's does.
      */
-    const report = (failure: LoadFailure, { quiet = false } = {}) => {
-      const { path, error } = failure;
-      const repeated = failures.get(path)?.error.name === error.name;
-      failures.set(path, failure);
-      if (quiet && repeated) return;
-      log.warn("plugin not loaded", {
-        path,
-        error: error.name,
-        reason: error.message,
-        ...(error instanceof ImportFailed ? { cause: errorName(error.cause) } : {}),
+    const report = (failure: LoadFailure, { quiet = false } = {}): Effect.Effect<void> =>
+      Effect.map(Clock.currentTimeMillis, now => {
+        const { path, error } = failure;
+        const previous = failures.get(path);
+        // The same kind of failure is not logged again; one that reads otherwise is a new date.
+        const repeated = previous?.error.name === error.name;
+        const same = repeated && signature(previous.error) === signature(error);
+        failures.set(path, { ...failure, since: same ? previous.since : new Date(now) });
+        if (quiet && repeated) return;
+        log.warn("plugin not loaded", {
+          path,
+          error: error.name,
+          reason: error.message,
+          ...(error instanceof ImportFailed ? { cause: errorName(error.cause) } : {}),
+        });
       });
+
+    /** Forgets what `path` failed with: it loaded, or no longer declares a back-end plugin. */
+    const forget = (path: string) => {
+      failures.delete(path);
+      attempts.delete(path);
+      backoff.delete(path);
+    };
+
+    /**
+     * After a listing of `source` that worked: forgets the failure of the source itself, and those
+     * of its `@scope` directories that this listing read. A scope has no package of its own, so
+     * nothing else would ever clear them.
+     */
+    const forgetListed = (source: string, problems: readonly LoadFailure[]) => {
+      const failing = new Set(problems.map(problem => problem.path));
+      for (const path of failures.keys()) {
+        const scope = dirname(path) === source && basename(path).startsWith("@");
+        if ((path === source || scope) && !failing.has(path)) failures.delete(path);
+      }
     };
 
     /** Released once a release that outlived the manager's timeout had time to finish. */
@@ -539,7 +575,11 @@ export const makePluginLoader = (
         (read, before) =>
           Effect.gen(function* () {
             const candidate = yield* readCandidate(path);
-            if (Option.isNone(candidate)) return Option.none();
+            if (Option.isNone(candidate)) {
+              // A dashboard-only package now, or no plugin at all: what it failed with is over.
+              forget(path);
+              return Option.none();
+            }
             const { id, root } = candidate.value;
             const registered = Option.isSome(yield* Effect.option(manager.status(id)));
             if (registered || installed.has(id)) return yield* new DuplicatePlugin({ id });
@@ -626,7 +666,7 @@ export const makePluginLoader = (
               // It failed otherwise: `failures` says so, not the pending migrations any more.
               const path = pathOf();
               if (path !== undefined && failure !== undefined) {
-                report({
+                yield* report({
                   path,
                   error: new ReplaceFailed({
                     id,
@@ -646,7 +686,7 @@ export const makePluginLoader = (
             if (!(error instanceof ReplaceFailed) || (error.failure !== "locked" && error.failure !== "pending")) {
               // Another failure than the migrations': report it as an explicit upgrade would.
               const path = pathOf();
-              if (path !== undefined) report({ path, error });
+              if (path !== undefined) yield* report({ path, error });
               return;
             }
             target = error.current;
@@ -739,6 +779,8 @@ export const makePluginLoader = (
         yield* cancelRetry(id);
         yield* Effect.ignore(manager.unregister(id));
         installed.delete(id);
+        // A failed upgrade said the plugin still runs: it no longer does.
+        forget(current.package.path);
         yield* retire(current.module);
         log.info("plugin uninstalled", { plugin: id, path: current.package.path });
       });
@@ -853,6 +895,7 @@ export const makePluginLoader = (
           failed.push({ path: source.path, error: listed.failure });
           continue;
         }
+        forgetListed(source.path, listed.success.problems);
         failed.push(...listed.success.problems);
         for (const path of listed.success.paths) {
           // The same package can be both in the directory and a dependency of the host, and a
@@ -865,7 +908,7 @@ export const makePluginLoader = (
           else if (Option.isSome(added.success)) statuses.push(added.success.value);
         }
       }
-      failed.forEach(failure => report(failure));
+      yield* Effect.forEach(failed, failure => report(failure), { discard: true });
       log.info("plugins discovered", { installed: statuses.length, failed: failed.length });
       return { installed: statuses, failed };
     });
@@ -952,8 +995,9 @@ export const makePluginLoader = (
         const listed = exists
           ? yield* Effect.result(listDirectory(directory))
           : Result.succeed<{ readonly paths: string[]; readonly problems: LoadFailure[] }>({ paths: [], problems: [] });
-        if (Result.isFailure(listed)) return report({ path: directory, error: listed.failure }, { quiet: true });
-        listed.success.problems.forEach(problem => report(problem, { quiet: true }));
+        if (Result.isFailure(listed)) return yield* report({ path: directory, error: listed.failure }, { quiet: true });
+        forgetListed(directory, listed.success.problems);
+        yield* Effect.forEach(listed.success.problems, problem => report(problem, { quiet: true }), { discard: true });
         const present = new Set(listed.success.paths);
         const rescan = changes.includes("");
         const absolute = [...new Set(changes)].map(change => join(directory, change));
@@ -1000,7 +1044,7 @@ export const makePluginLoader = (
                   })
                 )
               );
-              if (Result.isFailure(upgraded)) report({ path, error: upgraded.failure }, { quiet: true });
+              if (Result.isFailure(upgraded)) yield* report({ path, error: upgraded.failure }, { quiet: true });
               continue;
             }
           }
@@ -1035,7 +1079,7 @@ export const makePluginLoader = (
           }
           const added = yield* Effect.result(serialized(add(path)));
           if (Result.isFailure(added)) {
-            if (!installedThere(path, added.failure)) report({ path, error: added.failure }, { quiet: true });
+            if (!installedThere(path, added.failure)) yield* report({ path, error: added.failure }, { quiet: true });
           } else if (Option.isSome(added.success)) {
             yield* Effect.ignore(manager.enable(added.success.value.id));
           }
@@ -1180,27 +1224,29 @@ export const makePluginLoader = (
 
     return {
       discover: serialized(discover),
+      // Each failure is recorded under the lock: recorded after it, it could undo what a watcher
+      // batch that ran in between cleared (the package removed meanwhile).
       install: path =>
         serialized(
           Effect.andThen(
             Effect.sync(() => held.delete(resolve(path))),
             install(resolve(path))
-          )
-        ).pipe(
-          Effect.tapError(error =>
-            Effect.sync(() => {
-              // Already installed from this path (the watcher came first): not a failure of it.
-              if (!installedThere(resolve(path), error)) report({ path: resolve(path), error });
-            })
+          ).pipe(
+            // Already installed from this path (the watcher came first): not a failure of it.
+            Effect.tapError(error =>
+              installedThere(resolve(path), error) ? Effect.void : report({ path: resolve(path), error })
+            )
           )
         ),
       upgrade: id =>
-        serialized(upgrade(id)).pipe(
-          Effect.tapError(error =>
-            Effect.sync(() => {
-              const path = installed.get(id)?.package.path;
-              if (path !== undefined) report({ path, error });
-            })
+        serialized(
+          upgrade(id).pipe(
+            Effect.tapError(error =>
+              Effect.suspend(() => {
+                const path = installed.get(id)?.package.path;
+                return path === undefined ? Effect.void : report({ path, error });
+              })
+            )
           )
         ),
       uninstall: id =>
@@ -1220,6 +1266,18 @@ export const makePluginLoader = (
       watch,
     };
   });
+
+/**
+ * What a failure says, as far as its date goes. A `ReplaceFailed`'s reason is the text the new
+ * version's `enable` failed with, which may change at each attempt (a time, a counter): its
+ * outcome is what stays the same.
+ */
+function signature(error: LoadFailure["error"]): string {
+  if (error instanceof ReplaceFailed) {
+    return [error.name, error.id, error.failure ?? "", error.current, String(error.restored)].join(" ");
+  }
+  return `${error.name} ${error.message}`;
+}
 
 function millis(input: Duration.Input | undefined, fallback: Duration.Input): number {
   return Duration.toMillis(Duration.fromInputUnsafe(input ?? fallback));

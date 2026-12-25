@@ -23,6 +23,28 @@ useTemporaryDirectory();
 const count = (events: readonly string[], event: string) => events.filter(each => each === event).length;
 
 describe("watcher", () => {
+  test("forgets the failure of a scope it can read again", async () => {
+    const scope = join(paths.plugins, "@open");
+    await pluginPackage(join(scope, "scoped"));
+    const locked = new Set([scope]);
+    const { run, watch } = await setup(
+      {},
+      {
+        files: bun => ({
+          ...bun,
+          readDirectory: path =>
+            locked.has(path) ? Effect.fail(new FileSystemError({ path, cause: "EACCES" })) : bun.readDirectory(path),
+        }),
+      }
+    );
+    await watch();
+    await writeFile(join(paths.plugins, "README.md"), "first");
+    await eventually(async () => (await run(loader => loader.failures)).length === 1);
+    locked.delete(scope);
+    await writeFile(join(paths.plugins, "README.md"), "second");
+    await eventually(async () => (await run(loader => loader.failures)).length === 0);
+  });
+
   test("installs, upgrades and uninstalls the packages of the directory as they change", async () => {
     const { events, state, watch } = await setup();
     await watch();

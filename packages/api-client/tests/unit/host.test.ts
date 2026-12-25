@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { PluginManager } from "@neotamia/ntplatform-core";
-import { RequestAbilities, createHttpApp, makePluginRoutes } from "@neotamia/ntplatform-http";
+import { NotAllowed } from "@neotamia/ntplatform-core/discovery";
+import { RequestAbilities, createHttpApp, describeLoadFailures, makePluginRoutes } from "@neotamia/ntplatform-http";
 import { definePlugin } from "@neotamia/ntplatform-sdk";
 import { Http } from "@neotamia/ntplatform-sdk/http";
 import { Context, Effect, Layer, ManagedRuntime } from "effect";
@@ -18,7 +19,24 @@ const runtime = ManagedRuntime.make(
     RequestAbilities.bearerToken(token)
   )
 );
-const app = createHttpApp({ runtime, routes, log: () => {} });
+const directory = "/srv/plugins";
+const app = createHttpApp({
+  runtime,
+  routes,
+  log: () => {},
+  loadFailures: Effect.sync(() =>
+    describeLoadFailures(
+      [
+        {
+          path: `${directory}/stranger`,
+          error: new NotAllowed({ id: "stranger", path: `${directory}/stranger` }),
+          since: new Date("2026-12-01T10:00:00Z"),
+        },
+      ],
+      { directory }
+    )
+  ),
+});
 
 const greeter = definePlugin({
   id: "greeter",
@@ -70,6 +88,31 @@ describe("host client on the real host app", () => {
     });
     expect((await plugins({ id: "greeter" }).get()).data?.state).toBe("enabled");
     expect((await plugins({ id: "greeter" }).disable.post()).data?.state).toBe("disabled");
+  });
+
+  test("lists the packages the loader could not load", async () => {
+    const failures = await client().api.v1["plugin-load-failures"].get();
+    expect(failures.error).toBeNull();
+    expect(failures.data).toEqual([
+      {
+        source: "directory",
+        package: "stranger",
+        pluginId: "stranger",
+        error: "NotAllowed",
+        installed: false,
+        message: 'Plugin "stranger" is not on the allowlist: its code was not run',
+        since: "2026-12-01T10:00:00.000Z",
+      },
+    ]);
+    // Eden types the answer from the host's route: an untyped body would not compile here.
+    const since: string | undefined = failures.data?.[0]?.since;
+    expect(since).toBe("2026-12-01T10:00:00.000Z");
+
+    const anonymous = await createHostClient(`http://127.0.0.1:${app.server?.port}`).api.v1[
+      "plugin-load-failures"
+    ].get();
+    expect(anonymous.status).toBe(403);
+    expect(anonymous.error?.value).toMatchObject({ code: "FORBIDDEN" });
   });
 
   test("returns the host's problem documents", async () => {

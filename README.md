@@ -100,7 +100,9 @@ bundled into the API. The API reads:
 Plugins are denied by default, as the loader does. "In development" means `NODE_ENV` is
 `development` or `test`; without `NODE_ENV`, the API takes the production defaults. Setting either
 allowlist variable, even empty, replaces the development default. A package that is not allowed, or
-does not load, is logged and the others go on. Packages of `PLUGINS_DIR` resolve their dependencies
+does not load, is logged and the others go on; `GET /api/v1/plugin-load-failures` lists such
+packages (relative to `PLUGINS_DIR`, with the error and a message, never the raw error), and the
+dashboard's Plugins page shows them. Packages of `PLUGINS_DIR` resolve their dependencies
 from their own `node_modules`: `plugins/*` is a workspace, so `bun install` installs them. Under
 `bun run dev`, `bun --watch` restarts the API when a file it loaded changes, plugin files included;
 the loader's watch therefore shows when a package is added or removed, and on a host run without

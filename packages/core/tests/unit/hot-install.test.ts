@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { Effect, Fiber } from "effect";
+import type { PluginLoaderShape } from "@neotamia/ntplatform-core/discovery";
+import { Clock, Effect, Fiber } from "effect";
+import { TestClock } from "effect/testing";
 import {
   eventually,
   greeterSource,
@@ -32,6 +34,59 @@ async function running({ listener = false } = {}) {
 }
 
 const greeterFile = (file: string) => join(paths.plugins, "greeter", "src", file);
+
+/**
+ * A loader where `race(operation)` runs the operation with a clock that pauses where a failure is
+ * dated, while a discovery waits for the lock, and returns how many failures that discovery saw
+ * when it started: a failure recorded once the lock is released comes too late.
+ */
+async function racing() {
+  let seen: number[] = [];
+  let failuresNow: (() => Promise<number>) | undefined;
+  const harness = await setup(
+    {},
+    {
+      files: bun => ({
+        ...bun,
+        readDirectory: listed =>
+          listed === paths.plugins
+            ? Effect.andThen(
+                Effect.promise(async () => seen.push((await failuresNow?.()) ?? 0)),
+                bun.readDirectory(listed)
+              )
+            : bun.readDirectory(listed),
+      }),
+    }
+  );
+  const { run } = harness;
+  failuresNow = async () => (await run(loader => loader.failures)).length;
+  const real = Effect.runSync(
+    Effect.gen(function* () {
+      return yield* Clock.Clock;
+    })
+  );
+  const slow: Clock.Clock = {
+    currentTimeMillisUnsafe: () => real.currentTimeMillisUnsafe(),
+    currentTimeMillis: Effect.andThen(
+      Effect.promise(() => Bun.sleep(20)),
+      real.currentTimeMillis
+    ),
+    currentTimeNanosUnsafe: () => real.currentTimeNanosUnsafe(),
+    currentTimeNanos: real.currentTimeNanos,
+    monotonicTimeNanosUnsafe: () => real.monotonicTimeNanosUnsafe(),
+    monotonicTimeNanos: real.monotonicTimeNanos,
+    sleep: duration => real.sleep(duration),
+  };
+  const race = async <A, E>(operation: (loader: PluginLoaderShape) => Effect.Effect<A, E>) => {
+    seen = [];
+    await Promise.all([
+      run(loader => operation(loader).pipe(Effect.provideService(Clock.Clock, slow))),
+      run(loader => loader.discover),
+    ]);
+    return seen;
+  };
+  return { ...harness, race };
+}
 
 describe("install and uninstall", () => {
   test("installs and enables a package, then releases its resources and its modules", async () => {
@@ -198,6 +253,42 @@ describe("upgrade", () => {
     expect((await run(loader => loader.failures))[0]?.error.message).toContain("did not restart either");
   });
 
+  test("keeps the date of a failed upgrade whose plugin fails with another text each time", async () => {
+    const key = "ntplatformVaryingStarts";
+    await writePackage(join(paths.plugins, "varying"), {
+      "package.json": manifest("varying"),
+      // Each load gets its number: the first one runs, every later one fails with its number.
+      "src/plugin.ts": recorder("varying", {
+        prelude: `const load = (Reflect.get(globalThis, "${key}") ?? 0) + 1;
+        Reflect.set(globalThis, "${key}", load);`,
+        body: `if (load > 1) yield* Effect.fail(new Error("load " + load));`,
+      }),
+    });
+    const { run } = await setup();
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    const failures = await run(loader =>
+      Effect.gen(function* () {
+        const seen = [];
+        for (const _ of [1, 2]) {
+          const error = yield* Effect.flip(loader.upgrade("varying"));
+          const [failure] = yield* loader.failures;
+          seen.push({
+            tag: error.name,
+            reason: "reason" in error ? error.reason : "",
+            since: failure?.since.getTime(),
+          });
+          yield* TestClock.adjust("1 minute");
+        }
+        return seen;
+      }).pipe(Effect.provide(TestClock.layer()))
+    );
+    expect(failures.map(({ tag }) => tag)).toEqual(["ReplaceFailed", "ReplaceFailed"]);
+    expect(failures[0]?.reason).not.toBe(failures[1]?.reason);
+    expect(failures.map(({ since }) => since)).toEqual([0, 0]);
+    Reflect.deleteProperty(globalThis, key);
+  });
+
   test("refuses a package whose manifest now declares another id", async () => {
     const { run, state } = await running();
     await writeFile(join(paths.plugins, "greeter", "package.json"), manifest("renamed"));
@@ -224,6 +315,32 @@ describe("upgrade", () => {
     await writeGreeter("fixed");
     expect(await run(loader => loader.upgrade("greeter"))).toMatchObject({ state: "enabled" });
     expect(events.at(-1)).toBe("greeter open fixed");
+  });
+
+  test("uninstalling a plugin whose upgrade failed forgets that failure", async () => {
+    const { run } = await running();
+    await writeFile(greeterFile("greeting.ts"), "export const greeting = ;");
+    expect(await run(loader => Effect.flip(loader.upgrade("greeter")))).toMatchObject({ _tag: "ImportFailed" });
+    expect((await run(loader => loader.failures)).map(({ error }) => error.name)).toEqual(["ImportFailed"]);
+
+    await run(loader => loader.uninstall("greeter"));
+    expect(await run(loader => loader.failures)).toEqual([]);
+  });
+
+  test("records a failed install before the next operation runs", async () => {
+    const path = join(paths.tmp, "dropped", "broken");
+    await writePackage(path, { "package.json": manifest("broken"), "src/plugin.ts": `import "./missing";` });
+    const { race } = await racing();
+    expect(await race(loader => Effect.flip(loader.install(path)))).toEqual([1]);
+  });
+
+  test("records a failed upgrade before the next operation runs", async () => {
+    await writeGreeter("hello");
+    const { race, run } = await racing();
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    await writeFile(greeterFile("greeting.ts"), "export const greeting = ;");
+    expect(await race(loader => Effect.flip(loader.upgrade("greeter")))).toEqual([1]);
   });
 
   test("an install that failed to import succeeds once the package is fixed", async () => {

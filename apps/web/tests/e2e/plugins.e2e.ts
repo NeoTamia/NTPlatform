@@ -15,14 +15,26 @@ interface PluginStatus {
   versions?: { version: number; deprecated?: { since: string; sunset?: string; link?: string } }[];
 }
 
+interface PluginLoadFailure {
+  source: "directory" | "dependency" | "path";
+  package: string;
+  pluginId?: string;
+  error: string;
+  installed: boolean;
+  message: string;
+  since: string;
+}
+
 const api = "http://api.ntplatform.test/api/v1/plugins";
+const loadFailuresApi = "http://api.ntplatform.test/api/v1/plugin-load-failures";
 
 const json = (route: Route, body: unknown, status = 200, contentType = "application/json") =>
   route.fulfill({ status, contentType, body: JSON.stringify(body) });
 
-async function mockPluginsApi(page: Page, plugins: PluginStatus[]) {
+async function mockPluginsApi(page: Page, plugins: PluginStatus[], loadFailures: PluginLoadFailure[] = []) {
   const state = new Map(plugins.map(plugin => [plugin.id, plugin]));
   await page.route(api, route => json(route, [...state.values()]));
+  await page.route(loadFailuresApi, route => json(route, loadFailures));
   return state;
 }
 
@@ -43,6 +55,51 @@ test("lists the plugins with their state", async ({ page }) => {
   await expect(row(page, "greeter")).toContainText("Waiting for Database.");
   await expect(row(page, "greeter")).toContainText("It was running until postgres was disabled.");
   await expect(row(page, "broken").getByTestId("plugin-failure")).toHaveText("Startup error: Connection refused");
+});
+
+test("lists the packages the host could not load, below the plugins", async ({ page }) => {
+  await mockPluginsApi(
+    page,
+    [{ id: "hello", name: "Hello", state: "enabled", versions: [{ version: 1 }] }],
+    [
+      {
+        source: "directory",
+        package: "@acme/broken",
+        error: "InvalidManifest",
+        installed: false,
+        message: "Invalid plugin package: package.json is missing or is not valid JSON",
+        since: "2026-11-30T08:00:00.000Z",
+      },
+      {
+        source: "directory",
+        package: "stranger",
+        pluginId: "stranger",
+        error: "NotAllowed",
+        installed: false,
+        message: 'Plugin "stranger" is not on the allowlist: its code was not run',
+        since: "2026-12-01T10:00:00.000Z",
+      },
+    ]
+  );
+  await page.goto("/plugins");
+
+  const section = page.getByTestId("plugin-load-failures");
+  await expect(section.getByRole("heading", { name: "Packages not loaded" })).toBeVisible();
+  const packages = section.getByRole("list").getByRole("listitem");
+  await expect(packages).toHaveCount(2);
+  await expect(packages.getByTestId("plugin-load-error")).toHaveText(["Invalid manifest", "Not on the allowlist"]);
+  await expect(packages.nth(1).getByTestId("plugin-load-message")).toHaveText(
+    'Plugin "stranger" is not on the allowlist: its code was not run'
+  );
+  await expect(packages.nth(1).locator("time")).toHaveAttribute("datetime", "2026-12-01T10:00:00.000Z");
+  await expect(row(page, "hello").getByTestId("plugin-state")).toHaveText("Enabled");
+});
+
+test("shows no section when every package loaded", async ({ page }) => {
+  await mockPluginsApi(page, [{ id: "hello", name: "Hello", state: "enabled" }]);
+  await page.goto("/plugins");
+  await expect(row(page, "hello").getByTestId("plugin-state")).toHaveText("Enabled");
+  await expect(page.getByTestId("plugin-load-failures")).toHaveCount(0);
 });
 
 test("shows the API versions of an enabled plugin and flags a deprecated one", async ({ page }) => {

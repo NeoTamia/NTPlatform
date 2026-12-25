@@ -1,10 +1,13 @@
 // Helpers of the Plugins page around the admin API contract (`/api/v1/plugins`). Kept free of Nuxt
 // globals so it can be unit tested on its own.
 import {
+  PluginLoadFailureListSchema,
   PluginStatusListSchema,
   PluginStatusSchema,
   type ApiVersion,
   type FailureReason,
+  type PluginLoadError,
+  type PluginLoadFailure,
   type PluginState,
   type PluginStatus,
 } from "@neotamia/ntplatform-contracts";
@@ -14,6 +17,8 @@ export type {
   ApiVersion,
   FailureReason,
   PluginFailure,
+  PluginLoadError,
+  PluginLoadFailure,
   PluginState,
   PluginStatus,
 } from "@neotamia/ntplatform-contracts";
@@ -27,6 +32,8 @@ export type PluginAction = "enable" | "disable";
 export const isPluginStatus: (value: unknown) => value is PluginStatus = Schema.is(PluginStatusSchema);
 export const isPluginStatusList: (value: unknown) => value is readonly PluginStatus[] =
   Schema.is(PluginStatusListSchema);
+export const isPluginLoadFailureList: (value: unknown) => value is readonly PluginLoadFailure[] =
+  Schema.is(PluginLoadFailureListSchema);
 
 /** Short label for a failure reason; the failure message gives the detail. */
 export function failureLabel(reason: FailureReason): string {
@@ -47,6 +54,32 @@ export function failureLabel(reason: FailureReason): string {
       return "Another host is migrating it";
     case "pending":
       return "Migration still running";
+  }
+}
+
+/** Short label for why a package was not loaded; the failure message gives the detail. */
+export function loadErrorLabel(error: PluginLoadError): string {
+  switch (error) {
+    case "InvalidManifest":
+      return "Invalid manifest";
+    case "NotAllowed":
+      return "Not on the allowlist";
+    case "ImportFailed":
+      return "Import failed";
+    case "InvalidPluginExport":
+      return "Invalid plugin export";
+    case "DuplicatePlugin":
+      return "Duplicate plugin id";
+    case "InvalidPlugin":
+      return "Invalid plugin";
+    case "ServiceConflict":
+      return "Service conflict";
+    case "UnknownPlugin":
+      return "Unknown plugin";
+    case "ReplaceFailed":
+      return "Upgrade failed";
+    case "FileSystemError":
+      return "Unreadable files";
   }
 }
 

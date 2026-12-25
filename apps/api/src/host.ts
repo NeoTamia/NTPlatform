@@ -11,6 +11,7 @@ import { bunPluginLoader } from "@neotamia/ntplatform-core/discovery/bun";
 import {
   RequestAbilities,
   createHttpApp,
+  describeLoadFailures,
   log as defaultLog,
   makePluginRoutes,
   type Log,
@@ -132,9 +133,14 @@ export async function createHost(options: HostOptions) {
       await runtime.dispose();
       throw error;
     });
+  const loader = await runtime.runPromise(PluginLoader);
   const app = createHttpApp({
     runtime,
     routes,
+    // A failure at the path of an installed package is a new version that did not load.
+    loadFailures: Effect.map(Effect.all([loader.failures, loader.packages]), ([failures, packages]) =>
+      describeLoadFailures(failures, { ...discovery, installed: packages.map(({ path }) => path) })
+    ),
     corsOrigins: options.corsOrigins,
     ...(options.isReady ? { isReady: options.isReady } : {}),
     log,

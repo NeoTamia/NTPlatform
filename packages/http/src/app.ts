@@ -8,7 +8,12 @@
  * @module
  */
 import { cors } from "@elysia/cors";
-import { PluginIdParamsStandard, type ApiVersion, type PluginStatus } from "@neotamia/ntplatform-contracts";
+import {
+  PluginIdParamsStandard,
+  type ApiVersion,
+  type PluginLoadFailure,
+  type PluginStatus,
+} from "@neotamia/ntplatform-contracts";
 import { PluginManager, UnknownPlugin, type PluginStatus as ManagerStatus } from "@neotamia/ntplatform-core";
 import { isPluginId } from "@neotamia/ntplatform-sdk";
 import { pluginSubject, type PlatformAbility } from "@neotamia/ntplatform-sdk/abilities";
@@ -53,11 +58,18 @@ export interface HttpAppOptions {
   readonly log?: Log;
   /** Current time, for sunsets. Defaults to the clock. */
   readonly now?: () => Date;
+  /**
+   * The packages the plugin loader could not load, as `describeLoadFailures` turns its `failures`
+   * into the contract. Without it, `/api/v1/plugin-load-failures` answers an empty list.
+   */
+  readonly loadFailures?: Effect.Effect<readonly PluginLoadFailure[]>;
 }
 
 /** `/api/plugins/<id>/<version>/<rest>`, on the raw path: ids and versions are never decoded. */
 const pluginPath = /^\/api\/plugins\/([^/]*)\/([^/]*)(\/.*)?$/;
 const versionSegment = /^v([1-9]\d{0,8})$/;
+/** An absolute URL whose path is under `/api/v1/`, the admin API. */
+const adminPath = /^[a-z][a-z\d+.-]*:\/\/[^/?#]*\/api\/v1(?:[/?#]|$)/i;
 /** Methods a client may repeat without changing the outcome (RFC 9110, section 9.2.2). */
 const idempotent: ReadonlySet<string> = new Set(["GET", "HEAD", "OPTIONS", "TRACE", "PUT", "DELETE"]);
 
@@ -96,6 +108,7 @@ export function createHttpApp(options: HttpAppOptions) {
   const isReady = options.isReady ?? (async () => true);
   const now = options.now ?? (() => new Date());
   const retryAfter = String(options.retryAfterSeconds ?? 5);
+  const loadFailures = options.loadFailures ?? Effect.succeed([]);
   const requests = new WeakMap<Request, { requestId: string; startedAt: number }>();
   const run = makeRunner(runtime, {
     onDefect: (cause, context) =>
@@ -139,6 +152,9 @@ export function createHttpApp(options: HttpAppOptions) {
       const requestId = crypto.randomUUID();
       requests.set(incoming, { requestId, startedAt: performance.now() });
       set.headers["x-request-id"] = requestId;
+      // The admin API describes the host's current state, its problems included: never cache it.
+      // Plugin routes decide for themselves; the gate marks its own answers.
+      if (adminPath.test(incoming.url)) set.headers["cache-control"] = "no-store";
     })
     .use(
       problemErrors({
@@ -214,6 +230,20 @@ export function createHttpApp(options: HttpAppOptions) {
             { Forbidden: 403, UnknownPlugin: 404 }
           )
         )
+    )
+    .get("/api/v1/plugin-load-failures", {}, context =>
+      run(
+        context,
+        Effect.gen(function* () {
+          // Not under `/api/v1/plugins`: `failures` is a valid plugin id, which `/:id` keeps serving.
+          // A package that failed to load is not a plugin and may have no id: rules on plugin fields
+          // have nothing to match, so only a caller who may read every plugin sees them.
+          const ability = yield* abilityOf(context.request);
+          if (!mayActOnAnyPlugin(ability, "read")) return yield* new Forbidden();
+          return [...(yield* loadFailures)];
+        }),
+        { Forbidden: 403 }
+      )
     )
     .all(
       "/api/plugins/:id/*",
