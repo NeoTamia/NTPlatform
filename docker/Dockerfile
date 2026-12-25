@@ -48,8 +48,9 @@ COPY --from=api-build --chown=bun:bun /app/packages/database/migrations ./migrat
 COPY --from=api-plugins /app/node_modules ./node_modules
 COPY --from=api-plugins /app/packages/sdk ./packages/sdk
 COPY --from=api-plugins /app/plugins ./plugins
-# The image trusts the plugins it ships; mounting another directory there trusts it too.
-ENV PLUGINS_DIR=/app/plugins PLUGINS_ALLOW_PATHS=/app/plugins
+# The image trusts the plugins it ships by id: a directory mounted over /app/plugins is not trusted
+# as a whole, only the ids listed (see deploy/README.md). List the ids of your own plugins here.
+ENV PLUGINS_DIR=/app/plugins PLUGINS_ALLOW_IDS=example
 USER bun
 EXPOSE 8080
 CMD ["bun", "dist/index.js"]

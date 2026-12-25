@@ -17,13 +17,18 @@ Concurrent API starts wait up to 60 seconds for the migration lock. Failed migra
 ## Plugins
 
 The API image ships the repository's plugins in `/app/plugins`, with their production dependencies
-only (the `api-plugins` stage), and trusts that directory (`PLUGINS_DIR` and `PLUGINS_ALLOW_PATHS`
-are set in the image). The bundled API does not contain them: the loader imports them at runtime.
-`PLUGINS_WATCH` is off in production, so a change of plugins means a restart.
+only (the `api-plugins` stage), owned by root. The bundled API does not contain them: the loader
+imports them at runtime. The image trusts them by id (`PLUGINS_DIR=/app/plugins` and
+`PLUGINS_ALLOW_IDS=example` are set in the image; list your own plugins' ids there in a derived
+project). `PLUGINS_WATCH` is off in production, so a change of plugins means a restart.
+
+The allowlist is an OR: a package loads when its id is in `PLUGINS_ALLOW_IDS` or its real path is
+below one of `PLUGINS_ALLOW_PATHS`. That is why the image does not trust `/app/plugins` as a path: a
+directory mounted there would then be trusted as a whole, whatever ids are listed.
 
 To run other plugins, mount a directory over `/app/plugins` (read-only is enough), each package
-with its `node_modules` installed (`bun install --production` in the package), and list the
-trusted ids or paths in `PLUGINS_ALLOW_IDS` / `PLUGINS_ALLOW_PATHS`:
+with its `node_modules` installed (`bun install --production` in the package), and list the ids to
+load:
 
 ```yaml
 api:
@@ -33,7 +38,10 @@ api:
     PLUGINS_ALLOW_IDS: example,greeter
 ```
 
-Whatever is mounted there runs with the API's privileges: only mount packages you trust.
+Only `example` and `greeter` load; any other package of the volume is refused before its code runs.
+An id is what a package claims to be, though: whoever can write to the volume can ship a package
+that claims one of them. To trust the whole volume instead, set `PLUGINS_ALLOW_PATHS: /app/plugins`.
+Whatever loads runs with the API's privileges.
 
 ## Production
 
