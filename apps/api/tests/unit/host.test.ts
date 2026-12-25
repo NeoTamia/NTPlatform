@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MigrationLocked, PluginMigrator } from "@neotamia/ntplatform-core";
+import { PluginLoader } from "@neotamia/ntplatform-core/discovery";
 import { definePlugin, type Logger } from "@neotamia/ntplatform-sdk";
 import { Http } from "@neotamia/ntplatform-sdk/http";
 import { Duration, Effect, Layer } from "effect";
@@ -95,9 +96,16 @@ describe("playground host", () => {
     expect((await request("/api/v1/plugins")).status).toBe(403);
   });
 
-  test("loads no package that the allowlist does not name", async () => {
-    const request = await start({ discovery: { directory: plugins, allow: {}, logger: silent } });
+  test("imports no code of a package that the allowlist does not name", async () => {
+    const { directory, writeProbe } = await pluginsDirectory();
+    await writeProbe("stranger", "hostStranger");
+    const request = await start({ discovery: { directory, allow: {}, logger: silent } });
     expect(await states(request)).toEqual({});
+    expect(Reflect.get(globalThis, "hostStranger")).toBeUndefined();
+    const failures = await host!.runtime.runPromise(PluginLoader.use(loader => loader.failures));
+    expect(failures.map(({ path, error }) => [path, error.name])).toEqual([
+      [join(directory, "stranger"), "NotAllowed"],
+    ]);
   });
 
   test("serves the example plugin until an admin disables it", async () => {
