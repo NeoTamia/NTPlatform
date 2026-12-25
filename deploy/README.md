@@ -14,6 +14,27 @@ Dependencies live in named volumes rather than in the host checkout, so host and
 
 Concurrent API starts wait up to 60 seconds for the migration lock. Failed migrations roll back and prevent API startup. Compose restarts the failed API. The API database role needs schema migration privileges; use a separate deployment role in derived projects that require stricter privilege separation.
 
+## Plugins
+
+The API image ships the repository's plugins in `/app/plugins`, with their production dependencies
+only (the `api-plugins` stage), and trusts that directory (`PLUGINS_DIR` and `PLUGINS_ALLOW_PATHS`
+are set in the image). The bundled API does not contain them: the loader imports them at runtime.
+`PLUGINS_WATCH` is off in production, so a change of plugins means a restart.
+
+To run other plugins, mount a directory over `/app/plugins` (read-only is enough), each package
+with its `node_modules` installed (`bun install --production` in the package), and list the
+trusted ids or paths in `PLUGINS_ALLOW_IDS` / `PLUGINS_ALLOW_PATHS`:
+
+```yaml
+api:
+  volumes:
+    - ./plugins:/app/plugins:ro
+  environment:
+    PLUGINS_ALLOW_IDS: example,greeter
+```
+
+Whatever is mounted there runs with the API's privileges: only mount packages you trust.
+
 ## Production
 
 1. Publish the API and web images with the OCI workflow. Pull requests build and scan without publishing. Publication requires successful format, lint, type and build checks.

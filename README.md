@@ -76,11 +76,36 @@ This project is a template for full-stack TypeScript applications, pre-configure
 Elysia API, Nuxt SSR frontend, shared runtime contracts, PostgreSQL persistence, automated tests,
 containers and delivery workflows.
 
-`apps/api` is a playground host: it loads the example plugin (`plugins/example`) and serves the
+`apps/api` is a playground host: it discovers the plugin packages of `PLUGINS_DIR` (the
+repository's `plugins/` directory in development, where the example plugin lives) and serves the
 admin API. Set `ADMIN_TOKEN` in `.env` and send it as `Authorization: Bearer <token>` to list,
 enable and disable plugins under `/api/v1/plugins`. Plugins serve their own API under
 `/api/plugins/<id>/v<N>/...`. The admin API answers synchronously, so the listener's idle timeout
 is derived from the plugin timeouts (`idleTimeoutSeconds` in `apps/api/src/host.ts`).
+
+#### Plugins of the API
+
+A plugin package declares itself in its `package.json` (`"ntplatform": { "id": "example",
+"plugin": "./src/plugin.ts" }`) and is loaded at runtime by the core's plugin loader, never
+bundled into the API. The API reads:
+
+| Variable                | Default                                     | Meaning                                                                                                       |
+| ----------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `PLUGINS_DIR`           | none: nothing is discovered                 | Directory whose sub-directories (and `@scope/*`) are plugin packages, relative to the API's working directory |
+| `PLUGINS_ALLOW_IDS`     | none                                        | Comma-separated plugin ids the API trusts                                                                     |
+| `PLUGINS_ALLOW_PATHS`   | `PLUGINS_DIR` outside production, else none | Comma-separated directories whose packages the API trusts (compared as real paths)                            |
+| `PLUGINS_WATCH`         | `true` outside production, else `false`     | Install, upgrade and uninstall packages as `PLUGINS_DIR` changes                                              |
+| `PLUGINS_RETRY_SECONDS` | `30`                                        | How often plugins whose failure may pass (`locked`, `pending`, `interrupted`) are retried                     |
+
+Plugins are denied by default, as the loader does: setting either allowlist variable, even empty,
+replaces the development default. A package that is not allowed, or does not load, is logged and
+the others go on. Packages of `PLUGINS_DIR` resolve their dependencies from their own
+`node_modules`: `plugins/*` is a workspace, so `bun install` installs them. Under `bun run dev`,
+`bun --watch` restarts the API when a file it loaded changes, plugin files included; the loader's
+watch therefore shows when a package is added or removed, and on a host run without `--watch`.
+The API runs the plugins' migrations and gives them the `PluginDatabase` service, both on
+`DATABASE_URL`. `NTPLATFORM_PLUGINS_DIR` is another setting: where the web build looks for
+dashboard layers. See [Docker deployment](deploy/README.md#plugins) for the image.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -100,11 +125,11 @@ is derived from the plugin timeouts (`idleTimeoutSeconds` in `apps/api/src/host.
 ### Architecture
 
 ```text
-apps/api            playground host: plugin manager, HTTP layer and the example plugin
+apps/api            playground host: plugin manager, plugin loader and HTTP layer
 apps/web            Nuxt dashboard host, a thin app extending packages/dashboard
 packages/sdk        public API plugins build against: `definePlugin`, `/http` (`Http` mount point,
                     Effect to RFC 9457), `/abilities` (CASL vocabulary plugins extend)
-packages/core       plugin registry and lifecycle (`PluginManager`)
+packages/core       plugin registry, lifecycle and retries (`PluginManager`), discovery (`/discovery`)
 packages/http       host HTTP layer: Elysia app, admin API, plugin gate, CORS
 packages/contracts  framework-independent Effect schemas of the admin API
 packages/api-client typed Eden client of the host routes (health, readiness, admin API)

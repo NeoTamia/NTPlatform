@@ -29,9 +29,21 @@ RUN apt-get update \
 FROM workspace AS api-build
 RUN bun --filter @neotamia/ntplatform-api build
 
+# The plugins the image ships, with their production dependencies only. The bundled API does not
+# contain them: the loader imports them from PLUGINS_DIR at runtime.
+FROM workspace AS api-plugins
+RUN rm -rf node_modules apps/*/node_modules packages/*/node_modules plugins/*/node_modules \
+    && bun install --frozen-lockfile --ignore-scripts --production --filter './plugins/*'
+
 FROM runtime AS api
 COPY --from=api-build --chown=bun:bun /app/apps/api/dist ./dist
 COPY --from=api-build --chown=bun:bun /app/packages/database/migrations ./migrations
+# The workspace packages the plugins link to (the SDK) and the store their links point to.
+COPY --from=api-plugins --chown=bun:bun /app/node_modules ./node_modules
+COPY --from=api-plugins --chown=bun:bun /app/packages/sdk ./packages/sdk
+COPY --from=api-plugins --chown=bun:bun /app/plugins ./plugins
+# The image trusts the plugins it ships; mounting another directory there trusts it too.
+ENV PLUGINS_DIR=/app/plugins PLUGINS_ALLOW_PATHS=/app/plugins
 USER bun
 EXPOSE 8080
 CMD ["bun", "dist/index.js"]

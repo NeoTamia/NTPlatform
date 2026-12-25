@@ -61,6 +61,8 @@ services:
       DATABASE_URL: postgres://app:app@postgres:5432/app
       ADMIN_TOKEN: ${ADMIN_TOKEN:-}
       NODE_ENV: development
+      # Trusted and watched by default in development (see .env.example).
+      PLUGINS_DIR: /workspace/plugins
     ports:
       - "${API_HOST_PORT:-8080}:8080"
     depends_on:
