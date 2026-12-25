@@ -7,6 +7,7 @@ const refused = {
   package: "stranger",
   pluginId: "stranger",
   error: "NotAllowed",
+  installed: false,
   message: 'Plugin "stranger" is not on the allowlist: its code was not run',
   since: "2026-12-01T10:00:00.000Z",
 } as const;
@@ -20,12 +21,15 @@ describe("plugin load failure contracts", () => {
     for (const source of ["dependency", "path"]) expect(is({ ...refused, source })).toBe(true);
   });
 
-  test("rejects an unknown error or source, and a missing date", () => {
+  test("rejects an unknown error or source, a missing date or installed flag", () => {
     const is = Schema.is(PluginLoadFailureSchema);
     expect(is({ ...refused, error: "Oops" })).toBe(false);
     expect(is({ ...refused, source: "/srv/plugins" })).toBe(false);
     const { since: _, ...undated } = refused;
     expect(is(undated)).toBe(false);
+    const { installed: __, ...unsaid } = refused;
+    expect(is(unsaid)).toBe(false);
+    expect(is({ ...refused, installed: "yes" })).toBe(false);
   });
 
   test("the Elysia wrapper validates with the Effect schema", async () => {

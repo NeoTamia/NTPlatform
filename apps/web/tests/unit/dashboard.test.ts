@@ -311,6 +311,7 @@ describe("packages not loaded", () => {
       source: "directory",
       package: "@acme/broken",
       error: "InvalidManifest",
+      installed: false,
       message: "Invalid plugin package: package.json is missing or is not valid JSON",
       since: "2026-11-30T08:00:00.000Z",
     },
@@ -319,6 +320,7 @@ describe("packages not loaded", () => {
       package: "stranger",
       pluginId: "stranger",
       error: "NotAllowed",
+      installed: false,
       message: 'Plugin "stranger" is not on the allowlist: its code was not run',
       since: "2026-12-01T10:00:00.000Z",
     },
@@ -346,7 +348,7 @@ describe("packages not loaded", () => {
     expect(rows[0]?.text()).toContain("Plugins directory");
   });
 
-  test("tells a failed upgrade of an installed plugin apart from a package that never loaded", async () => {
+  test("tells the new files of an installed plugin apart from a package that never loaded", async () => {
     api(async () => plugins);
     loadFailures(async () => [
       ...failures,
@@ -354,8 +356,10 @@ describe("packages not loaded", () => {
         source: "directory",
         package: "hello",
         pluginId: "hello",
-        error: "ReplaceFailed",
-        message: 'The new version of "hello" did not start (its enable failed); the previous version runs again',
+        // A file of the running plugin saved with an error: not a ReplaceFailed, still installed.
+        error: "ImportFailed",
+        installed: true,
+        message: "Cannot import the plugin module (SyntaxError)",
         since: "2026-12-02T10:00:00.000Z",
       },
     ]);
@@ -364,12 +368,23 @@ describe("packages not loaded", () => {
     expect(section(wrapper).text()).not.toContain("did not become plugins");
     const notes = section(wrapper).findAll("[data-testid=plugin-load-upgrade]");
     expect(notes.map(note => note.element.closest("li")?.getAttribute("data-package"))).toEqual(["hello"]);
+    const tones = section(wrapper)
+      .findAll("[data-testid=plugin-load-error]")
+      .map(badge => (badge.classes().some(name => name.includes("warning")) ? "warning" : "error"));
+    expect(tones).toEqual(["error", "error", "warning"]);
   });
 
   test("lists two packages of the same name, installed from different paths", async () => {
     const warn = vi.spyOn(console, "warn");
     api(async () => plugins);
-    const notes = { source: "path", package: "notes", error: "NotAllowed", message: "x", since: failures[0]?.since };
+    const notes = {
+      source: "path",
+      package: "notes",
+      error: "NotAllowed",
+      installed: false,
+      message: "x",
+      since: failures[0]?.since,
+    };
     const other = { ...notes, source: "directory", package: "other", message: "o" };
     loadFailures(async () => [notes, other]);
     const wrapper = await mountRoute("/plugins");

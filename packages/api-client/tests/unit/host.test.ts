@@ -99,6 +99,7 @@ describe("host client on the real host app", () => {
         package: "stranger",
         pluginId: "stranger",
         error: "NotAllowed",
+        installed: false,
         message: 'Plugin "stranger" is not on the allowlist: its code was not run',
         since: "2026-12-01T10:00:00.000Z",
       },

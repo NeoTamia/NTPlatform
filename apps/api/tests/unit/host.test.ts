@@ -124,6 +124,7 @@ describe("playground host", () => {
         source: "directory",
         package: "@acme/broken",
         error: "InvalidManifest",
+        installed: false,
         message: "Invalid plugin package: package.json is missing or is not valid JSON",
       }),
       expect.objectContaining({
@@ -131,12 +132,27 @@ describe("playground host", () => {
         package: "stranger",
         pluginId: "stranger",
         error: "NotAllowed",
+        installed: false,
         message: 'Plugin "stranger" is not on the allowlist: its code was not run',
       }),
     ]);
     for (const { since } of body) expect(Number.isNaN(Date.parse(since))).toBe(false);
     expect(JSON.stringify(body)).not.toContain(root);
     expect((await request("/api/v1/plugin-load-failures")).status).toBe(403);
+  });
+
+  test("marks the failure of an installed plugin's new files as installed", async () => {
+    const { directory, writeProbe } = await pluginsDirectory();
+    await writeProbe("probe", "hostProbe");
+    const request = await start({ discovery: { directory, allow: { paths: [directory] }, logger: silent } });
+    expect(await states(request)).toEqual({ probe: "enabled" });
+
+    await writeFile(join(directory, "probe", "src", "plugin.ts"), "export default ;");
+    const upgraded = await host!.runtime.runPromise(PluginLoader.use(loader => Effect.flip(loader.upgrade("probe"))));
+    expect(upgraded.name).toBe("ImportFailed");
+    const body = await (await request("/api/v1/plugin-load-failures", { headers: admin })).json();
+    expect(body).toEqual([expect.objectContaining({ package: "probe", error: "ImportFailed", installed: true })]);
+    expect(await states(request)).toEqual({ probe: "enabled" });
   });
 
   test("serves the example plugin until an admin disables it", async () => {

@@ -18,12 +18,14 @@ import type {
 import type { ReplaceFailed } from "@neotamia/ntplatform-core";
 import { ImportTimeout, type RecordedLoadFailure } from "@neotamia/ntplatform-core/discovery";
 
-/** Where the loader looks for packages, as given to it. */
+/** Where the loader looks for packages, as given to it, and what it installed. */
 export interface LoadFailureSources {
   /** The plugins directory. */
   readonly directory?: string;
   /** The host's `package.json`, whose dependencies are plugins too. */
   readonly hostPackage?: string;
+  /** Directories of the installed packages (`loader.packages`): their failures are `installed`. */
+  readonly installed?: readonly string[];
 }
 
 /**
@@ -65,11 +67,13 @@ export function describeLoadFailures(
 export function describeLoadFailure(failure: RecordedLoadFailure, sources: LoadFailureSources = {}): PluginLoadFailure {
   const { source, name } = packageOf(failure.path, sources);
   const pluginId = pluginIdOf(failure.error);
+  const path = resolve(failure.path);
   return {
     source,
     package: name,
     ...(pluginId === undefined ? {} : { pluginId }),
     error: tagOf(failure.error),
+    installed: (sources.installed ?? []).some(installed => resolve(installed) === path),
     message: truncate(redactPaths(messageOf(failure.error), failure.path, sources)),
     since: failure.since.toISOString(),
   };

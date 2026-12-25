@@ -30,18 +30,14 @@
       >
         <div class="flex flex-wrap items-center gap-2">
           <span class="font-mono text-sm text-highlighted break-all">{{ failure.package }}</span>
-          <!-- A failed upgrade leaves a plugin in the list above: a warning, not a missing plugin. -->
-          <UBadge
-            :color="failure.error === 'ReplaceFailed' ? 'warning' : 'error'"
-            variant="subtle"
-            data-testid="plugin-load-error"
-          >
+          <!-- An installed package keeps its plugin in the list above: a warning, not a missing plugin. -->
+          <UBadge :color="failure.installed ? 'warning' : 'error'" variant="subtle" data-testid="plugin-load-error">
             {{ loadErrorLabel(failure.error) }}
           </UBadge>
         </div>
         <p class="text-sm break-words text-toned" data-testid="plugin-load-message">{{ failure.message }}</p>
-        <p v-if="failure.error === 'ReplaceFailed'" class="text-xs text-toned" data-testid="plugin-load-upgrade">
-          This is a new version of a plugin listed above: the plugin itself is still installed.
+        <p v-if="failure.installed" class="text-xs text-toned" data-testid="plugin-load-upgrade">
+          Its new files did not load: the plugin itself is still installed, see the list above.
         </p>
         <p class="text-xs text-muted">
           <span>{{ sourceOf(failure) }}</span>

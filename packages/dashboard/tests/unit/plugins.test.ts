@@ -24,6 +24,7 @@ describe("packages not loaded", () => {
     package: "stranger",
     pluginId: "stranger",
     error: "NotAllowed",
+    installed: false,
     message: "not on the allowlist",
     since: "2026-12-01T10:00:00.000Z",
   };

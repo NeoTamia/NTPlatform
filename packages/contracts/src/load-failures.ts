@@ -51,6 +51,12 @@ export const PluginLoadFailureSchema = Schema.Struct({
   /** The plugin id the package declares, when the loader got that far. */
   pluginId: Schema.optionalKey(Schema.String),
   error: PluginLoadErrorSchema,
+  /**
+   * Whether a plugin is installed from this package: its new files failed (an upgrade, a file
+   * saved with an error), while the version that loaded before still has its status in
+   * `/api/v1/plugins`.
+   */
+  installed: Schema.Boolean,
   /** What went wrong, for an admin to read. */
   message: Schema.String,
   /** When the package started failing with this error, in ISO 8601. */

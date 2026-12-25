@@ -67,6 +67,7 @@ describe("GET /api/v1/plugin-load-failures", () => {
         source: "directory",
         package: "@acme/broken",
         error: "InvalidManifest",
+        installed: false,
         message: "Invalid plugin package: package.json is missing or is not valid JSON",
         since: "2026-11-30T08:00:00.000Z",
       },
@@ -75,6 +76,7 @@ describe("GET /api/v1/plugin-load-failures", () => {
         package: "stranger",
         pluginId: "stranger",
         error: "NotAllowed",
+        installed: false,
         message: 'Plugin "stranger" is not on the allowlist: its code was not run',
         since: "2026-12-01T10:00:00.000Z",
       },
@@ -82,6 +84,7 @@ describe("GET /api/v1/plugin-load-failures", () => {
         source: "directory",
         package: "leaky",
         error: "ImportFailed",
+        installed: false,
         message: "Cannot import the plugin module (TypeError)",
         since: "2026-12-01T10:00:00.000Z",
       },
@@ -130,6 +133,22 @@ const describeAt = (path: string, error: RecordedLoadFailure["error"], sources =
   describeLoadFailure({ path, error, since }, sources);
 
 describe("describeLoadFailure", () => {
+  test("says whether a plugin is installed from the package", () => {
+    const error = new ImportFailed({ path: join(directory, "greeter", "src", "plugin.ts"), cause: new SyntaxError() });
+    const described = describeLoadFailures(
+      [
+        { path: join(directory, "greeter"), error, since },
+        { path: join(directory, "stranger"), error: new NotAllowed({ id: "stranger", path: "" }), since },
+      ],
+      // Given as the loader holds it, not resolved.
+      { directory, installed: [`${directory}/./greeter`] }
+    );
+    expect(described.map(({ package: name, installed }) => [name, installed])).toEqual([
+      ["greeter", true],
+      ["stranger", false],
+    ]);
+  });
+
   test("names a package by where the loader found it", () => {
     const hostPackage = "/srv/host/package.json";
     const error = new DuplicatePlugin({ id: "notes" });
