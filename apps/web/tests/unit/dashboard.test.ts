@@ -343,6 +343,26 @@ describe("packages not loaded", () => {
     expect(rows[0]?.text()).toContain("Plugins directory");
   });
 
+  test("tells a failed upgrade of an installed plugin apart from a package that never loaded", async () => {
+    api(async () => plugins);
+    loadFailures(async () => [
+      ...failures,
+      {
+        source: "directory",
+        package: "hello",
+        pluginId: "hello",
+        error: "ReplaceFailed",
+        message: 'The new version of "hello" did not start (its enable failed); the previous version runs again',
+        since: "2026-12-02T10:00:00.000Z",
+      },
+    ]);
+    const wrapper = await mountRoute("/plugins");
+    expect(section(wrapper).text()).toContain("The host could not load these packages as they are on disk.");
+    expect(section(wrapper).text()).not.toContain("did not become plugins");
+    const notes = section(wrapper).findAll("[data-testid=plugin-load-upgrade]");
+    expect(notes.map(note => note.element.closest("li")?.getAttribute("data-package"))).toEqual(["hello"]);
+  });
+
   test("shows them even when no plugin loaded", async () => {
     api(async () => []);
     loadFailures(async () => failures);
