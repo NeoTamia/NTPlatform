@@ -211,6 +211,36 @@ describe("lifecycle", () => {
     expect(await run(m => m.disable("a"))).toEqual({ id: "a", name: "A", state: "disabled" });
   });
 
+  test("an enable unless disabled leaves a plugin disabled explicitly or stopped, and starts the others", async () => {
+    const a = definePlugin({ id: "a", name: "A", enable: Effect.void });
+    const b = definePlugin({ id: "b", name: "B", enable: Effect.void });
+    const { run, state } = await managerWith([a, b]);
+    await run(m => m.disable("a"));
+    // Sent after the disable, it is checked under the lock: the disable wins.
+    await Promise.all([run(m => m.disable("b")), run(m => m.enable("b", { unlessDisabled: true }))]);
+    expect(await run(m => m.enable("a", { unlessDisabled: true }))).toMatchObject({ state: "disabled" });
+    expect(await state("b")).toBe("disabled");
+    expect(await run(m => m.enable("a"))).toMatchObject({ state: "enabled" });
+    await run(m => m.disableAll);
+    // The host stops: an automatic start waits for the host's own `enableAll` or `enable`.
+    expect(await run(m => m.enable("a", { unlessDisabled: true }))).toMatchObject({ state: "disabled" });
+    await run(m => m.enableAll);
+    expect(await state("a")).toBe("enabled");
+  });
+
+  test("status returns the same failure until the next one, which is a new object", async () => {
+    const plugin = definePlugin({ id: "a", name: "A", enable: Effect.fail(new Error("boom")) });
+    const { run } = await managerWith([plugin]);
+    await run(m => m.enable("a"));
+    const first = (await run(m => m.status("a"))).failure;
+    expect(first).toBeDefined();
+    expect((await run(m => m.status("a"))).failure).toBe(first);
+    await run(m => m.enable("a"));
+    const second = (await run(m => m.status("a"))).failure;
+    expect(second).toEqual(first);
+    expect(second).not.toBe(first);
+  });
+
   test("operations on an unknown plugin fail with UnknownPlugin", async () => {
     const { run } = await managerWith([]);
     const error = await run(m => Effect.flip(m.enable("missing")));
@@ -980,18 +1010,18 @@ describe("third review", () => {
 
   test("a release that outlived its timeout is waited for once more, then never again", async () => {
     const plugin = definePlugin({ id: "a", name: "A", enable: Effect.addFinalizer(() => Effect.never) });
-    const { run } = await managerWith([plugin], { disableTimeout: "30 millis" });
+    const { run } = await managerWith([plugin], { disableTimeout: "100 millis" });
     await run(m => m.enable("a"));
     await run(m => m.disable("a"));
-    // The next enable waits for the hanging release once (30ms)...
+    // The next enable waits for the hanging release once (100ms)...
     let started = performance.now();
     await run(m => m.enable("a"));
-    expect(performance.now() - started).toBeGreaterThanOrEqual(25);
+    expect(performance.now() - started).toBeGreaterThanOrEqual(90);
     await run(m => m.disable("a"));
-    // ...then only for the new hanging release, never again for the first one.
+    // ...then only for the new hanging release, never again for the first one (twice would be 200ms).
     started = performance.now();
     await run(m => m.enable("a"));
-    expect(performance.now() - started).toBeLessThan(55);
+    expect(performance.now() - started).toBeLessThan(190);
   });
 
   test("register rejects a value that is not a definition", async () => {

@@ -86,7 +86,7 @@ export type FailureReason =
  * Failures that `enableAll` and `retryFailed` retry, because they say nothing about the plugin
  * itself.
  */
-const RETRYABLE: ReadonlySet<FailureReason> = new Set(["interrupted", "locked", "pending"]);
+export const RETRYABLE: ReadonlySet<FailureReason> = new Set(["interrupted", "locked", "pending"]);
 
 export interface PluginFailure {
   readonly reason: FailureReason;
@@ -198,6 +198,16 @@ export interface PluginManagerOptions<HostServices = never> {
   readonly shutdownTimeout?: Duration.Input;
 }
 
+export interface EnableOptions {
+  /**
+   * For a start the host decides on its own (the plugin loader's): checked under the manager's
+   * lock, it leaves a plugin disabled explicitly as it is, and starts nothing while the host stops
+   * (after `disableAll` or `halt`, until `enableAll` or an `enable` without this option). It does
+   * not count as the host running again: `retryFailed` stays off.
+   */
+  readonly unlessDisabled?: boolean;
+}
+
 export interface RetryFailedOptions {
   /** Only these plugins. Defaults to every plugin. */
   readonly ids?: readonly string[];
@@ -222,6 +232,11 @@ export interface RetryFailedOptions {
 
 export interface PluginManagerShape {
   readonly list: Effect.Effect<readonly PluginStatus[]>;
+  /**
+   * The plugin's status. Its `failure` is the manager's own object, returned as is until the
+   * plugin changes state, and each failure is a new one: a caller tells one failure from the next
+   * by identity (the plugin loader does, to see that the plugin was started meanwhile).
+   */
   readonly status: (id: string) => Effect.Effect<PluginStatus, UnknownPlugin>;
   /** Adds a plugin in the `registered` state. */
   readonly register: (
@@ -250,7 +265,7 @@ export interface PluginManagerShape {
    * Enables a plugin, or makes it wait for the services it requires. A failure is reported in the
    * returned status, not as an error. Enabling a provider also starts the plugins waiting for it.
    */
-  readonly enable: (id: string) => Effect.Effect<PluginStatus, UnknownPlugin>;
+  readonly enable: (id: string, options?: EnableOptions) => Effect.Effect<PluginStatus, UnknownPlugin>;
   /** Disables a plugin until it is enabled again. Its dependents wait for a provider. */
   readonly disable: (id: string) => Effect.Effect<PluginStatus, UnknownPlugin>;
   /**
@@ -1089,10 +1104,11 @@ export const makePluginManager = <HostServices = never>(
             entries.delete(id);
           })
         ),
-      enable: id =>
+      enable: (id, { unlessDisabled = false } = {}) =>
         serialized(op =>
           Effect.gen(function* () {
             const entry = yield* find(id);
+            if (unlessDisabled && (!entry.wanted || stopping || halting())) return toStatus(entry);
             // Starting a plugin by hand means the host runs again, unless it is stopping right now:
             // `retryFailed` would otherwise go on trying the failed plugins.
             if (!halting()) stopping = false;

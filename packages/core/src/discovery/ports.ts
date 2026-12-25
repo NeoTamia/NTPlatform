@@ -22,6 +22,11 @@ export interface Fingerprint {
   readonly digest: string;
   /** Last modification, in milliseconds since the epoch. */
   readonly modifiedAt: number;
+  /**
+   * Last change of the file's status (ctime), in milliseconds since the epoch. A write changes it
+   * too, and no tool can set it back, unlike `modifiedAt` (`touch -d`, `rsync -t`).
+   */
+  readonly changedAt: number;
 }
 
 export interface PluginFilesShape {
@@ -36,7 +41,7 @@ export interface PluginFilesShape {
    * exist: it changes when the path is removed and created again, or another one is renamed onto it.
    */
   readonly identity: (path: string) => Effect.Effect<Option.Option<string>>;
-  /** A digest of a file's contents and its modification time, or none when it cannot be read. */
+  /** A digest of a file's contents and its times, or none when it cannot be read. */
   readonly fingerprint: (path: string) => Effect.Effect<Option.Option<Fingerprint>>;
   /** Names of the entries of a directory. */
   readonly readDirectory: (path: string) => Effect.Effect<readonly string[], FileSystemError>;

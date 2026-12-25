@@ -114,6 +114,19 @@ describe("watcher", () => {
     expect(count(events, "second open")).toBe(1);
   });
 
+  test("a package it adds while the host stops is registered, not started", async () => {
+    const { run, state, watch } = await setup();
+    await watch();
+    await run((_, manager) => manager.disableAll);
+    await pluginPackage(join(paths.plugins, "late"));
+    await eventually(async () => (await state("late")) !== "absent");
+    await Bun.sleep(200);
+    expect(await state("late")).toBe("registered");
+    // The host's own start brings it up.
+    await run((_, manager) => manager.enableAll);
+    expect(await state("late")).toBe("enabled");
+  });
+
   test("enables the packages it adds, and nothing else", async () => {
     await pluginPackage(join(paths.plugins, "kept"));
     const { run, state, watch } = await setup();

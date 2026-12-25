@@ -183,6 +183,21 @@ describe("periodic retry", () => {
     );
   });
 
+  test("an automatic enable after a stop starts nothing, and the retries stay off", async () => {
+    const { state: lock, migrator } = lockable();
+    await withRetry(migrator, manager =>
+      Effect.gen(function* () {
+        lock.locked = false;
+        yield* manager.disableAll;
+        // The plugin loader's start of a new version, for instance.
+        expect(yield* manager.enable("notes", { unlessDisabled: true })).toMatchObject({ state: "failed" });
+        yield* TestClock.adjust("5 minutes");
+        expect(lock.runs).toBe(1);
+        expect(yield* state(manager)).toBe("failed");
+      })
+    );
+  });
+
   test("retries again once the plugins are enabled again after a stop", async () => {
     const { state: lock, migrator } = lockable();
     await withRetry(migrator, manager =>
