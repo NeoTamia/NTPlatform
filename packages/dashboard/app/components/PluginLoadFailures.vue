@@ -13,6 +13,8 @@
     source === "directory" ? "Plugins directory" : source === "dependency" ? "Host dependency" : "Installed by path";
 </script>
 
+<!-- Rows hold no state, and two packages may share a name (`notes` installed from two paths): the
+     position keeps the keys unique. -->
 <template>
   <section class="flex flex-col gap-2" aria-labelledby="plugin-load-failures-title" data-testid="plugin-load-failures">
     <div class="flex flex-col gap-0.5">
@@ -21,8 +23,8 @@
     </div>
     <ul class="flex flex-col divide-y divide-default rounded-md border border-default" aria-label="Packages not loaded">
       <li
-        v-for="failure in failures"
-        :key="`${failure.source}:${failure.package}`"
+        v-for="(failure, index) in failures"
+        :key="`${index}:${failure.source}:${failure.package}`"
         class="flex flex-col gap-1 px-4 py-3"
         :data-package="failure.package"
       >

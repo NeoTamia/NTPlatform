@@ -363,6 +363,30 @@ describe("packages not loaded", () => {
     expect(notes.map(note => note.element.closest("li")?.getAttribute("data-package"))).toEqual(["hello"]);
   });
 
+  test("lists two packages of the same name, installed from different paths", async () => {
+    const warn = vi.spyOn(console, "warn");
+    api(async () => plugins);
+    const notes = { source: "path", package: "notes", error: "NotAllowed", message: "x", since: failures[0]?.since };
+    const other = { ...notes, source: "directory", package: "other", message: "o" };
+    loadFailures(async () => [notes, other]);
+    const wrapper = await mountRoute("/plugins");
+    const messages = () =>
+      section(wrapper)
+        .findAll("[data-testid=plugin-load-message]")
+        .map(row => row.text());
+    expect(messages()).toEqual(["x", "o"]);
+    // Vue matches rows by key when neither end of the list stays in place.
+    loadFailures(async () => [other, { ...notes, message: "y" }, { ...notes, message: "z" }]);
+    await wrapper
+      .findAll("button")
+      .find(candidate => candidate.text() === "Refresh")
+      ?.trigger("click");
+    await flushPromises();
+    expect(messages()).toEqual(["o", "y", "z"]);
+    expect(warn.mock.calls.flat().join(" ")).not.toContain("Duplicate keys");
+    warn.mockRestore();
+  });
+
   test("shows them even when no plugin loaded", async () => {
     api(async () => []);
     loadFailures(async () => failures);
