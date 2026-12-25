@@ -189,6 +189,43 @@ describe("listener idle timeout", () => {
 });
 
 describe("shutdown", () => {
+  test("stops the plugins even while an operation of the watcher still runs", async () => {
+    const { root, directory, writeProbe } = await pluginsDirectory();
+    await writeProbe("found", "hostFound");
+    // Its release takes a while: the watcher's uninstall of it is never cut short.
+    await mkdir(join(directory, "lingering", "src"), { recursive: true });
+    await writeFile(
+      join(directory, "lingering", "package.json"),
+      JSON.stringify({ name: "lingering", ntplatform: { id: "lingering", plugin: "./src/plugin.ts" } })
+    );
+    await writeFile(
+      join(directory, "lingering", "src", "plugin.ts"),
+      `import { definePlugin } from "@neotamia/ntplatform-sdk";
+import { Effect } from "effect";
+export default definePlugin({
+  id: "lingering",
+  name: "lingering",
+  enable: Effect.addFinalizer(() =>
+    Effect.andThen(Effect.sync(() => Reflect.set(globalThis, "hostLingering", "releasing")), Effect.sleep("800 millis"))
+  ),
+});
+`
+    );
+    const events: string[] = [];
+    const stopping = await createHost({
+      corsOrigins: [],
+      adminToken,
+      log: (_level, event) => void events.push(event),
+      discovery: { directory, allow: { paths: [root] }, logger: silent, watchDebounce: "20 millis", watch: true },
+      stopTimeout: "100 millis",
+    });
+    await rm(join(directory, "lingering"), { recursive: true });
+    await eventually(async () => Reflect.get(globalThis, "hostLingering") === "releasing");
+    await stopping.stop();
+    expect(events).toContain("shutdown.plugin_watcher.timeout");
+    expect(Reflect.get(globalThis, "hostFound")).toBe("released");
+  });
+
   test("stops promptly while a client holds a plugin stream open", async () => {
     const streaming = definePlugin({
       id: "streaming",

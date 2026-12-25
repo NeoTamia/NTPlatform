@@ -52,6 +52,12 @@ export interface HostOptions {
   readonly migrationTimeout?: Duration.Input;
   /** How long a disabled plugin's in-flight requests get to finish. Defaults to 5 seconds. */
   readonly drainTimeout?: Duration.Input;
+  /**
+   * How long `stop` waits for the watcher and the retries to stop. An operation of the loader is
+   * never cut halfway, and one may last as long as a plugin's migrations: past this wait, `stop`
+   * logs it and stops the plugins anyway. Defaults to 5 seconds.
+   */
+  readonly stopTimeout?: Duration.Input;
   readonly log?: Log;
 }
 
@@ -82,6 +88,7 @@ export function idleTimeoutSeconds(plugins: number, timeouts: LifecycleTimeouts)
 
 export async function createHost(options: HostOptions) {
   const log = options.log ?? defaultLog;
+  const stopTimeout = Duration.fromInputUnsafe(options.stopTimeout ?? "5 seconds");
   const timeouts: LifecycleTimeouts = {
     enableTimeout: options.enableTimeout ?? "10 seconds",
     disableTimeout: options.disableTimeout ?? "10 seconds",
@@ -147,15 +154,19 @@ export async function createHost(options: HostOptions) {
     /** From the plugins at boot: the listener's idle timeout cannot change once it listens. */
     idleTimeout: idleTimeoutSeconds(plugins, timeouts),
     /**
-     * Stops the watcher and the retries, then the listener and every plugin together, then the
-     * runtime. The listener waits for open connections, and only stopping the plugins ends their
+     * Stops the watcher and the retries (waiting at most `stopTimeout` for an operation of the
+     * loader that runs), then the listener and every plugin together, then the runtime. The listener waits for open connections, and only stopping the plugins ends their
      * requests and cuts their streams: one after the other, an open SSE stream would hold the
      * listener until the shutdown deadline. The runtime goes last: disposing it interrupts the
      * request fibers, which would answer 500. It closes the loader (which unregisters its plugins
      * and releases their modules), then the manager.
      */
     async stop(): Promise<void> {
-      await Effect.runPromise(Scope.close(background, Exit.void));
+      const stopped = await Promise.race([
+        Effect.runPromise(Scope.close(background, Exit.void)).then(() => true),
+        Bun.sleep(Duration.toMillis(stopTimeout)).then(() => false),
+      ]);
+      if (!stopped) log("warn", "shutdown.plugin_watcher.timeout");
       await Promise.all([app.stop(), runtime.runPromise(PluginManager.use(manager => manager.disableAll))]);
       await runtime.dispose();
     },
