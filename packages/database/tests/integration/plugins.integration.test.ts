@@ -133,7 +133,12 @@ describe("plugin migrations", () => {
       name: "Broken",
       state: "failed",
       // What the database answered may quote the plugin's SQL: only the error's type is shown.
-      failure: { reason: "migration", message: "migrations failed (42704)", errorType: "MigrationFailed" },
+      failure: {
+        reason: "migration",
+        message: "migrations failed (42704)",
+        hostMessage: true,
+        errorType: "MigrationFailed",
+      },
     });
     // The pending migrations run in one transaction: the schema it created was rolled back. Its
     // empty migrations table stays, as Drizzle creates it before that transaction.

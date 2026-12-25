@@ -40,6 +40,12 @@ export const PluginFailureSchema = Schema.Struct({
    */
   message: Schema.String,
   /**
+   * Set (to true) by a host whose `message` is always its own text. A host from before it put the
+   * text of what the plugin threw in the message of `error` and `migration` failures: a client
+   * shows that message only with this marker.
+   */
+  hostMessage: Schema.optionalKey(Schema.Literal(true)),
+  /**
    * The type of what the plugin's code failed with, when it failed with an error (`error`,
    * `migration`): the tag of a tagged error, the class of a standard one, otherwise `Error` or
    * `UnknownError`. Never the plugin's message.

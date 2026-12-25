@@ -668,6 +668,7 @@ describe("second review", () => {
     expect((await run(m => m.status("not-context"))).failure).toEqual({
       reason: "contract",
       message: "enable returned something that is not a Context",
+      hostMessage: true,
     });
     expect(await state("after")).toBe("enabled");
   });

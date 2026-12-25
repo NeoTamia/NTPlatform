@@ -9,6 +9,7 @@ interface PluginStatus {
   failure?: {
     reason: "error" | "timeout" | "interrupted" | "contract" | "cycle" | "migration" | "locked" | "pending";
     message: string;
+    hostMessage?: true;
     errorType?: string;
   };
   waitingFor?: string[];
@@ -49,7 +50,7 @@ test("lists the plugins with their state", async ({ page }) => {
       id: "broken",
       name: "Broken",
       state: "failed",
-      failure: { reason: "error", message: "enable failed (TypeError)", errorType: "TypeError" },
+      failure: { reason: "error", message: "enable failed (TypeError)", hostMessage: true, errorType: "TypeError" },
     },
   ]);
   await page.goto("/");

@@ -141,7 +141,12 @@ describe("plugins page", () => {
       id: "recent",
       name: "Recent",
       state: "failed",
-      failure: { reason: "migration", message: "migrations failed (42704)", errorType: "MigrationFailed" },
+      failure: {
+        reason: "migration",
+        message: "migrations failed (42704)",
+        hostMessage: true,
+        errorType: "MigrationFailed",
+      },
     };
     api(async (_path, method) => {
       if (method !== "POST") return [failed, recent];

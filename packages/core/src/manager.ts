@@ -97,6 +97,11 @@ export interface PluginFailure {
    */
   readonly message: string;
   /**
+   * Always true: says that `message` is the host's own text. A host from before it put the text
+   * of what the plugin threw in the message of `error` and `migration` failures.
+   */
+  readonly hostMessage: true;
+  /**
    * The type of what the plugin's code failed with (see {@link errorType}), when it failed with an
    * error: `enable`'s for `error`, the migrator's for `migration`.
    */
@@ -539,7 +544,13 @@ export const makePluginManager = <HostServices = never>(
 
     /** `message` is the host's own text; the plugin's error only shows through its `type`. */
     const fail = (entry: Entry, reason: FailureReason, message: string, type?: string) => {
-      setState(entry, "failed", { failure: { reason, message, ...(type === undefined ? {} : { errorType: type }) } });
+      const failure = {
+        reason,
+        message,
+        hostMessage: true as const,
+        ...(type === undefined ? {} : { errorType: type }),
+      };
+      setState(entry, "failed", { failure });
       entry.failedAt = elapsedMillis();
       entry.log.error("plugin failed", { reason, detail: message, ...(type === undefined ? {} : { errorType: type }) });
     };

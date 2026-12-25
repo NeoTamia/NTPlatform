@@ -118,7 +118,7 @@ describe("a plugin's error text", () => {
     const enabled = await (await request("/api/v1/plugins/failing/enable", { method: "POST", headers: admin })).json();
     expect(enabled).toMatchObject({
       state: "failed",
-      failure: { reason: "error", errorType: "Error", message: "enable failed (Error)" },
+      failure: { reason: "error", errorType: "Error", message: "enable failed (Error)", hostMessage: true },
     });
     expect(logged("plugin failed")).toBe(true);
     const views = await adminViews(request);

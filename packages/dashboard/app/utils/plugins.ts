@@ -39,13 +39,13 @@ export const isPluginLoadFailureList: (value: unknown) => value is readonly Plug
 /**
  * What the Plugins page says about a failure: the label of its reason, then the host's message
  * (the members of a cycle, the services not provided, a timeout's duration). For `error` and
- * `migration`, a host from before `errorType` put the text of what the plugin threw in the
- * message, which may carry a secret: without `errorType`, only the label is shown.
+ * `migration`, a host from before `hostMessage` put the text of what the plugin threw in the
+ * message, which may carry a secret: without the marker, only the label is shown.
  */
-export function failureText({ reason, message, errorType }: PluginFailure): string {
+export function failureText({ reason, message, hostMessage }: PluginFailure): string {
   const label = failureLabel(reason);
   const fromPlugin = reason === "error" || reason === "migration";
-  if ((fromPlugin && errorType === undefined) || message === "") return label;
+  if ((fromPlugin && hostMessage !== true) || message === "") return label;
   return `${label}: ${message}`;
 }
 
