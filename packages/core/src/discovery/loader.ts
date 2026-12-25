@@ -19,13 +19,18 @@
  * it stopped running, so that a release still running in the background is not cut short.
  *
  * Watching, and its limits:
- * - an installed package is reloaded when a file it loaded changes contents, when its
- *   `package.json` is touched, or when its directory is replaced (a link switched, a directory
- *   renamed onto it);
+ * - an installed package is reloaded when a file it loaded changes contents (its `package.json`
+ *   included), or when its directory is replaced (a link switched, a directory renamed onto it).
+ *   Touching its `package.json` (a change of its times alone) does not reload it, whether it runs
+ *   or failed to start: its own code may be what wrote it back with the same contents, and would
+ *   do so again at each reload. After a change outside the package, reload it with `upgrade` (or,
+ *   for one that failed to start, the manager's `enable`);
  * - a package that failed to load, or whose upgrade failed, is retried when one of its loadable
  *   files (`.ts`, `.js`, `.json`...) changes contents or appears, which may be the one it was
  *   missing; a file written during a failed attempt that the import did not read is the package's
- *   own output (a crash log), and rewriting it retries nothing. While the previous version runs (a
+ *   own output (a crash log), and rewriting it retries nothing. A package that failed to load runs
+ *   no code, so touching its `package.json` retries it too, unless the attempt itself wrote it
+ *   back with the same contents, which retries nothing. While the previous version runs (a
  *   failed upgrade), only code and the files the attempt read count: the data that version keeps
  *   writing retries nothing, and other code waits the growing delay;
  * - a file that changed while a version loaded makes that version stale: it is recorded as it
@@ -57,7 +62,8 @@
  * - a package uninstalled with `uninstall` stays uninstalled until its `package.json` changes or
  *   is touched, or until it is installed again;
  * - files outside the package directory (`plugins/_shared/util.ts`) and in its `node_modules`
- *   are not watched: upgrade the package explicitly after changing them;
+ *   are not watched: upgrade the package explicitly after changing them (or touch its
+ *   `package.json`, for a package that failed to load);
  * - a package whose directory is a symbolic link to a directory outside the plugins directory is
  *   not watched inside: the link itself is, so switching it reloads the package, but changing its
  *   files does not;
@@ -438,8 +444,9 @@ export const makePluginLoader = (
       });
 
     /**
-     * The digest a snapshot records for `file` (`touch package.json` asks for a reload, so its time
-     * counts), and its times, which tell a file written again with the same contents.
+     * The digest a snapshot records for `file` (that of `package.json` carries its modification
+     * time, since `touch package.json` retries a package that failed to load: see `differs`), and
+     * its times, which tell a file written again with the same contents.
      */
     const fingerprintNow = (file: string, root: string): Effect.Effect<{ digest: string; time: string }> =>
       Effect.map(files.fingerprint(file), found => {
@@ -453,6 +460,14 @@ export const makePluginLoader = (
 
     const digestNow = (file: string, root: string): Effect.Effect<string> =>
       Effect.map(fingerprintNow(file, root), ({ digest }) => digest);
+
+    /**
+     * Whether `file` no longer holds what `recorded` says. The time of `package.json` counts only
+     * for a package none of whose code runs (`time`): one that failed to load. An installed
+     * version's code may be what wrote it back with the same contents (#22), again at each reload.
+     */
+    const differs = (file: string, root: string, recorded: string, { time = false } = {}): Effect.Effect<boolean> =>
+      Effect.map(digestNow(file, root), now => (time ? now !== recorded : contentsOf(now) !== contentsOf(recorded)));
 
     /** The loadable files of the package. */
     const loadableFiles = (root: string): Effect.Effect<string[]> =>
@@ -490,7 +505,8 @@ export const makePluginLoader = (
      * For a plugin that does so at each load, a change of that file during a load is then never
      * seen by its times, only by its contents. A change and its undoing within the resolution of
      * the filesystem's times are not seen either, and a status change alone (`chmod`, `touch`)
-     * reloads once for nothing.
+     * reloads once for nothing. Its `package.json` goes the same way: by its contents, then its
+     * times, although its digest carries its modification time.
      */
     const loadedSnapshot = (
       root: string,
@@ -511,7 +527,7 @@ export const makePluginLoader = (
           const earlier = before.digests.get(file);
           if (earlier === undefined) {
             recorded.set(file, now.digest);
-          } else if (earlier !== now.digest) {
+          } else if (contentsOf(earlier) !== contentsOf(now.digest)) {
             stale.push(file);
             recorded.set(file, earlier);
           } else if (before.times.get(file) !== now.time) {
@@ -550,7 +566,10 @@ export const makePluginLoader = (
           ...read,
         ])) {
           const earlier = before.digests.get(file);
-          recorded.set(file, earlier !== undefined && readByIt.has(file) ? earlier : yield* digestNow(file, root));
+          const now = yield* digestNow(file, root);
+          // Its `package.json` written back with the same contents is the attempt's own doing.
+          const kept = earlier !== undefined && readByIt.has(file) && contentsOf(earlier) !== contentsOf(now);
+          recorded.set(file, kept ? earlier : now);
         }
         return {
           root,
@@ -1162,10 +1181,10 @@ export const makePluginLoader = (
             // closest to what it held when it was imported.
             if (!loaded.has(file)) continue;
             const earlier = entry.snapshot.before.get(file);
-            if (earlier === undefined || (yield* digestNow(file, root)) !== earlier) return true;
+            if (earlier === undefined || (yield* differs(file, root, earlier))) return true;
             continue;
           }
-          if ((yield* digestNow(file, root)) !== recorded) return true;
+          if (yield* differs(file, root, recorded)) return true;
         }
         return false;
       });
@@ -1207,7 +1226,7 @@ export const makePluginLoader = (
           if (!CODE.test(file) && !read) continue;
           const earlier = before.get(file);
           if (earlier !== undefined) {
-            if ((yield* digestNow(file, root)) === earlier) continue;
+            if (!(yield* differs(file, root, earlier))) continue;
             // Someone's edit of what it runs; other code (a lazy import, generated code) may be
             // what its own code keeps writing.
             if (read) return "edited";
@@ -1242,7 +1261,8 @@ export const makePluginLoader = (
           if (running && !read && !CODE.test(file)) continue;
           const recorded = failed.read.get(file);
           if (recorded !== undefined) {
-            if ((yield* digestNow(file, failed.root)) === recorded) continue;
+            // `touch package.json` retries a package that failed to load: no code of it runs.
+            if (!(yield* differs(file, failed.root, recorded, { time: !running }))) continue;
             if (read) return "edited";
             other = "changed";
           } else if (LOADABLE.test(file) && !failed.existing.has(file) && (yield* files.isFile(file))) {
@@ -1591,6 +1611,12 @@ function signature(error: LoadFailure["error"]): string {
     return [error.name, error.id, error.failure ?? "", error.current, String(error.restored)].join(" ");
   }
   return `${error.name} ${error.message}`;
+}
+
+/** The contents part of a recorded digest: that of `package.json` ends with `@<modification time>`. */
+function contentsOf(digest: string): string {
+  const at = digest.lastIndexOf("@");
+  return at === -1 ? digest : digest.slice(0, at);
 }
 
 function millis(input: Duration.Input | undefined, fallback: Duration.Input): number {

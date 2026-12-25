@@ -106,9 +106,12 @@ dashboard's Plugins page shows them. Packages of `PLUGINS_DIR` resolve their dep
 from their own `node_modules`: `plugins/*` is a workspace, so `bun install` installs them. Under
 `bun run dev`, `bun --watch` restarts the API when a file it loaded changes, plugin files included;
 the loader's watch therefore shows when a package is added or removed, and on a host run without
-`--watch`. The API runs the plugins' migrations and gives them the `PluginDatabase` service, both on
-`DATABASE_URL`. `NTPLATFORM_PLUGINS_DIR` is another setting: where the web build looks for dashboard
-layers. See [Docker deployment](deploy/README.md#plugins) for the image.
+`--watch`. With `PLUGINS_WATCH`, a package that failed to load is also retried when its
+`package.json` is touched; an installed one is reloaded only when a file it loaded changes contents
+(touching its `package.json` does not reload it): after a change outside it, reload it with the
+loader's `upgrade` (core API), or restart the API. The API runs the plugins' migrations and gives
+them the `PluginDatabase` service, both on `DATABASE_URL`. `NTPLATFORM_PLUGINS_DIR` is another
+setting: where the web build looks for dashboard layers. See [Docker deployment](deploy/README.md#plugins) for the image.
 
 The host never logs nor serves the text of what a plugin's code throws (its message, its stack, its
 class name unless the language or the runtime defines it): it may carry a path, a secret or user
