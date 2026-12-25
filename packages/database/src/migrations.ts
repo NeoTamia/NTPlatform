@@ -31,17 +31,36 @@ export interface MigrationRun {
   readonly onLocked?: (backendPid: number) => Promise<void>;
 }
 
-/** The wait for the migration lock, or for the shared schema's, ran out. */
+/**
+ * A wait for a lock ran out: the migration lock, the shared schema's, or the lock of a table a
+ * migration changes (another session still uses it). Nothing was applied; a later run may succeed.
+ */
 export class LockWaitTimeout extends Error {
-  constructor(readonly waitedMs: number) {
-    super(`waited ${waitedMs}ms for the migration lock`);
+  constructor(
+    readonly waitedMs: number,
+    readonly lock: "migration" | "table" = "migration"
+  ) {
+    super(`waited ${waitedMs}ms for ${lock === "migration" ? "the migration lock" : "a table the migrations change"}`);
     this.name = "LockWaitTimeout";
   }
+}
+
+/** Whether `error`, or one of its causes (Drizzle wraps the driver's), is Postgres `lock_not_available`. */
+function isLockNotAvailable(error: unknown): boolean {
+  for (let current: unknown = error, depth = 0; current instanceof Error && depth < 5; depth++) {
+    if (current instanceof PostgresError && current.code === LOCK_NOT_AVAILABLE) return true;
+    current = current.cause;
+  }
+  return false;
 }
 
 /**
  * Applies the pending migrations of a folder while holding a session advisory lock, so that hosts
  * starting together apply each migration once.
+ *
+ * `lockTimeout` also bounds the wait of each statement for the tables it changes: a migration that
+ * waits longer for a table another session uses is rolled back, and fails with `LockWaitTimeout`
+ * too, so that the caller retries it like a migration lock held elsewhere.
  *
  * @throws LockWaitTimeout when a lock is not acquired within `lockTimeout`.
  * @throws Error when the connection that held the lock was lost: the lock did not hold.
@@ -61,13 +80,11 @@ export async function migrateLocked(databaseUrl: string, run: MigrationRun): Pro
     },
     ...(run.searchPath === undefined ? {} : { connection: { search_path: run.searchPath } }),
   });
-  const waitFor = async (lock: Promise<unknown>) => {
+  const waitFor = async (lock: Promise<unknown>, kind: "migration" | "table" = "migration") => {
     try {
       await lock;
     } catch (error) {
-      if (error instanceof PostgresError && error.code === LOCK_NOT_AVAILABLE) {
-        throw new LockWaitTimeout(lockTimeout);
-      }
+      if (isLockNotAvailable(error)) throw new LockWaitTimeout(lockTimeout, kind);
       throw error;
     }
   };
@@ -84,11 +101,14 @@ export async function migrateLocked(databaseUrl: string, run: MigrationRun): Pro
     const [session] = await client<{ pid: number }[]>`select pg_backend_pid() as pid`;
     closed = false;
     await run.onLocked?.(session?.pid ?? 0);
-    await migrate(drizzle({ client }), {
-      migrationsFolder: run.migrationsFolder,
-      ...(run.migrationsSchema === undefined ? {} : { migrationsSchema: run.migrationsSchema }),
-      ...(run.migrationsTable === undefined ? {} : { migrationsTable: run.migrationsTable }),
-    });
+    await waitFor(
+      migrate(drizzle({ client }), {
+        migrationsFolder: run.migrationsFolder,
+        ...(run.migrationsSchema === undefined ? {} : { migrationsSchema: run.migrationsSchema }),
+        ...(run.migrationsTable === undefined ? {} : { migrationsTable: run.migrationsTable }),
+      }),
+      "table"
+    );
     const [after] = await client<{ pid: number }[]>`select pg_backend_pid() as pid`;
     if (closed || after?.pid !== session?.pid) {
       throw new Error("the connection holding the migration lock was lost; the migrations ran without the lock");
