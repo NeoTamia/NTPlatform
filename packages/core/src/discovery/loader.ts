@@ -188,7 +188,8 @@ export interface PluginLoaderShape {
   /**
    * Watches the plugins directory until the scope closes: a new package is installed, a package
    * whose loaded files changed is upgraded, a removed one uninstalled. Does nothing without a
-   * `directory`.
+   * `directory`. A directory that does not exist yet is logged and watched for: its packages are
+   * installed once it appears. Fails only when the system watch cannot be set.
    */
   readonly watch: Effect.Effect<void, FileSystemError, Scope.Scope>;
 }
@@ -1086,8 +1087,9 @@ export const makePluginLoader = (
       yield* Effect.addFinalizer(() => disarm);
 
       const identity = yield* files.identity(directory);
-      if (Option.isNone(identity)) return yield* new FileSystemError({ path: directory, cause: "missing" });
-      yield* arm(identity.value);
+      // Not there yet: the checks below set the watch once it appears, and rescan it.
+      if (Option.isSome(identity)) yield* arm(identity.value);
+      else log.warn("plugin directory missing, watching for it", { directory });
 
       /**
        * A system watch follows the directory it was set on: renamed away or removed, it reports

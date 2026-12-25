@@ -119,6 +119,18 @@ describe("playground host", () => {
     expect(await (await request("/api/plugins/example/v1/notes", { headers: admin })).json()).toEqual([]);
   });
 
+  test("starts without its plugins directory, and installs the packages once it appears", async () => {
+    const { root, directory, writeProbe } = await pluginsDirectory();
+    await rm(directory, { recursive: true });
+    const request = await start({
+      discovery: { directory, allow: { paths: [root] }, logger: silent, watchRecheck: "20 millis", watch: true },
+    });
+    expect(await states(request)).toEqual({});
+    await mkdir(directory);
+    await writeProbe("appeared", "hostAppeared");
+    await eventually(async () => (await states(request))["appeared"] === "enabled");
+  });
+
   test("installs a package added to the watched directory while it runs", async () => {
     const { root, directory, writeProbe } = await pluginsDirectory();
     const request = await start({

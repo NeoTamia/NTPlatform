@@ -81,6 +81,7 @@ export function idleTimeoutSeconds(plugins: number, timeouts: LifecycleTimeouts)
 }
 
 export async function createHost(options: HostOptions) {
+  const log = options.log ?? defaultLog;
   const timeouts: LifecycleTimeouts = {
     enableTimeout: options.enableTimeout ?? "10 seconds",
     disableTimeout: options.disableTimeout ?? "10 seconds",
@@ -115,7 +116,13 @@ export async function createHost(options: HostOptions) {
         // A package that does not load is logged and kept in `loader.failures`; the others go on.
         yield* loader.discover;
         yield* manager.enableAll;
-        if (watch) yield* Scope.provide(loader.watch, background);
+        if (watch) {
+          // As `discover` does for a directory it cannot read: logged, and the API goes on. A
+          // directory that does not exist yet is watched for by the loader itself.
+          yield* Scope.provide(loader.watch, background).pipe(
+            Effect.catch(error => Effect.sync(() => log("error", "plugins.watch.failed", { errorType: error.name })))
+          );
+        }
         yield* Scope.provide(
           retryFailedPlugins(options.retryInterval === undefined ? {} : { interval: options.retryInterval }),
           background
@@ -132,7 +139,7 @@ export async function createHost(options: HostOptions) {
     routes,
     corsOrigins: options.corsOrigins,
     ...(options.isReady ? { isReady: options.isReady } : {}),
-    log: options.log ?? defaultLog,
+    log,
   });
   return {
     app,

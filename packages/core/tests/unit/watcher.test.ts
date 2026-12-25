@@ -298,6 +298,16 @@ describe("watched directory", () => {
     await eventually(async () => (await state("later")) === "enabled");
   });
 
+  test("watches for a directory missing when it starts, and installs its packages once it appears", async () => {
+    await rm(paths.plugins, { recursive: true });
+    const { logs, state, watch } = await setup();
+    await watch();
+    expect(logs.some(log => log.message === "plugin directory missing, watching for it")).toBe(true);
+    await mkdir(paths.plugins);
+    await pluginPackage(join(paths.plugins, "late"));
+    await eventually(async () => (await state("late")) === "enabled");
+  });
+
   test("watches a removed directory again once it is created again", async () => {
     const { state, watch } = await setup();
     await watch();
