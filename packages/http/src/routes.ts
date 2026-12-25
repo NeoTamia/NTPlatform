@@ -18,6 +18,7 @@ import { errorType } from "@neotamia/ntplatform-core";
 import { Plugin, type Logger } from "@neotamia/ntplatform-sdk";
 import type { PlatformAbility } from "@neotamia/ntplatform-sdk/abilities";
 import {
+  InvalidDeprecation,
   VersionAlreadyMounted,
   type Deprecation,
   type Handler,
@@ -235,13 +236,17 @@ export const makePluginRoutes = (options: PluginRoutesOptions = {}): PluginRoute
 
 const isValidDate = (date: Date) => date instanceof Date && Number.isFinite(date.getTime());
 
-/** Dies on dates that would make the headers and the admin API meaningless. */
+/**
+ * Dies on dates that would make the headers and the admin API meaningless, with a tagged error:
+ * the plugin then fails with a type that says what is wrong.
+ */
 function validateDeprecation(version: number, { since, sunset }: Deprecation): void {
-  if (!isValidDate(since)) throw new RangeError(`v${version}: \`deprecated.since\` is not a valid date`);
-  if (sunset !== undefined && !isValidDate(sunset))
-    throw new RangeError(`v${version}: \`deprecated.sunset\` is not a valid date`);
+  if (!isValidDate(since)) throw new InvalidDeprecation({ version, field: "since", problem: "invalid" });
+  if (sunset !== undefined && !isValidDate(sunset)) {
+    throw new InvalidDeprecation({ version, field: "sunset", problem: "invalid" });
+  }
   if (sunset !== undefined && sunset.getTime() < since.getTime()) {
-    throw new RangeError(`v${version}: \`deprecated.sunset\` is before \`deprecated.since\``);
+    throw new InvalidDeprecation({ version, field: "sunset", problem: "before-since" });
   }
 }
 

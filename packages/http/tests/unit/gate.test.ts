@@ -435,12 +435,9 @@ describe("forwarding", () => {
     ]);
     expect(broken).toMatchObject({
       state: "failed",
-      failure: { reason: "error", errorType: "RangeError" },
+      failure: { reason: "error", message: "enable failed (InvalidDeprecation)", errorType: "InvalidDeprecation" },
     });
-    expect(early).toMatchObject({
-      state: "failed",
-      failure: { reason: "error", errorType: "RangeError" },
-    });
+    expect(early).toMatchObject({ state: "failed", failure: { reason: "error", errorType: "InvalidDeprecation" } });
     const list = await host.request("/api/v1/plugins", { headers: admin });
     expect(list.status).toBe(200);
   });

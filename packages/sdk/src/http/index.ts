@@ -27,6 +27,7 @@ export {
 } from "./runner";
 export {
   Http,
+  InvalidDeprecation,
   VersionAlreadyMounted,
   type Deprecation,
   type Handler,
