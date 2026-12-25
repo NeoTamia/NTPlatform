@@ -12,7 +12,8 @@
     },
     "typecheck": {
       "env": ["NTPLATFORM_PLUGINS_DIR"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/plugins/**"]
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/plugins/**"],
+      "dependsOn": ["build", "^build", "^typecheck"]
     }
   }
 }
