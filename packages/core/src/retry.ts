@@ -10,7 +10,8 @@
  * up to `maxInterval`. A plugin whose migrations still run on this host is left until they end.
  * A retry's migrations wait at most `migrationTimeout` (another host's lock: half of it), so that
  * the manager is never held long by a retry. Checks run one after the other, never two at once; a
- * check that finds nothing to retry does not wait for the manager's running operation.
+ * check that finds nothing to retry does not wait for the manager's running operation. A check
+ * that dies is logged (Effect's logger) and the next one runs as planned.
  *
  * @module
  */
@@ -39,11 +40,16 @@ export const retryFailedPlugins = (
   Effect.gen(function* () {
     const manager = yield* PluginManager;
     const interval = Duration.fromInputUnsafe(options.interval ?? "30 seconds");
-    const check = manager.retryFailed({
-      olderThan: interval,
-      backoff: { max: options.maxInterval ?? "10 minutes" },
-      ...(options.migrationTimeout === undefined ? {} : { migrationTimeout: options.migrationTimeout }),
-    });
+    const check = manager
+      .retryFailed({
+        olderThan: interval,
+        backoff: { max: options.maxInterval ?? "10 minutes" },
+        ...(options.migrationTimeout === undefined ? {} : { migrationTimeout: options.migrationTimeout }),
+      })
+      .pipe(
+        // A defect in one check is logged; the next check runs as planned.
+        Effect.catchDefect(defect => Effect.logError("plugin retry check failed", defect))
+      );
     yield* Effect.forkScoped(check.pipe(Effect.repeat(Schedule.spaced(interval)), Effect.asVoid));
   });
 

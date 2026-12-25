@@ -8,7 +8,7 @@ import {
   type PluginManagerShape,
 } from "@neotamia/ntplatform-core";
 import { definePlugin, type Logger } from "@neotamia/ntplatform-sdk";
-import { Clock, Duration, Effect, Exit, Fiber, Scope } from "effect";
+import { Clock, Duration, Effect, Exit, Fiber, Logger as EffectLogger, Scope } from "effect";
 import { TestClock } from "effect/testing";
 
 const silent: Logger = { info() {}, warn() {}, error() {} };
@@ -293,4 +293,28 @@ test("ages failures by the monotonic clock, not the wall clock", async () => {
       expect(yield* manager.retryFailed({ olderThan: "30 seconds" })).toEqual(["notes"]);
     }).pipe(Effect.orDie, Effect.provideService(Clock.Clock, clock))
   );
+});
+
+test("logs a check that dies and goes on with the next ones", async () => {
+  let checks = 0;
+  const logged: unknown[] = [];
+  const manager = Effect.runSync(makePluginManager({ logger: () => silent }));
+  const dying: PluginManagerShape = {
+    ...manager,
+    retryFailed: () => Effect.suspend(() => (++checks === 1 ? Effect.die(new Error("boom")) : Effect.succeed([]))),
+  };
+  const logger = EffectLogger.make(({ message }) => void logged.push(message));
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      yield* retryFailedPlugins({ interval: "30 seconds" }).pipe(
+        Effect.provideService(PluginManager, dying),
+        Scope.provide(scope)
+      );
+      yield* TestClock.adjust("1 minute");
+      yield* Scope.close(scope, Exit.void);
+    }).pipe(Effect.provide(TestClock.layer()), Effect.provide(EffectLogger.layer([logger])))
+  );
+  expect(checks).toBe(3);
+  expect(JSON.stringify(logged)).toContain("plugin retry check failed");
 });
