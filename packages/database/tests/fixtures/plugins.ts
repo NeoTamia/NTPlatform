@@ -3,7 +3,7 @@ import { definePlugin, type PluginDefinition } from "@neotamia/ntplatform-sdk";
 import { PluginDatabase, connectPluginDatabase, type PluginDb } from "@neotamia/ntplatform-sdk/database";
 import { Effect } from "effect";
 
-export const migrationsOf = (name: "notes" | "notes-v2" | "journal" | "broken" | "slow") =>
+export const migrationsOf = (name: "notes" | "notes-v2" | "journal" | "broken" | "slow" | "stuck") =>
   fileURLToPath(new URL(`./${name}/migrations`, import.meta.url));
 
 /** A plugin with migrations that hands its database to `connected` while it is enabled. */
@@ -39,3 +39,12 @@ export const notesV2 = (broken: boolean): PluginDefinition =>
 
 /** A plugin whose only migration takes 400 ms. */
 export const slowPlugin = definePlugin({ id: "slow", name: "Slow", migrations: migrationsOf("slow") });
+
+/** Advisory lock that the migration of {@link stuckPlugin} waits for, inside its transaction. */
+export const STUCK_GATE = 424242;
+
+/**
+ * A plugin whose migration creates its schema and a table, then waits for {@link STUCK_GATE}
+ * before it creates a second table: held by a test, it keeps the migration halfway.
+ */
+export const stuckPlugin = definePlugin({ id: "stuck", name: "Stuck", migrations: migrationsOf("stuck") });

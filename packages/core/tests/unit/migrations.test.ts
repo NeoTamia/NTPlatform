@@ -180,16 +180,18 @@ describe("migrations that outlive their wait", () => {
     expect(slow.finished).toEqual([migrations, migrations]);
   });
 
-  test("unregister does not wait for them, close does", async () => {
+  test("unregister does not wait for them, close cancels them and waits for the cancellation", async () => {
+    const { lines, log } = recorder();
     const slow = slowMigrator(() => 100);
-    const manager = await managerWith(() => slow.migrator);
+    const manager = await managerWith(() => slow.migrator, log);
     await run(manager.register(notes()));
     await run(manager.enable("notes"));
     await run(manager.unregister("notes"));
     expect(await run(manager.list)).toEqual([]);
     expect(slow.finished).toEqual([]);
     await run(manager.close);
-    expect(slow.finished).toEqual([migrations]);
+    expect(slow.finished).toEqual([]);
+    expect(lines).toContain("info plugin migrations cancelled");
   });
 
   test("a host still migrating elsewhere fails the plugin as locked, which enableAll retries", async () => {

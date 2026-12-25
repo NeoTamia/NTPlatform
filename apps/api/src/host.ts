@@ -55,10 +55,15 @@ export interface HostOptions {
   readonly drainTimeout?: Duration.Input;
   /**
    * How long `stop` waits for the watcher and the retries to stop. An operation of the loader is
-   * never cut halfway, and one may last as long as a plugin's migrations: past this wait, `stop`
-   * logs it and stops the plugins anyway. Defaults to 5 seconds.
+   * never cut halfway (the manager cuts its waits short, but loading a module is not one of them):
+   * past this wait, `stop` logs it and stops the plugins anyway. Defaults to 5 seconds.
    */
   readonly stopTimeout?: Duration.Input;
+  /**
+   * How long stopping the plugins may take in all, counted from the start of `stop` (the wait for
+   * the watcher included): see the manager's `shutdownTimeout`. Defaults to 15 seconds.
+   */
+  readonly shutdownTimeout?: Duration.Input;
   readonly log?: Log;
 }
 
@@ -72,11 +77,18 @@ export interface HostOptions {
  */
 export const IDLE_TIMEOUT_SECONDS = 255;
 
-/** The bounds of one plugin's lifecycle steps, as the manager runs them. */
+/**
+ * How long the listener may still wait for open connections once every plugin has stopped, in
+ * milliseconds: plugin requests ended with their plugin, so what is left is cut.
+ */
+const LISTENER_GRACE_MS = 1_000;
+
+/** The bounds of one plugin's lifecycle steps, and of the shutdown, as the manager runs them. */
 interface LifecycleTimeouts {
   readonly enableTimeout: Duration.Input;
   readonly disableTimeout: Duration.Input;
   readonly migrationTimeout: Duration.Input;
+  readonly shutdownTimeout: Duration.Input;
 }
 
 export async function createHost(options: HostOptions) {
@@ -86,6 +98,7 @@ export async function createHost(options: HostOptions) {
     enableTimeout: options.enableTimeout ?? "10 seconds",
     disableTimeout: options.disableTimeout ?? "10 seconds",
     migrationTimeout: options.migrationTimeout ?? "5 minutes",
+    shutdownTimeout: options.shutdownTimeout ?? "15 seconds",
   };
   const routes = makePluginRoutes(options.drainTimeout === undefined ? {} : { drainTimeout: options.drainTimeout });
   const http = Context.make(Http, routes.http);
@@ -150,20 +163,33 @@ export async function createHost(options: HostOptions) {
     runtime,
     idleTimeout: IDLE_TIMEOUT_SECONDS,
     /**
-     * Stops the watcher and the retries (waiting at most `stopTimeout` for an operation of the
-     * loader that runs), then the listener and every plugin together, then the runtime. The listener waits for open connections, and only stopping the plugins ends their
-     * requests and cuts their streams: one after the other, an open SSE stream would hold the
-     * listener until the shutdown deadline. The runtime goes last: disposing it interrupts the
-     * request fibers, which would answer 500. It closes the loader (which unregisters its plugins
-     * and releases their modules), then the manager.
+     * Stops the host within `shutdownTimeout`, plus a second for the listener. First the manager
+     * halts: the operation that runs stops waiting (an admin's enable answers), the migrations
+     * that run are cancelled and rolled back, and no plugin starts any more. Then the watcher and
+     * the retries stop (waiting at most `stopTimeout` for an operation of the loader that runs),
+     * then the listener and every plugin together, then the runtime. The listener waits for open
+     * connections, and only stopping the plugins ends their requests and cuts their streams: one
+     * after the other, an open SSE stream would hold the listener until the shutdown deadline.
+     * Connections still open a second after the plugins stopped are cut. The runtime goes last:
+     * disposing it interrupts the request fibers, which would answer 500. It closes the loader
+     * (which unregisters its plugins and releases their modules), then the manager. A release
+     * still running past the budget is a detached fiber that the dispose does not wait for: the
+     * process exit that follows `stop` cuts it.
      */
     async stop(): Promise<void> {
+      await runtime.runPromise(PluginManager.use(manager => manager.halt));
       const stopped = await Promise.race([
         Effect.runPromise(Scope.close(background, Exit.void)).then(() => true),
         Bun.sleep(Duration.toMillis(stopTimeout)).then(() => false),
       ]);
       if (!stopped) log("warn", "shutdown.plugin_watcher.timeout");
-      await Promise.all([app.stop(), runtime.runPromise(PluginManager.use(manager => manager.disableAll))]);
+      const listener = Promise.resolve(app.stop());
+      await runtime.runPromise(PluginManager.use(manager => manager.disableAll));
+      const closed = await Promise.race([listener.then(() => true), Bun.sleep(LISTENER_GRACE_MS).then(() => false)]);
+      if (!closed) {
+        log("warn", "shutdown.listener.forced");
+        await app.stop(true);
+      }
       await runtime.dispose();
     },
   };

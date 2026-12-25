@@ -48,11 +48,20 @@ try {
   process.exit(1);
 }
 
+/**
+ * Last resort only, under `stop_grace_period` (30 seconds): `host.stop` ends within its shutdown
+ * budget (15 seconds, plus a second for the listener), and closing the pool within 5 seconds.
+ */
+const SHUTDOWN_DEADLINE_MS = 25_000;
+
 let stopping = false;
 async function shutdown(): Promise<void> {
   if (stopping) return;
   stopping = true;
-  const deadline = setTimeout(() => process.exit(1), 25_000);
+  const deadline = setTimeout(() => {
+    log("error", "shutdown.deadline");
+    process.exit(1);
+  }, SHUTDOWN_DEADLINE_MS);
   deadline.unref();
   try {
     await host?.stop();
