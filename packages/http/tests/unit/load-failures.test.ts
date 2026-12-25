@@ -153,6 +153,20 @@ describe("describeLoadFailure", () => {
     });
   });
 
+  test("never serves what a new version's enable threw", () => {
+    const thrown = "ENOENT: no such file or directory, open '/run/secrets/stripe'";
+    const error = new ReplaceFailed({
+      id: "notes",
+      reason: thrown,
+      restored: true,
+      current: "previous",
+      failure: "error",
+    });
+    const { message } = describeAt(join(directory, "notes"), error, { directory });
+    expect(message).not.toContain("ENOENT");
+    expect(message).not.toContain("/run/secrets");
+  });
+
   test("writes messages without paths or raw causes", () => {
     const path = join(directory, "notes");
     const module = join(path, "src", "plugin.ts");
@@ -172,8 +186,26 @@ describe("describeLoadFailure", () => {
       ],
       [new FileSystemError({ path, cause: new Error(secret) }), "A directory or file of the package could not be read"],
       [
-        new ReplaceFailed({ id: "notes", reason: "no database", restored: true, current: "previous" }),
-        'The new version of "notes" did not start (no database); the previous version runs again',
+        new ReplaceFailed({
+          id: "notes",
+          reason: "no database",
+          restored: true,
+          current: "previous",
+          failure: "error",
+        }),
+        'The new version of "notes" did not start (its enable failed); the previous version runs again',
+      ],
+      [
+        new ReplaceFailed({ id: "notes", reason: "x", restored: false, current: "previous", failure: "timeout" }),
+        'The new version of "notes" did not start (its enable timed out); the previous version did not restart either',
+      ],
+      [
+        new ReplaceFailed({ id: "notes", reason: "x", restored: false, current: "new", failure: "pending" }),
+        'The new version of "notes" did not start (its migrations still run); the new version stays in place until its migrations finish',
+      ],
+      [
+        new ReplaceFailed({ id: "notes", reason: "waits for Database", restored: true, current: "previous" }),
+        'The new version of "notes" did not start (it waits for services); the previous version runs again',
       ],
     ];
     for (const [error, message] of cases) expect(describeAt(path, error, { directory }).message).toBe(message);

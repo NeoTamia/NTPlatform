@@ -9,7 +9,13 @@
  * @module
  */
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import type { PluginLoadError, PluginLoadFailure, PluginLoadSource } from "@neotamia/ntplatform-contracts";
+import type {
+  FailureReason,
+  PluginLoadError,
+  PluginLoadFailure,
+  PluginLoadSource,
+} from "@neotamia/ntplatform-contracts";
+import type { ReplaceFailed } from "@neotamia/ntplatform-core";
 import type { RecordedLoadFailure } from "@neotamia/ntplatform-core/discovery";
 
 /** Where the loader looks for packages, as given to it. */
@@ -115,12 +121,49 @@ function messageOf(error: LoaderError): string {
       return `Invalid plugin module: ${error.reason}`;
     case "FileSystemError":
       return "A directory or file of the package could not be read";
+    case "ReplaceFailed":
+      return replaceMessage(error);
+    // Ids, service keys and the manager's own reasons.
     case "DuplicatePlugin":
     case "InvalidPlugin":
     case "ServiceConflict":
     case "UnknownPlugin":
-    case "ReplaceFailed":
       return error.message;
+  }
+}
+
+/**
+ * The outcome of an upgrade that did not start. Not `error.message`: its reason is the message of
+ * whatever the new version's `enable` threw, which may name a secret file or a connection string.
+ */
+function replaceMessage({ id, failure, current, restored }: ReplaceFailed): string {
+  const outcome =
+    current === "new"
+      ? "the new version stays in place until its migrations finish"
+      : restored
+        ? "the previous version runs again"
+        : "the previous version did not restart either";
+  return `The new version of "${id}" did not start (${failure === undefined ? "it waits for services" : reasonText(failure)}); ${outcome}`;
+}
+
+function reasonText(reason: FailureReason): string {
+  switch (reason) {
+    case "error":
+      return "its enable failed";
+    case "timeout":
+      return "its enable timed out";
+    case "interrupted":
+      return "its start was interrupted";
+    case "contract":
+      return "it did not provide the services it declares";
+    case "cycle":
+      return "its services form a dependency cycle";
+    case "migration":
+      return "its migrations failed";
+    case "locked":
+      return "another host holds its migrations";
+    case "pending":
+      return "its migrations still run";
   }
 }
 
