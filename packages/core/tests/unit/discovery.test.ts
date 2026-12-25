@@ -134,7 +134,7 @@ describe("discovery", () => {
     expect(JSON.stringify(logs)).not.toContain("secret detail");
   });
 
-  test("dates a failure with the Clock, from its first occurrence until the package fails another way", async () => {
+  test("dates a failure with the Clock, from its first occurrence until the package fails another way (error or message)", async () => {
     const path = join(paths.plugins, "flaky");
     await writePackage(path, { "package.json": manifest("flaky"), "src/plugin.ts": "throw new Error();" });
     const { run } = await setup();
@@ -150,13 +150,21 @@ describe("discovery", () => {
         yield* Effect.promise(() => writePackage(path, { "package.json": "{" }));
         yield* TestClock.adjust("1 minute");
         yield* loader.discover;
-        return [first, again, yield* sinceNow()];
+        const other = yield* sinceNow();
+        // Another reason for the same error: the package fails another way.
+        yield* Effect.promise(() =>
+          writePackage(path, { "package.json": manifest("flaky", { plugin: "./src/missing.ts" }) })
+        );
+        yield* TestClock.adjust("1 minute");
+        yield* loader.discover;
+        return [first, again, other, yield* sinceNow()];
       }).pipe(Effect.provide(TestClock.layer()))
     );
     expect(dates).toEqual([
       ["ImportFailed", 0],
       ["ImportFailed", 0],
       ["InvalidManifest", 120_000],
+      ["InvalidManifest", 180_000],
     ]);
   });
 });
