@@ -892,9 +892,10 @@ export const makePluginLoader = (
               );
               yield* swapped;
               failures.delete(path);
-              // `replace` restarts only a running plugin; a failed one gets another chance.
+              // `replace` restarts only a running plugin; a failed one gets another chance, unless
+              // someone disabled it meanwhile (checked under the manager's lock).
               if (Option.isSome(previous) && previous.value.state === "failed") {
-                yield* Effect.ignore(manager.enable(id));
+                yield* Effect.ignore(manager.enable(id, { unlessDisabled: true }));
               }
               // A version that loaded but fails to start again makes the next automatic retry wait
               // longer, as a version that fails to load does.

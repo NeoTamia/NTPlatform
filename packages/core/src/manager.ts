@@ -198,6 +198,15 @@ export interface PluginManagerOptions<HostServices = never> {
   readonly shutdownTimeout?: Duration.Input;
 }
 
+export interface EnableOptions {
+  /**
+   * Leaves a plugin that was disabled explicitly as it is, checked under the manager's lock: for a
+   * start the host decides on its own (the plugin loader's), which must not undo an admin's
+   * disable that came first.
+   */
+  readonly unlessDisabled?: boolean;
+}
+
 export interface RetryFailedOptions {
   /** Only these plugins. Defaults to every plugin. */
   readonly ids?: readonly string[];
@@ -250,7 +259,7 @@ export interface PluginManagerShape {
    * Enables a plugin, or makes it wait for the services it requires. A failure is reported in the
    * returned status, not as an error. Enabling a provider also starts the plugins waiting for it.
    */
-  readonly enable: (id: string) => Effect.Effect<PluginStatus, UnknownPlugin>;
+  readonly enable: (id: string, options?: EnableOptions) => Effect.Effect<PluginStatus, UnknownPlugin>;
   /** Disables a plugin until it is enabled again. Its dependents wait for a provider. */
   readonly disable: (id: string) => Effect.Effect<PluginStatus, UnknownPlugin>;
   /**
@@ -1089,10 +1098,11 @@ export const makePluginManager = <HostServices = never>(
             entries.delete(id);
           })
         ),
-      enable: id =>
+      enable: (id, { unlessDisabled = false } = {}) =>
         serialized(op =>
           Effect.gen(function* () {
             const entry = yield* find(id);
+            if (unlessDisabled && !entry.wanted) return toStatus(entry);
             // Starting a plugin by hand means the host runs again, unless it is stopping right now:
             // `retryFailed` would otherwise go on trying the failed plugins.
             if (!halting()) stopping = false;

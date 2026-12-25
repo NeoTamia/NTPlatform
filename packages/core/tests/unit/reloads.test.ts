@@ -787,6 +787,34 @@ describe("a plugin whose lazy import fails in enable (#13)", () => {
     expect(await state("waited")).toBe("disabled");
   });
 
+  test("a plugin disabled by hand while its upgrade replaces it stays disabled", async () => {
+    const imports = "replacedImports";
+    await writePackage(join(paths.plugins, "replaced"), {
+      "package.json": manifest("replaced"),
+      "src/part.ts": `export const part = ;`,
+      "src/plugin.ts": recorder("replaced", {
+        prelude: `Reflect.set(globalThis, "${imports}", (Reflect.get(globalThis, "${imports}") ?? 0) + 1);`,
+        body: `const { part } = yield* Effect.promise(() => import("./part"));\n    void part;`,
+      }),
+    });
+    // Its enable holds the manager's lock for a while.
+    await pluginPackage(join(paths.plugins, "busy"), "busy", { body: `yield* Effect.sleep("300 millis");` });
+    const { run, state } = await setup();
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    await run((_, manager) => manager.disable("busy"));
+    expect(await state("replaced")).toBe("failed");
+
+    const busy = run((_, manager) => manager.enable("busy"));
+    const upgrading = run(loader => loader.upgrade("replaced"));
+    // The new version loaded: its `replace` waits behind "busy", and the disable behind it.
+    await eventually(() => Reflect.get(globalThis, imports) === 2);
+    await Bun.sleep(30);
+    const disabling = run((_, manager) => manager.disable("replaced"));
+    await Promise.all([busy, upgrading, disabling]);
+    expect(await state("replaced")).toBe("disabled");
+  });
+
   test("a plugin disabled by hand is not started by a fix", async () => {
     await lazyBroken("lazy");
     const { run, state, watch } = await setup();

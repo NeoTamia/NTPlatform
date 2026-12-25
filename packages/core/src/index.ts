@@ -6,6 +6,7 @@ export {
   ServiceConflict,
   UnknownPlugin,
   makePluginManager,
+  type EnableOptions,
   type FailureReason,
   type PluginFailure,
   type PluginManagerOptions,
