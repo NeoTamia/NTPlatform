@@ -246,8 +246,10 @@ describe("retryFailed", () => {
 });
 
 describe("retries and migrations", () => {
-  test("leaves a plugin whose migrations still run on this host until they end", async () => {
+  test("leaves a plugin whose migrations still run on this host until they end, and says so once", async () => {
     let runs = 0;
+    const warnings: string[] = [];
+    const recorder: Logger = { ...silent, warn: message => void warnings.push(message) };
     const migrator = PluginMigrator.of({
       migrate: () =>
         Effect.andThen(
@@ -257,7 +259,7 @@ describe("retries and migrations", () => {
     });
     await Effect.runPromise(
       Effect.gen(function* () {
-        const manager = yield* makePluginManager({ logger: () => silent, migrationTimeout: "1 minute" }).pipe(
+        const manager = yield* makePluginManager({ logger: () => recorder, migrationTimeout: "1 minute" }).pipe(
           Effect.provideService(PluginMigrator, migrator)
         );
         yield* manager.register(notes);
@@ -269,7 +271,9 @@ describe("retries and migrations", () => {
         // Past the release wait a retry would spend on the running migrations before starting them again.
         yield* TestClock.adjust("11 seconds");
         expect(yield* Fiber.join(retry)).toEqual([]);
+        expect(yield* manager.retryFailed()).toEqual([]);
         expect(runs).toBe(1);
+        expect(warnings).toEqual(["plugin not retried while its migrations still run on this host"]);
         yield* TestClock.adjust("4 minutes");
         expect(yield* manager.retryFailed()).toEqual(["notes"]);
         expect(yield* state(manager)).toBe("enabled");

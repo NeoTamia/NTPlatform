@@ -248,7 +248,9 @@ export interface PluginManagerShape {
   /**
    * Enables again the plugins that failed for a reason that may pass (`interrupted`, `locked`,
    * `pending`), then the plugins waiting for them, and returns the ids it tried. A plugin disabled
-   * explicitly is never retried, nor one whose migrations still run, and nothing else is enabled.
+   * explicitly is never retried, nor one whose migrations still run on this host (logged once:
+   * migrations that never end keep the plugin out of the retries until the host restarts), and
+   * nothing else is enabled.
    * After `disableAll`, it does nothing until `enableAll` or `enable` runs: a retry never restarts
    * a plugin while the host stops. When no plugin is due, it returns at
    * once, without waiting for the operation that runs. Once the manager is closed it does nothing.
@@ -291,6 +293,8 @@ interface Entry {
   failedAt?: number;
   /** Retries in a row that failed again, for `retryFailed`'s backoff. Reset once it runs or stops. */
   retries?: number;
+  /** `retryFailed` logged that it leaves the plugin while its migrations run; cleared on a change. */
+  skipReported?: true;
   suspendedBy?: string;
   scope?: Scope.Closeable;
   provided?: Context.Context<never>;
@@ -426,6 +430,7 @@ export const makePluginManager = <HostServices = never>(
       if (state === "enabled" || state === "disabled" || state === "registered") delete entry.retries;
       delete entry.failure;
       delete entry.failedAt;
+      delete entry.skipReported;
       delete entry.suspendedBy;
       Object.assign(entry, details);
     };
@@ -948,15 +953,21 @@ export const makePluginManager = <HostServices = never>(
           const ids = retry.ids === undefined ? undefined : new Set(retry.ids);
           const delayOf = (entry: Entry) =>
             retry.backoff === undefined ? olderThan : Math.min(olderThan * 2 ** (entry.retries ?? 0), maxDelay);
-          const due = (entry: Entry) =>
+          const dueButMigrating = (entry: Entry) =>
             entry.wanted &&
             entry.state === "failed" &&
             entry.failure !== undefined &&
             RETRYABLE.has(entry.failure.reason) &&
             (ids === undefined || ids.has(entry.definition.id)) &&
-            elapsedMillis() - (entry.failedAt ?? 0) >= delayOf(entry) &&
-            // A retry while this host still migrates it would only start the same run again.
-            !migratingHere(entry);
+            elapsedMillis() - (entry.failedAt ?? 0) >= delayOf(entry);
+          // A retry while this host still migrates it would only start the same run again.
+          const due = (entry: Entry) => dueButMigrating(entry) && !migratingHere(entry);
+          for (const entry of entries.values()) {
+            if (entry.skipReported || !dueButMigrating(entry) || !migratingHere(entry)) continue;
+            // Said once: a run that never ends keeps the plugin out of the retries until a restart.
+            entry.skipReported = true;
+            entry.log.warn("plugin not retried while its migrations still run on this host");
+          }
           // Checked again under the lock: the operation that runs may change the plugins.
           if (closed || stopping || ![...entries.values()].some(due)) return Effect.succeed([]);
           return serialized(
