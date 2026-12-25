@@ -343,6 +343,8 @@ interface Operation {
   interrupted: boolean;
   /** Replaces `migrationTimeout` for the migrations of this operation (a retry's). */
   migrationTimeout?: Duration.Duration;
+  /** Set once this operation started migrations: they may have committed, even if cancelled. */
+  migrated?: true;
 }
 
 /** References of the host runtime that every plugin inherits. */
@@ -656,6 +658,7 @@ export const makePluginManager = <HostServices = never>(
         );
         // Interruptible, but only a shutdown interrupts it: the timeout and the caller stop waiting.
         const running = yield* startCleanup(entry, migration, { migration: true });
+        op.migrated = true;
         const outcome = yield* op.restore(untilHalt(Fiber.await(running.fiber), timeout)).pipe(Effect.exit);
         if (Exit.isFailure(outcome)) {
           watch.abandoned = true;
@@ -1040,15 +1043,23 @@ export const makePluginManager = <HostServices = never>(
                       .join(", ")}`
                   : (entry.failure?.message ?? "it failed");
               const failure = entry.state === "failed" && entry.failure ? { failure: entry.failure.reason } : {};
-              if (halting()) {
-                // The host stops: the previous version is put back, to run at the next start.
-                entry.definition = previous;
+              /**
+               * The host stops: nothing restarts. The new version stays once its migrations
+               * started, since they may have committed before their cancellation took effect
+               * (the next start runs them again, a no-op if so); otherwise the previous one is
+               * put back.
+               */
+              const stoppedDuringUpgrade = () => {
+                const current = op.migrated ? "new" : "previous";
+                if (current === "previous") entry.definition = previous;
                 if (entry.state !== "failed") fail(entry, "interrupted", "the host stopped during the upgrade");
                 const stoppedBy = entry.failure ? { failure: entry.failure.reason } : {};
-                return yield* new ReplaceFailed({ id, reason, restored: false, current: "previous", ...stoppedBy });
-              }
+                return new ReplaceFailed({ id, reason, restored: false, current, ...stoppedBy });
+              };
+              if (halting()) return yield* stoppedDuringUpgrade();
               // The previous version only comes back once the new one has fully stopped.
-              yield* awaitCleanups(cleanup => cleanup.pluginId === id, entry.log);
+              yield* awaitCleanups(cleanup => cleanup.pluginId === id, entry.log, { untilHalt: true });
+              if (halting()) return yield* stoppedDuringUpgrade();
               entry.definition = previous;
               if ([...cleanups].some(cleanup => cleanup.pluginId === id)) {
                 fail(entry, "error", "the new version is still stopping; enable the plugin again once it has");

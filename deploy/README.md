@@ -60,12 +60,14 @@ left a second after the plugins stopped are cut. A 25 second deadline remains as
 exits with status 1 (logged as `shutdown.deadline`) if the database does not answer while the pool
 closes.
 
-What is not cut: a migration that committed before its session was terminated stays applied, and
-loading a plugin module (the watcher waits for it, bounded by its `loadTimeout`) goes on until the
-process exits. A `SIGTERM` before the API listens (its own migrations, then the first start of the
-plugins) ends the process at once, without cancelling: the migration session sees its client gone
-within a second, then rolls back and releases its lock. Migrations that never end, outside a
-shutdown, keep their plugin out of the automatic retries until the API restarts (logged once).
+What is not cut: a migration that committed before its session was terminated stays applied (an
+upgrade cut after its migrations started keeps the new version, whose migrations the next start runs
+again, a no-op if they had committed), and loading a plugin module (the watcher waits for it,
+bounded by its `loadTimeout`) goes on until the process exits. A `SIGTERM` before the API listens
+(its own migrations, then the first start of the plugins) ends the process at once, without
+cancelling: the migration session sees its client gone within a second, then rolls back and releases
+its lock. Migrations that never end, outside a shutdown, keep their plugin out of the automatic
+retries until the API restarts (logged once).
 
 ## Production
 

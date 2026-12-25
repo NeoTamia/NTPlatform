@@ -138,7 +138,7 @@ describe("a shutdown during migrations", () => {
     );
   });
 
-  test("an upgrade cut by the shutdown puts the previous version back, failed as interrupted", () => {
+  test("an upgrade cut during its migrations keeps the new version, failed as interrupted", () => {
     const slow = hourLongMigrations();
     const v1 = definePlugin({ id: "notes", name: "Notes" });
     const v2 = definePlugin({ id: "notes", name: "Notes v2", migrations });
@@ -154,18 +154,73 @@ describe("a shutdown during migrations", () => {
           const stopping = yield* timed(manager.disableAll);
           yield* TestClock.adjust("2 seconds");
           expect(endedAt(stopping)).toBe(1_100);
+          // The migrations may have committed just before their cancellation: the next start
+          // runs the new version, whose migrations are then a no-op or run again.
           expect(yield* Fiber.join(replacing)).toMatchObject({
             _tag: "ReplaceFailed",
-            current: "previous",
+            current: "new",
             restored: false,
             failure: "interrupted",
           });
           expect(yield* manager.status("notes")).toMatchObject({
-            name: "Notes",
+            name: "Notes v2",
             state: "failed",
             failure: { reason: "interrupted" },
           });
         })
+    );
+  });
+
+  test("an upgrade halted while its rollback waits for the new version's release keeps its failure", () => {
+    const v1 = definePlugin({ id: "notes", name: "Notes" });
+    // Never starts, and its cleanup then hangs: the rollback waits for it.
+    const v2 = definePlugin({
+      id: "notes",
+      name: "Notes v2",
+      enable: Effect.andThen(
+        Effect.addFinalizer(() => Effect.never),
+        Effect.never
+      ),
+    });
+    const timeouts: PluginManagerOptions = {
+      enableTimeout: "10 seconds",
+      disableTimeout: "10 seconds",
+      shutdownTimeout: "15 seconds",
+    };
+    return onTestClock([v1], timeouts, manager =>
+      Effect.gen(function* () {
+        yield* manager.enable("notes");
+        const replacing = yield* timed(Effect.flip(manager.replace("notes", v2)));
+        // Its enable times out at 10 s; the rollback then waits for the cleanup.
+        yield* TestClock.adjust("11 seconds");
+        yield* manager.halt;
+        yield* TestClock.adjust("1 second");
+        expect(endedAt(replacing)).toBe(11_000);
+        expect(yield* manager.status("notes")).toMatchObject({
+          name: "Notes",
+          state: "failed",
+          failure: { reason: "timeout", message: "enable did not finish within 10s" },
+        });
+      })
+    );
+  });
+
+  test("an upgrade cut before its migrations start puts the previous version back", () => {
+    const slow = hourLongMigrations();
+    const v1 = definePlugin({ id: "notes", name: "Notes" });
+    const v2 = definePlugin({ id: "notes", name: "Notes v2", migrations });
+    return onTestClock([v1], { migrator: slow.migrator }, manager =>
+      Effect.gen(function* () {
+        yield* manager.enable("notes");
+        yield* manager.halt;
+        expect(yield* Effect.flip(manager.replace("notes", v2))).toMatchObject({
+          _tag: "ReplaceFailed",
+          current: "previous",
+          failure: "interrupted",
+        });
+        expect(yield* manager.status("notes")).toMatchObject({ name: "Notes", state: "failed" });
+        expect(slow.events).toEqual([]);
+      })
     );
   });
 });
