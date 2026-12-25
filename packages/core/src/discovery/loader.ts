@@ -1221,25 +1221,29 @@ export const makePluginLoader = (
 
     return {
       discover: serialized(discover),
+      // Each failure is recorded under the lock: recorded after it, it could undo what a watcher
+      // batch that ran in between cleared (the package removed meanwhile).
       install: path =>
         serialized(
           Effect.andThen(
             Effect.sync(() => held.delete(resolve(path))),
             install(resolve(path))
-          )
-        ).pipe(
-          // Already installed from this path (the watcher came first): not a failure of it.
-          Effect.tapError(error =>
-            installedThere(resolve(path), error) ? Effect.void : report({ path: resolve(path), error })
+          ).pipe(
+            // Already installed from this path (the watcher came first): not a failure of it.
+            Effect.tapError(error =>
+              installedThere(resolve(path), error) ? Effect.void : report({ path: resolve(path), error })
+            )
           )
         ),
       upgrade: id =>
-        serialized(upgrade(id)).pipe(
-          Effect.tapError(error =>
-            Effect.suspend(() => {
-              const path = installed.get(id)?.package.path;
-              return path === undefined ? Effect.void : report({ path, error });
-            })
+        serialized(
+          upgrade(id).pipe(
+            Effect.tapError(error =>
+              Effect.suspend(() => {
+                const path = installed.get(id)?.package.path;
+                return path === undefined ? Effect.void : report({ path, error });
+              })
+            )
           )
         ),
       uninstall: id =>
