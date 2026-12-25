@@ -2,7 +2,7 @@
  * Reloads that must happen, or must not, once a package failed, migrates, or writes files of its own.
  */
 import { describe, expect, test } from "bun:test";
-import { rename, rm, utimes, writeFile } from "node:fs/promises";
+import { rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { MigrationFailed, MigrationLocked, ReplaceFailed, type PluginMigratorShape } from "@neotamia/ntplatform-core";
 import { Cause, Duration, Effect, Exit, Scope } from "effect";
@@ -583,5 +583,88 @@ describe("fifth review", () => {
     const exit = await Effect.runPromiseExit(Scope.provide(loader.watch, scope));
     await Effect.runPromise(Scope.close(scope, Exit.void));
     expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
+  });
+});
+
+/**
+ * Holds the first load of a package at two points of its top-level code: before it imports
+ * `./greeting`, and once it has. Later loads go through. Its plugin records the greeting it read.
+ */
+async function heldPackage(id: string) {
+  const name = `${id}Gate`;
+  const reached = { importing: Promise.withResolvers<void>(), imported: Promise.withResolvers<void>() };
+  const release = { importing: Promise.withResolvers<void>(), imported: Promise.withResolvers<void>() };
+  let first = true;
+  Reflect.set(globalThis, name, async (point: "importing" | "imported") => {
+    if (!first) return;
+    if (point === "imported") first = false;
+    reached[point].resolve();
+    await release[point].promise;
+  });
+  const path = await writePackage(join(paths.plugins, id), {
+    "package.json": manifest(id),
+    "src/greeting.ts": `export const greeting = "A";`,
+    "src/plugin.ts": recorder(id, {
+      prelude: `const gate = Reflect.get(globalThis, "${name}");
+await gate("importing");
+const { greeting } = await import("./greeting");
+await gate("imported");`,
+      body: `probe.record("${id} runs " + greeting);`,
+    }),
+  });
+  return { greeting: join(path, "src", "greeting.ts"), reached, release };
+}
+
+describe("a file written and written back while the package loads (#12)", () => {
+  for (const restoredTime of [false, true]) {
+    test(`reloads the package${restoredTime ? ", even when the modification time is restored" : ""}`, async () => {
+      const { greeting, reached, release } = await heldPackage(restoredTime ? "abat" : "aba");
+      const id = restoredTime ? "abat" : "aba";
+      // A whole second, which `utimes` sets back exactly: only the ctime then tells the writes.
+      const time = 1_700_000_000;
+      if (restoredTime) await utimes(greeting, time, time);
+      const { events, run, watch } = await setup();
+      const discovering = run(loader => loader.discover);
+      // Before the import: the loader fingerprinted "A". Someone writes "B", which the import reads.
+      await reached.importing.promise;
+      await Bun.sleep(20);
+      await writeFile(greeting, `export const greeting = "B";`);
+      release.importing.resolve();
+      // Before the loader fingerprints it again, "A" is back (a double save, a restored file).
+      await reached.imported.promise;
+      await Bun.sleep(20);
+      await writeFile(greeting, `export const greeting = "A";`);
+      if (restoredTime) {
+        await utimes(greeting, time, time);
+        expect((await stat(greeting)).mtimeMs).toBe(time * 1000);
+      }
+      release.imported.resolve();
+      await discovering;
+      await run((_, manager) => manager.enableAll);
+      expect(events).toContain(`${id} runs B`);
+      await watch();
+      await eventually(() => events.includes(`${id} runs A`));
+    });
+  }
+
+  test("a plugin whose import rewrites a file it imports, with the same contents, reloads once", async () => {
+    await writePackage(join(paths.plugins, "regen"), {
+      "package.json": manifest("regen"),
+      "src/config.ts": `export const config = 1;`,
+      "src/plugin.ts": recorder("regen", {
+        prelude: `import { config } from "./config";
+import { writeFileSync } from "node:fs";
+writeFileSync(new URL("./config.ts", import.meta.url), "export const config = 1;");
+void config;`,
+      }),
+    });
+    const { events, run, watch } = await setup();
+    await run(loader => loader.discover);
+    await run((_, manager) => manager.enableAll);
+    await watch();
+    // The first load cannot tell this from someone's double save: it reloads, once.
+    await eventually(() => count(events, "regen open") === 2);
+    await Bun.sleep(800);
+    expect(count(events, "regen open")).toBe(2);
   });
 });

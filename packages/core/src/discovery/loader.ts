@@ -27,7 +27,11 @@
  *   missing; a file written during a failed attempt that the import did not read is the package's
  *   own output (a crash log), and rewriting it retries nothing;
  * - a file that changed while a version loaded makes that version stale: it is recorded as it
- *   was before the load, so the change reloads the package;
+ *   was before the load, so the change reloads the package. A file written during the load with
+ *   the contents it had before counts too, by its times: the import may have read something else
+ *   in between (a double save, a restored file). Rewritten so in two loads in a row, it is taken
+ *   for the plugin's own doing and no longer counts, so a plugin that regenerates a file it
+ *   imports at load time reloads once, not forever;
  * - every automatic retry, and every reload of a stale version, waits a delay that grows with the
  *   failures in a row (`retryDelay`);
  * - a package uninstalled with `uninstall` stays uninstalled until its `package.json` changes or
@@ -215,11 +219,22 @@ export class PluginLoader extends Context.Service<PluginLoader, PluginLoaderShap
 
 /** A file that could not be read. */
 const MISSING = "";
+/**
+ * Recorded for a file written during a load with the contents it had before: the import may have
+ * read something else, so any change of it reloads the version, whatever its contents.
+ */
+const REWRITTEN = "\0rewritten";
 /** Files a plugin may import: a new one may be the module a failed load was missing. */
 const LOADABLE = /\.(?:[cm]?[jt]sx?|json5?|jsonc|toml|ya?ml|txt|html|wasm|node)$/u;
 /** Retries of an upgrade that another host's migrations held back. */
 const MIGRATION_RETRIES = 5;
 const MAX_RETRY_DELAY = 60_000;
+
+/** The package's loadable files before a load: their digests, and their times. */
+interface Fingerprints {
+  readonly digests: ReadonlyMap<string, string>;
+  readonly times: ReadonlyMap<string, string>;
+}
 
 /** What a load, or an attempt to load, read from a package. */
 interface Snapshot {
@@ -250,6 +265,8 @@ interface Installed {
   readonly retry?: Snapshot;
   /** Loaded files that changed during the load: its reload waits the retry delay. */
   readonly stale?: true;
+  /** Loaded files written during the load with the contents they had before it. */
+  readonly rewritten?: ReadonlySet<string>;
 }
 
 /** What the manifest tells about a package, before any of its code runs. */
@@ -367,22 +384,44 @@ export const makePluginLoader = (
         retiring.set(module, fiber);
       });
 
-    /** The digest a snapshot records for `file`: `touch package.json` asks for a reload, so its time counts. */
-    const digestNow = (file: string, root: string): Effect.Effect<string> =>
+    /**
+     * The digest a snapshot records for `file` (`touch package.json` asks for a reload, so its time
+     * counts), and its times, which tell a file written again with the same contents.
+     */
+    const fingerprintNow = (file: string, root: string): Effect.Effect<{ digest: string; time: string }> =>
       Effect.map(files.fingerprint(file), found => {
-        if (Option.isNone(found)) return MISSING;
-        const { digest, modifiedAt } = found.value;
-        return file === join(root, "package.json") ? `${digest}@${modifiedAt}` : digest;
+        if (Option.isNone(found)) return { digest: MISSING, time: MISSING };
+        const { digest, modifiedAt, changedAt } = found.value;
+        return {
+          digest: file === join(root, "package.json") ? `${digest}@${modifiedAt}` : digest,
+          time: `${modifiedAt}:${changedAt}`,
+        };
       });
 
+    const digestNow = (file: string, root: string): Effect.Effect<string> =>
+      Effect.map(fingerprintNow(file, root), ({ digest }) => digest);
+
+    /** The loadable files of the package. */
+    const loadableFiles = (root: string): Effect.Effect<string[]> =>
+      Effect.map(files.listFiles(root), all =>
+        own(
+          root,
+          all.filter(file => LOADABLE.test(file))
+        )
+      );
+
     /** The loadable files of the package and its `package.json`, fingerprinted before a load reads them. */
-    const fingerprintPackage = (root: string): Effect.Effect<ReadonlyMap<string, string>> =>
+    const fingerprintPackage = (root: string): Effect.Effect<Fingerprints> =>
       Effect.gen(function* () {
-        const all = yield* files.listFiles(root);
-        const loadable = own(root, [join(root, "package.json"), ...all.filter(file => LOADABLE.test(file))]);
-        return new Map(
-          yield* Effect.forEach(loadable, file => Effect.map(digestNow(file, root), digest => [file, digest] as const))
-        );
+        const loadable = [join(root, "package.json"), ...(yield* loadableFiles(root))];
+        const digests = new Map<string, string>();
+        const times = new Map<string, string>();
+        for (const file of loadable) {
+          const { digest, time } = yield* fingerprintNow(file, root);
+          digests.set(file, digest);
+          times.set(file, time);
+        }
+        return { digests, times };
       });
 
     /**
@@ -390,29 +429,51 @@ export const makePluginLoader = (
      * Fingerprinted again right after the import, a file that changed in between means the code
      * that runs is not what is on disk now: the version is `stale`, and its recorded "before"
      * makes the change reload it.
+     *
+     * A file written in between with the contents it had before is stale too (by its times): the
+     * import may have read what it held for a moment. Nothing tells that apart from a plugin that
+     * rewrites, as it loads, a file it imports, with the same contents. So a file `rewritten` by
+     * the previous load as well is taken for the plugin's doing: it reloads once, not forever.
      */
     const loadedSnapshot = (
       root: string,
-      before: ReadonlyMap<string, string>,
-      read: Iterable<string>
-    ): Effect.Effect<{ readonly snapshot: Snapshot; readonly stale: readonly string[] }> =>
+      before: Fingerprints,
+      read: Iterable<string>,
+      previouslyRewritten: ReadonlySet<string> = new Set()
+    ): Effect.Effect<{
+      readonly snapshot: Snapshot;
+      readonly stale: readonly string[];
+      readonly rewritten: ReadonlySet<string>;
+    }> =>
       Effect.gen(function* () {
         const stale: string[] = [];
+        const rewritten = new Set<string>();
         const recorded = new Map<string, string>();
         for (const file of own(root, [join(root, "package.json"), ...read])) {
-          const now = yield* digestNow(file, root);
-          const earlier = before.get(file);
-          if (earlier !== undefined && earlier !== now) stale.push(file);
-          recorded.set(file, earlier ?? now);
+          const now = yield* fingerprintNow(file, root);
+          const earlier = before.digests.get(file);
+          if (earlier === undefined) {
+            recorded.set(file, now.digest);
+          } else if (earlier !== now.digest) {
+            stale.push(file);
+            recorded.set(file, earlier);
+          } else if (before.times.get(file) !== now.time) {
+            rewritten.add(file);
+            const byThePlugin = previouslyRewritten.has(file);
+            if (!byThePlugin) stale.push(file);
+            recorded.set(file, byThePlugin ? earlier : REWRITTEN);
+          } else {
+            recorded.set(file, earlier);
+          }
         }
         const snapshot: Snapshot = {
           root,
           identity: yield* files.identity(root),
           read: recorded,
           existing: new Set(yield* files.listFiles(root)),
-          before,
+          before: before.digests,
         };
-        return { snapshot, stale };
+        return { snapshot, stale, rewritten };
       });
 
     /**
@@ -420,18 +481,20 @@ export const makePluginLoader = (
      * any), as it was before the attempt. A file the attempt created is recorded as it is now: a
      * crash log it wrote does not retry it when rewritten, unless it is loadable and changes.
      */
-    const failedSnapshot = (
-      root: string,
-      before: ReadonlyMap<string, string>,
-      read: Iterable<string>
-    ): Effect.Effect<Snapshot> =>
+    const failedSnapshot = (root: string, before: Fingerprints, read: Iterable<string>): Effect.Effect<Snapshot> =>
       Effect.gen(function* () {
         const all = yield* files.listFiles(root);
-        const recorded = new Map(before);
+        const recorded = new Map(before.digests);
         for (const file of own(root, [...all.filter(entry => LOADABLE.test(entry)), ...read])) {
           if (!recorded.has(file)) recorded.set(file, yield* digestNow(file, root));
         }
-        return { root, identity: yield* files.identity(root), read: recorded, existing: new Set(all), before };
+        return {
+          root,
+          identity: yield* files.identity(root),
+          read: recorded,
+          existing: new Set(all),
+          before: before.digests,
+        };
       });
 
     /** Failures (or stale loads) in a row for a package path: the next automatic retry waits longer. */
@@ -551,7 +614,7 @@ export const makePluginLoader = (
      */
     const attempt = <A, E>(
       path: string,
-      run: (read: Set<string>, before: ReadonlyMap<string, string>) => Effect.Effect<A, E>,
+      run: (read: Set<string>, before: Fingerprints) => Effect.Effect<A, E>,
       onFailure: (snapshot: Snapshot) => void
     ): Effect.Effect<A, E> =>
       Effect.gen(function* () {
@@ -585,7 +648,7 @@ export const makePluginLoader = (
             if (registered || installed.has(id)) return yield* new DuplicatePlugin({ id });
             const { definition, module } = yield* load(candidate.value, read);
             // Right after the import, before the version starts: what it read is what it runs.
-            const { snapshot, stale } = yield* loadedSnapshot(root, before, read);
+            const { snapshot, stale, rewritten } = yield* loadedSnapshot(root, before, read);
             // Registered before it ever ran: nothing can still be stopping.
             const status = yield* manager.register(definition).pipe(Effect.tapError(() => module.release));
             installed.set(id, {
@@ -593,6 +656,7 @@ export const makePluginLoader = (
               module,
               snapshot,
               ...(stale.length > 0 ? { stale: true as const } : {}),
+              ...(rewritten.size > 0 ? { rewritten } : {}),
             });
             attempts.delete(path);
             failures.delete(path);
@@ -719,7 +783,12 @@ export const makePluginLoader = (
               }
               const loaded = yield* load(candidate, read);
               // Right after the import, before `replace` starts it: what it read is what it runs.
-              const { snapshot, stale } = yield* loadedSnapshot(candidate.root, before, read);
+              const { snapshot, stale, rewritten } = yield* loadedSnapshot(
+                candidate.root,
+                before,
+                read,
+                current.rewritten
+              );
               const previous = yield* Effect.option(manager.status(id));
               const swapped = Effect.gen(function* () {
                 installed.set(id, {
@@ -727,6 +796,7 @@ export const makePluginLoader = (
                   module: loaded.module,
                   snapshot,
                   ...(stale.length > 0 ? { stale: true as const } : {}),
+                  ...(rewritten.size > 0 ? { rewritten } : {}),
                 });
                 // The previous version's release may outlive the manager's timeout.
                 yield* retire(current.module);

@@ -76,9 +76,9 @@ export const BunPluginFiles: Layer.Layer<PluginFiles> = Layer.succeed(PluginFile
     Effect.promise(async () => {
       try {
         // The time first: a write that lands between the two reads then looks newer, not older.
-        const { mtimeMs } = await stat(path);
+        const { mtimeMs, ctimeMs } = await stat(path);
         const contents = await readFile(path);
-        return Option.some({ digest: Bun.hash(contents).toString(36), modifiedAt: mtimeMs });
+        return Option.some({ digest: Bun.hash(contents).toString(36), modifiedAt: mtimeMs, changedAt: ctimeMs });
       } catch {
         return Option.none();
       }
