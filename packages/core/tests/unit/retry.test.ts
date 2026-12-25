@@ -8,7 +8,7 @@ import {
   type PluginManagerShape,
 } from "@neotamia/ntplatform-core";
 import { definePlugin, type Logger } from "@neotamia/ntplatform-sdk";
-import { Duration, Effect, Exit, Fiber, Scope } from "effect";
+import { Clock, Duration, Effect, Exit, Fiber, Scope } from "effect";
 import { TestClock } from "effect/testing";
 
 const silent: Logger = { info() {}, warn() {}, error() {} };
@@ -265,4 +265,32 @@ describe("retries and migrations", () => {
       }).pipe(Effect.orDie, Effect.provide(TestClock.layer()))
     );
   });
+});
+
+test("ages failures by the monotonic clock, not the wall clock", async () => {
+  const { state: lock, migrator } = lockable();
+  const time = { wall: 10 * 3_600_000, monotonic: 0 };
+  const clock: Clock.Clock = {
+    currentTimeMillisUnsafe: () => time.wall,
+    currentTimeMillis: Effect.sync(() => time.wall),
+    currentTimeNanosUnsafe: () => BigInt(time.wall) * 1_000_000n,
+    currentTimeNanos: Effect.sync(() => BigInt(time.wall) * 1_000_000n),
+    monotonicTimeNanosUnsafe: () => BigInt(time.monotonic) * 1_000_000n,
+    monotonicTimeNanos: Effect.sync(() => BigInt(time.monotonic) * 1_000_000n),
+    sleep: () => Effect.never,
+  };
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const manager = yield* makePluginManager({ logger: () => silent }).pipe(
+        Effect.provideService(PluginMigrator, migrator)
+      );
+      yield* manager.register(notes);
+      yield* manager.enableAll;
+      lock.locked = false;
+      // The wall clock is set back an hour while 31 seconds pass.
+      time.wall -= 3_600_000;
+      time.monotonic += 31_000;
+      expect(yield* manager.retryFailed({ olderThan: "30 seconds" })).toEqual(["notes"]);
+    }).pipe(Effect.orDie, Effect.provideService(Clock.Clock, clock))
+  );
 });

@@ -287,7 +287,7 @@ interface Entry {
   /** False once disabled explicitly: `enableAll` and provider returns leave the plugin off. */
   wanted: boolean;
   failure?: PluginFailure;
-  /** When the plugin failed, by the manager's clock: `retryFailed` leaves recent failures. */
+  /** When the plugin failed, by the manager's monotonic clock: `retryFailed` leaves recent failures. */
   failedAt?: number;
   /** Retries in a row that failed again, for `retryFailed`'s backoff. Reset once it runs or stops. */
   retries?: number;
@@ -360,6 +360,8 @@ export const makePluginManager = <HostServices = never>(
     const logger = options.logger ?? consoleLogger;
     const migrator = yield* Effect.serviceOption(PluginMigrator);
     const clock = yield* Clock.Clock;
+    /** Milliseconds on the monotonic clock: a wall-clock change does not age or rejuvenate failures. */
+    const elapsedMillis = () => Number(clock.monotonicTimeNanosUnsafe() / 1_000_000n);
     let closed = false;
     /** Set by `disableAll`, cleared by `enableAll`: `retryFailed` starts nothing in between. */
     let stopping = false;
@@ -430,7 +432,7 @@ export const makePluginManager = <HostServices = never>(
 
     const fail = (entry: Entry, reason: FailureReason, message: string) => {
       setState(entry, "failed", { failure: { reason, message } });
-      entry.failedAt = clock.currentTimeMillisUnsafe();
+      entry.failedAt = elapsedMillis();
       entry.log.error("plugin failed", { reason, error: message });
     };
 
@@ -950,7 +952,7 @@ export const makePluginManager = <HostServices = never>(
             entry.failure !== undefined &&
             RETRYABLE.has(entry.failure.reason) &&
             (ids === undefined || ids.has(entry.definition.id)) &&
-            clock.currentTimeMillisUnsafe() - (entry.failedAt ?? 0) >= delayOf(entry) &&
+            elapsedMillis() - (entry.failedAt ?? 0) >= delayOf(entry) &&
             // A retry while this host still migrates it would only start the same run again.
             !migratingHere(entry);
           // Checked again under the lock: the operation that runs may change the plugins.
