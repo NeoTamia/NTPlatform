@@ -78,7 +78,7 @@ function loadPluginsEnv(): PluginsEnv {
   if (invalid !== undefined) throw new Error(`PLUGINS_ALLOW_IDS contains an invalid plugin id: ${invalid}`);
   const trustDirectory = development && ids === undefined && paths === undefined && directory !== undefined;
   const retrySeconds = Number(process.env.PLUGINS_RETRY_SECONDS?.trim() || "30");
-  if (!Number.isFinite(retrySeconds) || retrySeconds <= 0) throw new Error("PLUGINS_RETRY_SECONDS must be positive");
+  if (!Number.isFinite(retrySeconds) || retrySeconds < 1) throw new Error("PLUGINS_RETRY_SECONDS must be at least 1");
   return {
     directory,
     allow: { ids: ids ?? [], paths: trustDirectory ? [directory] : (paths ?? []) },

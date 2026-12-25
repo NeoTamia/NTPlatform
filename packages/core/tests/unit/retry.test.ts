@@ -425,3 +425,37 @@ describe("retries racing an admin", () => {
     );
   });
 });
+
+test("keeps retrying with no wait after more than a thousand failed retries", async () => {
+  const { state: lock, migrator } = lockable();
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const manager = yield* makePluginManager({ logger: () => silent }).pipe(
+        Effect.provideService(PluginMigrator, migrator)
+      );
+      yield* manager.register(notes);
+      yield* manager.enable("notes");
+      const retry = manager.retryFailed({ olderThan: 0, backoff: { max: "1 minute" } });
+      yield* Effect.repeat(retry, { times: 1100 });
+      expect(lock.runs).toBe(1102);
+    }).pipe(Effect.orDie)
+  );
+});
+
+test("checks every second when given a zero interval", async () => {
+  let checks = 0;
+  const manager = Effect.runSync(makePluginManager({ logger: () => silent }));
+  const counting: PluginManagerShape = { ...manager, retryFailed: () => Effect.sync(() => (checks++, [])) };
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      yield* retryFailedPlugins({ interval: 0 }).pipe(
+        Effect.provideService(PluginManager, counting),
+        Scope.provide(scope)
+      );
+      yield* TestClock.adjust("3 seconds");
+      yield* Scope.close(scope, Exit.void);
+    }).pipe(Effect.provide(TestClock.layer()))
+  );
+  expect(checks).toBe(4);
+});

@@ -952,7 +952,10 @@ export const makePluginManager = <HostServices = never>(
             retry.backoff === undefined ? olderThan : Duration.toMillis(Duration.fromInputUnsafe(retry.backoff.max));
           const ids = retry.ids === undefined ? undefined : new Set(retry.ids);
           const delayOf = (entry: Entry) =>
-            retry.backoff === undefined ? olderThan : Math.min(olderThan * 2 ** (entry.retries ?? 0), maxDelay);
+            retry.backoff === undefined || olderThan === 0
+              ? olderThan
+              : // Past 30 doublings the cap has long been reached; 2 ** 1024 would be Infinity.
+                Math.min(olderThan * 2 ** Math.min(entry.retries ?? 0, 30), maxDelay);
           const dueButMigrating = (entry: Entry) =>
             entry.wanted &&
             entry.state === "failed" &&

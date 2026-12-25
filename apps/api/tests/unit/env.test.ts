@@ -125,7 +125,7 @@ describe("API environment", () => {
     await expect(loadApiEnv()).rejects.toThrow("PLUGINS_ALLOW_IDS contains an invalid plugin id: Not An Id");
     setEnv({ PLUGINS_WATCH: "maybe" });
     await expect(loadApiEnv()).rejects.toThrow("PLUGINS_WATCH must be true or false");
-    setEnv({ PLUGINS_RETRY_SECONDS: "0" });
-    await expect(loadApiEnv()).rejects.toThrow("PLUGINS_RETRY_SECONDS must be positive");
+    setEnv({ PLUGINS_RETRY_SECONDS: "0.5" });
+    await expect(loadApiEnv()).rejects.toThrow("PLUGINS_RETRY_SECONDS must be at least 1");
   });
 });

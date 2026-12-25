@@ -95,7 +95,7 @@ bundled into the API. The API reads:
 | `PLUGINS_ALLOW_IDS`     | none                                    | Comma-separated plugin ids the API trusts                                                                                                          |
 | `PLUGINS_ALLOW_PATHS`   | `PLUGINS_DIR` in development, else none | Comma-separated directories whose packages the API trusts (compared as real paths)                                                                 |
 | `PLUGINS_WATCH`         | `true` in development, else `false`     | Install, upgrade and uninstall packages as `PLUGINS_DIR` changes                                                                                   |
-| `PLUGINS_RETRY_SECONDS` | `30`                                    | First wait before retrying a plugin whose failure may pass (`locked`, `pending`, `interrupted`); doubled after each failed retry, up to 10 minutes |
+| `PLUGINS_RETRY_SECONDS` | `30` (at least `1`)                     | First wait before retrying a plugin whose failure may pass (`locked`, `pending`, `interrupted`); doubled after each failed retry, up to 10 minutes |
 
 Plugins are denied by default, as the loader does. "In development" means `NODE_ENV` is
 `development` or `test`; without `NODE_ENV`, the API takes the production defaults. Setting either

@@ -21,7 +21,7 @@ import { PluginManager } from "./manager";
 export interface PluginRetryOptions {
   /**
    * Time between two checks, and how old a failure must be before a check retries it. Defaults to
-   * 30 seconds.
+   * 30 seconds; zero means 1 second.
    */
   readonly interval?: Duration.Input;
   /** Longest wait before retrying a plugin that keeps failing. Defaults to 10 minutes. */
@@ -39,7 +39,9 @@ export const retryFailedPlugins = (
 ): Effect.Effect<void, never, PluginManager | Scope.Scope> =>
   Effect.gen(function* () {
     const manager = yield* PluginManager;
-    const interval = Duration.fromInputUnsafe(options.interval ?? "30 seconds");
+    const given = Duration.fromInputUnsafe(options.interval ?? "30 seconds");
+    // A zero interval would check without pause.
+    const interval = Duration.isZero(given) ? Duration.seconds(1) : given;
     const check = manager
       .retryFailed({
         olderThan: interval,
