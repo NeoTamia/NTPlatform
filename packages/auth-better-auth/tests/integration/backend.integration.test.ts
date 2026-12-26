@@ -358,6 +358,40 @@ describe("Better Auth backend", () => {
     await backend.grantRole("operator@example.test", "alpha:operator");
   });
 
+  test("keeps a user's role rules a few seconds, and forgets them when this instance changes a role", async () => {
+    const cached = createBetterAuthBackend({
+      databaseUrl: testDatabaseUrl(),
+      secret,
+      baseURL: api,
+      trustedOrigins: [dashboard],
+      clientAddress: { trustedProxies: "none" },
+      rateLimit: false,
+      rolesCacheSeconds: 1,
+    });
+    const rulesOf = (cookie: string) =>
+      Effect.runPromise(
+        RequestAbilities.use(port => port.forRequest(new Request(`${api}/api/v1/me`, { headers: { cookie } }))).pipe(
+          Effect.provide(cached.abilities)
+        )
+      ).then(caller => caller.ability.rules);
+    try {
+      const cookie = await signIn("operator@example.test", password);
+      const granted = await rulesOf(cookie);
+      expect(granted.length).toBeGreaterThan(0);
+      // Taken away elsewhere (another replica, the CLI): still granted here within the delay.
+      await sql`delete from ntplatform_auth.user_role where role_id = 'alpha:operator'
+        and user_id = (select id from ntplatform_auth.user where email = 'operator@example.test')`;
+      expect(await rulesOf(cookie)).toEqual(granted);
+      await Bun.sleep(1_100);
+      expect(await rulesOf(cookie)).toEqual([]);
+      // Given back by this instance: at once.
+      await cached.grantRole("operator@example.test", "alpha:operator");
+      expect(await rulesOf(cookie)).toEqual(granted);
+    } finally {
+      await cached.close();
+    }
+  });
+
   test("a user without a role is known, and may do nothing", async () => {
     await backend.createUser({ email: "nobody@example.test", name: "Nobody", password });
     await sql`update ntplatform_auth.user set name = '' where email = 'nobody@example.test'`;
