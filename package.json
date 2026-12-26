@@ -65,7 +65,7 @@
     "test:coverage": "turbo run test:coverage --env-mode=loose",
     "test:e2e": "bun --env-file=.env playwright test",
     "test:integration": "bun --env-file=.env tooling/assert-test-database.ts && bun --env-file=.env turbo run test:integration --concurrency=1 --env-mode=loose",
-    "test:modularity": "bash tooling/pack-npm.sh && bun --env-file=.env test tooling/modularity",
+    "test:modularity": "bun --env-file=.env tooling/assert-test-database.ts && bash tooling/pack-npm.sh && bun --env-file=.env test tooling/modularity",
     "test:unit": "turbo run test:unit",
     "typecheck": "turbo run typecheck",
     "pack:npm": "bash tooling/pack-npm.sh"

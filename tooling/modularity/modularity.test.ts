@@ -84,6 +84,17 @@ function testDatabaseUrl(): string {
   return value;
 }
 
+/** Fails at once, saying so, when nothing listens where `url` points: PostgreSQL is not running. */
+async function reachable(url: string): Promise<void> {
+  const { hostname, port } = new URL(url);
+  const socket = await Bun.connect({ hostname, port: Number(port || "5432"), socket: { data() {} } }).catch(
+    () => undefined
+  );
+  if (!socket)
+    throw new Error(`Nothing answers at ${hostname}:${port || "5432"} (TEST_DATABASE_URL): start PostgreSQL`);
+  socket.end();
+}
+
 /** A TCP port nothing listens on right now. */
 function freePort(): number {
   const server = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
@@ -123,6 +134,8 @@ async function run(scenario: Scenario): Promise<Report> {
     const prepared = Bun.spawnSync([...scenario.prepare], { cwd, stdout: "pipe", stderr: "pipe" });
     if (prepared.exitCode !== 0) throw new Error(`${scenario.prepare.join(" ")} failed:\n${prepared.stderr}`);
   }
+  const env = scenario.env?.({ testDatabaseUrl, port: freePort() }) ?? {};
+  if (env.DATABASE_URL === process.env.TEST_DATABASE_URL && env.DATABASE_URL) await reachable(env.DATABASE_URL);
   const reportDirectory = await mkdtemp(join(tmpdir(), "ntplatform-modularity-report-"));
   temporary.push(reportDirectory);
   const reportFile = join(reportDirectory, "report.json");
@@ -134,7 +147,7 @@ async function run(scenario: Scenario): Promise<Report> {
       HOME: process.env.HOME ?? "",
       NODE_ENV: "test",
       MODULARITY_REPORT: reportFile,
-      ...scenario.env?.({ testDatabaseUrl, port: freePort() }),
+      ...env,
     },
     readyWhen: scenario.readyWhen,
   });
