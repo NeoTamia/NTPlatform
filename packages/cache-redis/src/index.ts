@@ -4,13 +4,20 @@
  *
  * Keys live under `<keyPrefix>:<plugin id>:`, so several hosts can share one Redis with different
  * prefixes. TTLs are Redis' own (`PEXPIRE`). Tags are sorted sets scored by expiry, kept consistent
- * and bounded by Lua scripts (see `scripts.ts`). Prefix invalidation walks the keys with `SCAN`, never `KEYS`, so it does not
- * block the server; entries written while it runs may survive it. Works with Redis 7 or later and
- * with Valkey, standalone: Redis Cluster is not supported.
+ * and bounded by Lua scripts (see `scripts.ts`). Works with Redis 7 or later and with Valkey,
+ * standalone: Redis Cluster is not supported.
+ *
+ * Prefix invalidation walks the keys with `SCAN`, never `KEYS`, so it does not block the server;
+ * entries written while it runs may survive it. `SCAN MATCH` filters after reading: each
+ * invalidation reads every key of the Redis database, other hosts' and other applications'
+ * included. Give the cache a database of its own (`redis://host:6379/2`), or a Redis of its own
+ * when prefixes are invalidated often.
  *
  * Every command is bounded by `operationTimeout`: a Redis that does not answer fails the call with
- * `CacheUnavailable` instead of holding the request. The client reconnects on its own; once it
- * gives up, the next command connects again. The connection closes with the layer's scope, when
+ * `CacheUnavailable` instead of holding the request. It does not mean nothing changed: a command
+ * that timed out, or whose answer was lost with the connection, may still have run (a `set` may
+ * have written, a `delete` removed). The client reconnects on its own; once it gives up, the next
+ * command connects again. The connection closes with the layer's scope, when
  * the host stops, after its plugins.
  *
  * @module
@@ -127,7 +134,10 @@ export function makeRedisCacheStore(
       return connecting;
     };
 
-    /** Runs one command (or script) within the timeout. */
+    /**
+     * Runs one command (or script) within the timeout. A failure says the answer did not come back,
+     * not that Redis did nothing: the command may have run.
+     */
     const command = <A>(operation: CacheOperation, run: () => Promise<A>): Effect.Effect<A, CacheUnavailable> =>
       Effect.tryPromise({
         try: async () => {

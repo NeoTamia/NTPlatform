@@ -181,7 +181,10 @@ entries, so one plugin cannot flush the others; past the whole bound, the least 
 entries go. A value whose JSON exceeds 1 MiB is refused by every backend (`MAX_CACHE_VALUE_BYTES`). The Redis backend uses Bun's native client: Redis TTLs, tags as sorted sets scored by
 expiry (Lua scripts keep them exact, drop expired members on each write and expire them with their
 last entry), prefix invalidation with `SCAN` (never `KEYS`), a 2-second bound on each command, and
-the connection closed when the host stops, after its plugins. It needs a standalone Redis 7+ or
+the connection closed when the host stops, after its plugins. A `CacheUnavailable` from Redis does
+not mean nothing was written: a command that timed out may still have run. `SCAN MATCH` filters
+after reading, so each prefix invalidation reads every key of the Redis database: give the cache a
+database of its own (`redis://host:6379/2`), or a Redis of its own. It needs a standalone Redis 7+ or
 Valkey; Redis Cluster is not supported. For development, `docker compose --profile redis up -d
 redis` starts one on `127.0.0.1:${REDIS_HOST_PORT:-56399}`. A host built on the packages that does
 not want Redis installs only `@neotamia/ntplatform-cache-memory` and deletes the `redis` branch of
