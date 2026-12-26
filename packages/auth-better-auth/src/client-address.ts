@@ -81,6 +81,7 @@ export function resolveClientAddress(
     if (isIP(hop) === 0) return undefined;
     if (!trusts(proxies, hop)) return hop;
   }
-  // Every hop is a trusted proxy: the leftmost one is as close to the client as anyone wrote.
-  return hops[0];
+  // Every hop is a trusted proxy (a health check, a proxy's own request): the rightmost one, the
+  // socket's peer, is the only one nobody upstream could have written.
+  return peer;
 }

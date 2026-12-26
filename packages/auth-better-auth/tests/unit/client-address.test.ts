@@ -24,9 +24,9 @@ describe("client addresses", () => {
     expect(resolve("203.0.113.9", "2001:db8::1")).toBe("203.0.113.9");
     // The peer itself is not a trusted proxy: the header is someone else's word.
     expect(resolve("203.0.113.9", "198.51.100.1")).toBe("198.51.100.1");
-    // Every hop trusted: the leftmost one.
+    // Every hop trusted: the rightmost one, never a hop a client could have written on the left.
     expect(resolve(undefined)).toBe("10.0.0.1");
-    expect(resolve("10.0.0.3, 10.0.0.2")).toBe("10.0.0.3");
+    expect(resolve("10.0.0.3, 10.0.0.2")).toBe("10.0.0.1");
     // A hop that is not an address, reached through trusted proxies only: unknown.
     expect(resolve("not-an-address, 10.0.0.2")).toBeUndefined();
   });
