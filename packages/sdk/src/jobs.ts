@@ -60,40 +60,63 @@ export const isJobName = (name: string): boolean => name.length <= JOB_NAME_MAX_
 /** A JSON value, as payloads and results are stored. */
 export type Json = null | boolean | number | string | readonly Json[] | { readonly [key: string]: Json };
 
+/**
+ * Longest delay a setting accepts: 2^31 - 1 milliseconds (about 24.8 days), what timers and the
+ * backends' integer columns hold.
+ */
+export const MAX_DELAY: Duration.Duration = Duration.millis(2 ** 31 - 1);
+
 /** How long a failed attempt waits before the next one. */
 export interface Backoff {
   /** `exponential` (the default) doubles the delay after each failed attempt; `fixed` keeps it. */
   readonly type?: "exponential" | "fixed";
   /** Wait after the first failed attempt. */
   readonly delay: Duration.Input;
+  /** Longest wait an exponential backoff reaches. Defaults to 1 hour, at most {@link MAX_DELAY}. */
+  readonly maxDelay?: Duration.Input;
 }
 
 /**
- * At most `limit` jobs of the queue start per window of `interval`, across every host and worker.
- * A window opens with the first job that starts in it (the behaviour of BullMQ's limiter): with a
- * backlog, `limit` jobs start at once, then the next `limit` one `interval` later.
+ * At most `limit` jobs start per window of `interval`, across every host and worker.
+ *
+ * The window is fixed and opens with the first job that starts in it (the behaviour of BullMQ's
+ * limiter): with a backlog, `limit` jobs start at once, then the next `limit` one `interval`
+ * later. A sliding window of `interval` that straddles two fixed ones may therefore see up to
+ * `2 x limit` starts: against an external quota counted on a sliding window, keep a margin (for
+ * instance half the quota per window).
  */
 export interface RateLimit {
   readonly limit: number;
   readonly interval: Duration.Input;
+  /**
+   * Name of a quota the plugin's jobs share (kebab-case): every job with the same key counts
+   * against one window, whatever its queue. Give them the same `limit` and `interval`. Defaults to
+   * the job's name: its queue alone.
+   */
+  readonly key?: string;
 }
 
 /** How a job runs, as {@link defineJob} resolved it. */
 export interface JobSettings {
   /** Attempts in all, the first one included. */
   readonly attempts: number;
-  readonly backoff: { readonly type: "exponential" | "fixed"; readonly delay: Duration.Duration };
+  readonly backoff: {
+    readonly type: "exponential" | "fixed";
+    readonly delay: Duration.Duration;
+    readonly maxDelay: Duration.Duration;
+  };
   /** How long one attempt may run before it fails with {@link JobTimeout}. */
   readonly timeout: Duration.Duration;
   /** Jobs of this queue that one host runs at once. */
   readonly concurrency: number;
-  readonly rateLimit?: { readonly limit: number; readonly interval: Duration.Duration };
+  readonly rateLimit?: { readonly key: string; readonly limit: number; readonly interval: Duration.Duration };
 }
 
 /** The wait before the attempt that follows the `failedAttempts`-th failed one (1 for the first). */
 export function backoffDelay(backoff: JobSettings["backoff"], failedAttempts: number): Duration.Duration {
   if (backoff.type === "fixed") return backoff.delay;
-  return Duration.times(backoff.delay, 2 ** Math.max(0, failedAttempts - 1));
+  const millis = Duration.toMillis(backoff.delay) * 2 ** Math.max(0, failedAttempts - 1);
+  return Duration.millis(Math.min(millis, Duration.toMillis(backoff.maxDelay)));
 }
 
 /** Where a job is. */
@@ -157,6 +180,26 @@ export class JobTimeout extends Data.TaggedError("JobTimeout")<{ readonly job: s
 export class JobStalled extends Data.TaggedError("JobStalled")<{ readonly job: string }> {
   override get message(): string {
     return `job "${this.job}" stalled`;
+  }
+}
+
+/**
+ * The attempt was interrupted while its worker did not stop: the handler interrupted itself (or a
+ * fiber it waited on was). It counts as a failed attempt, retried after the backoff.
+ */
+export class JobInterrupted extends Data.TaggedError("JobInterrupted")<{ readonly job: string }> {
+  override get message(): string {
+    return `job "${this.job}" was interrupted`;
+  }
+}
+
+/**
+ * The flow the job belongs to failed (a child failed for good and the parent's policy is `fail`)
+ * before the job started: it is cancelled.
+ */
+export class FlowFailed extends Data.TaggedError("FlowFailed")<{ readonly job: string }> {
+  override get message(): string {
+    return `the flow of job "${this.job}" failed`;
   }
 }
 
@@ -261,6 +304,9 @@ export interface FlowEnqueueOptions extends CommonEnqueueOptions {
   /**
    * What a child that fails for good does to its parent: `fail` it (the default, with
    * {@link ChildJobFailed}), or `ignore` it, the parent running once the other children are done.
+   * When the parent fails, its children that have not started are cancelled: the PostgreSQL
+   * backend fails them with {@link FlowFailed}, BullMQ removes them. A child already running
+   * finishes, and its result is dropped.
    */
   readonly onChildFailure?: "fail" | "ignore";
   readonly delay?: undefined;
@@ -296,9 +342,10 @@ export interface JobClient {
     options?: EnqueueOptions
   ) => Effect.Effect<string, JobsUnavailable | InvalidJobPayload>;
   /**
-   * Enqueues the job on a cron schedule, from the next occurrence on (missed occurrences are not
-   * caught up). A schedule outlives the plugin's scope: it is kept until `unschedule`, and its jobs
-   * wait for a worker.
+   * Enqueues the job on a cron schedule, from the next occurrence on. A schedule outlives the
+   * plugin's scope: it is kept until `unschedule`, and its jobs wait for a worker. While no host
+   * enqueues it (the plugin is disabled everywhere), the due occurrence waits and is enqueued once
+   * a host is back; the ones after it, missed meanwhile, are skipped.
    */
   readonly schedule: <P, A, R>(
     job: JobDefinition<P, A, R>,
@@ -360,7 +407,11 @@ interface DefinitionFields<P, PI, E> {
   readonly attempts?: number;
   /** Defaults to exponential, from 1 second. */
   readonly backoff?: Backoff;
-  /** How long one attempt may run. Defaults to 5 minutes. */
+  /**
+   * How long one attempt may run. Defaults to 5 minutes, at most {@link MAX_DELAY}. The attempt is
+   * interrupted at the deadline: a promise only stops if it listens to the signal Effect gives,
+   * as in `Effect.tryPromise({ try: signal => fetch(url, { signal }), catch: ... })`.
+   */
   readonly timeout?: Duration.Input;
   /** Jobs of this queue one host runs at once. Defaults to 1. */
   readonly concurrency?: number;
@@ -426,7 +477,7 @@ export function defineJob<P, PI, A, AI, E, R>(
       ),
     isRetryable: error => {
       if (error instanceof InvalidJobPayload || error instanceof InvalidJobResult) return false;
-      if (error instanceof JobTimeout || retryIf === undefined) return true;
+      if (error instanceof JobTimeout || error instanceof JobInterrupted || retryIf === undefined) return true;
       // Anything else came from the handler, whose failures are its `E`.
       return retryIf(error as E);
     },
@@ -451,23 +502,33 @@ function resolveSettings(
   };
   const positiveDuration = (value: Duration.Input, setting: string) => {
     const duration = Duration.fromInput(value);
-    if (Option.isNone(duration) || !Duration.isFinite(duration.value) || !Duration.isPositive(duration.value)) {
+    if (
+      Option.isNone(duration) ||
+      !Duration.isPositive(duration.value) ||
+      Duration.isGreaterThan(duration.value, MAX_DELAY)
+    ) {
       throw invalid(setting);
     }
     return duration.value;
   };
   const backoffType = definition.backoff?.type ?? "exponential";
   if (backoffType !== "exponential" && backoffType !== "fixed") throw invalid("backoff");
+  const delay = positiveDuration(definition.backoff?.delay ?? "1 second", "backoff");
+  const maxDelay = positiveDuration(definition.backoff?.maxDelay ?? "1 hour", "backoff");
+  if (Duration.isLessThan(maxDelay, delay)) throw invalid("backoff");
   const { rateLimit } = definition;
+  const limitKey = rateLimit?.key ?? name;
+  if (!isJobName(limitKey)) throw invalid("rate limit");
   return {
     attempts: positiveInteger(definition.attempts, 3, "attempts"),
-    backoff: { type: backoffType, delay: positiveDuration(definition.backoff?.delay ?? "1 second", "backoff") },
+    backoff: { type: backoffType, delay, maxDelay },
     timeout: positiveDuration(definition.timeout ?? "5 minutes", "timeout"),
     concurrency: positiveInteger(definition.concurrency, 1, "concurrency"),
     ...(rateLimit === undefined
       ? {}
       : {
           rateLimit: {
+            key: limitKey,
             limit: positiveInteger(rateLimit.limit, 1, "rate limit"),
             interval: positiveDuration(rateLimit.interval, "rate limit"),
           },

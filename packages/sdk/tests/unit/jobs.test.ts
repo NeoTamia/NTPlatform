@@ -5,6 +5,7 @@ import {
   defineJob,
   encodeFlow,
   InvalidJobPayload,
+  JobInterrupted,
   type JobClient,
   type JobContext,
 } from "@neotamia/ntplatform-sdk/jobs";
@@ -33,7 +34,7 @@ describe("defineJob", () => {
   test("resolves the defaults", () => {
     expect(score.settings).toEqual({
       attempts: 3,
-      backoff: { type: "exponential", delay: Duration.seconds(1) },
+      backoff: { type: "exponential", delay: Duration.seconds(1), maxDelay: Duration.hours(1) },
       timeout: Duration.minutes(5),
       concurrency: 1,
     });
@@ -48,6 +49,15 @@ describe("defineJob", () => {
     expect(() => defineJob({ ...fields, name: "x", timeout: "0 millis" })).toThrow("Invalid timeout");
     expect(() => defineJob({ ...fields, name: "x", rateLimit: { limit: 0, interval: "1 second" } })).toThrow(
       "Invalid rate limit"
+    );
+    expect(() =>
+      defineJob({ ...fields, name: "x", rateLimit: { limit: 1, interval: "1 second", key: "Google" } })
+    ).toThrow("Invalid rate limit");
+    // Over 2^31 - 1 ms, a delay no longer fits a timer, nor the backends' integer columns.
+    expect(() => defineJob({ ...fields, name: "x", backoff: { delay: "25 days" } })).toThrow("Invalid backoff");
+    expect(() => defineJob({ ...fields, name: "x", timeout: "25 days" })).toThrow("Invalid timeout");
+    expect(() => defineJob({ ...fields, name: "x", backoff: { delay: "1 minute", maxDelay: "1 second" } })).toThrow(
+      "Invalid backoff"
     );
   });
 
@@ -67,10 +77,28 @@ describe("defineJob", () => {
   });
 });
 
-test("backoffDelay doubles from the first delay, or keeps it", () => {
-  const exponential = { type: "exponential", delay: Duration.millis(100) } as const;
-  expect([1, 2, 3, 4].map(n => Duration.toMillis(backoffDelay(exponential, n)))).toEqual([100, 200, 400, 800]);
+test("backoffDelay doubles from the first delay up to maxDelay, or keeps it", () => {
+  const exponential = { type: "exponential", delay: Duration.millis(100), maxDelay: Duration.millis(500) } as const;
+  expect([1, 2, 3, 4, 60].map(n => Duration.toMillis(backoffDelay(exponential, n)))).toEqual([100, 200, 400, 500, 500]);
   expect(Duration.toMillis(backoffDelay({ ...exponential, type: "fixed" }, 4))).toBe(100);
+});
+
+/** The rate limit key of a job, with or without one of its own. */
+const limitKeyOf = (key?: string) =>
+  defineJob({
+    name: "details",
+    payload: Place,
+    rateLimit: { limit: 10, interval: "1 second", ...(key === undefined ? {} : { key }) },
+    handler: () => Effect.void,
+  }).settings.rateLimit?.key;
+
+test("a rate limit counts against the job's own queue unless it names a shared key", () => {
+  expect(limitKeyOf()).toBe("details");
+  expect(limitKeyOf("google-places")).toBe("google-places");
+});
+
+test("an attempt interrupted by its own handler is retried", () => {
+  expect(enrich.isRetryable(new JobInterrupted({ job: "enrich" }))).toBe(true);
 });
 
 test("encodeFlow derives the keys of the children from the parent's", async () => {
