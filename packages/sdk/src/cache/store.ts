@@ -31,8 +31,14 @@ export interface CacheStoreShape {
     value: string,
     options: CacheEntryOptions
   ) => Effect.Effect<void, CacheUnavailable>;
-  /** Whether the key was there. */
-  readonly delete: (namespace: string, key: string) => Effect.Effect<boolean, CacheUnavailable>;
+  /**
+   * Removes the key, or only while it still holds `ifValue` when given. Whether it removed it.
+   */
+  readonly delete: (
+    namespace: string,
+    key: string,
+    options?: { readonly ifValue?: string }
+  ) => Effect.Effect<boolean, CacheUnavailable>;
   /** Removes every key that starts with `prefix` (every key for `""`), and says how many. */
   readonly deletePrefix: (namespace: string, prefix: string) => Effect.Effect<number, CacheUnavailable>;
   /** Removes every key tagged `tag`, and says how many. */

@@ -274,6 +274,20 @@ export function cacheStoreContract(name: string, options: CacheStoreContractOpti
     );
 
     test(
+      "deletes a key only while it holds the value given",
+      run(({ cache, store }) =>
+        Effect.gen(function* () {
+          const id = freshPlugin();
+          yield* as(id)(cache.set("key", Schema.String, "mine"));
+          expect(yield* store.delete(id, "key", { ifValue: '"theirs"' })).toBe(false);
+          expect(yield* as(id)(cache.get("key", Schema.String))).toEqual(Option.some("mine"));
+          expect(yield* store.delete(id, "key", { ifValue: '"mine"' })).toBe(true);
+          expect(yield* store.get(id, "key")).toEqual(Option.none());
+        })
+      )
+    );
+
+    test(
       "a value that no longer decodes is a miss, and is removed",
       run(({ cache, store }) =>
         Effect.gen(function* () {

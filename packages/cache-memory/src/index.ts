@@ -166,11 +166,12 @@ export function makeMemoryCacheStore(options: MemoryCacheOptions = {}): CacheSto
           remove(oldest);
         }
       }),
-    delete: (name, key) =>
+    delete: (name, key, { ifValue } = {}) =>
       Effect.map(Clock.currentTimeMillis, now => {
         const entry = live(name, key, now);
-        if (entry) remove(entry);
-        return entry !== undefined;
+        if (!entry || (ifValue !== undefined && entry.value !== ifValue)) return false;
+        remove(entry);
+        return true;
       }),
     deletePrefix: (name, prefix) =>
       Effect.map(Clock.currentTimeMillis, now => {

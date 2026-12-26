@@ -77,6 +77,14 @@ describe("cache service", () => {
     expect(calls.map(([operation, , key]) => `${operation} ${key}`)).toEqual(["set fits"]);
   });
 
+  test("removes a value that no longer decodes only while it is still the one read", async () => {
+    const { calls, store } = recordingStore();
+    const stale = { ...store, get: () => Effect.succeed(Option.some('"written by an older version"')) };
+    const cache = makeCache(stale);
+    expect(await asPlugin(cache.get("k", Schema.Number))).toEqual(Option.none());
+    expect(calls).toEqual([["delete", "notes", "k", { ifValue: '"written by an older version"' }]]);
+  });
+
   test("passes a backend failure on", async () => {
     const { store } = recordingStore();
     const failing = { ...store, get: () => Effect.fail(new CacheUnavailable({ operation: "get" })) };

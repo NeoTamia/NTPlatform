@@ -136,9 +136,10 @@ export function makeCache(store: CacheStoreShape): CacheShape {
         const cached = yield* store.get(id, key);
         if (Option.isNone(cached)) return Option.none();
         const decoded = yield* Effect.option(Schema.decodeEffect(codecOf(schema))(cached.value));
-        // A stale shape is dropped: the next `set` would overwrite it anyway, so a failed delete
-        // changes nothing the caller needs to know.
-        if (Option.isNone(decoded)) yield* Effect.ignore(store.delete(id, key));
+        // A stale shape is dropped, but only while it is still the value read: during a rolling
+        // deploy on a shared backend, the other version may have written its own since. The next
+        // `set` would overwrite it anyway, so a failed delete changes nothing the caller needs.
+        if (Option.isNone(decoded)) yield* Effect.ignore(store.delete(id, key, { ifValue: cached.value }));
         return decoded;
       }),
     set: (key, schema, value, options = {}) =>

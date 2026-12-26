@@ -76,13 +76,16 @@ end
 return 1
 `;
 
-/** KEYS: value keys. ARGV[1] tag key prefix. Returns how many live entries it removed. */
+/**
+ * KEYS: value keys. ARGV[1] tag key prefix, ARGV[2] (optional) the value a key must still hold to
+ * go. Returns how many live entries it removed.
+ */
 export const DELETE = `${REFRESH}${UNTAG}
 local removed = 0
 for _, key in ipairs(KEYS) do
-  local tags = redis.call('HGET', key, 't')
-  if tags then
-    untag(key, tags, ARGV[1])
+  local entry = redis.call('HMGET', key, 'v', 't')
+  if entry[2] and (ARGV[2] == nil or entry[1] == ARGV[2]) then
+    untag(key, entry[2], ARGV[1])
     redis.call('DEL', key)
     removed = removed + 1
   end

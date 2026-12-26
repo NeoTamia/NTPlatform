@@ -169,11 +169,11 @@ export function makeRedisCacheStore(
             evaluate(scripts.set, [keys.value(key)], [keys.tags, value, ttlMillis ?? 0, JSON.stringify(tags)])
           ).pipe(Effect.asVoid)
         ),
-      delete: (namespace, key) =>
+      delete: (namespace, key, { ifValue } = {}) =>
         within(namespace, keys =>
-          command("delete", () => evaluate(scripts.delete, [keys.value(key)], [keys.tags])).pipe(
-            Effect.map(reply => count(reply) > 0)
-          )
+          command("delete", () =>
+            evaluate(scripts.delete, [keys.value(key)], ifValue === undefined ? [keys.tags] : [keys.tags, ifValue])
+          ).pipe(Effect.map(reply => count(reply) > 0))
         ),
       deletePrefix: (namespace, prefix) =>
         within(namespace, keys => {
