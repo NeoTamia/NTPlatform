@@ -16,6 +16,12 @@ CREATE TABLE "ntplatform_auth"."account" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
+CREATE TABLE "ntplatform_auth"."plugin_subject" (
+	"subject" text PRIMARY KEY,
+	"plugin_id" text NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
 CREATE TABLE "ntplatform_auth"."rate_limit" (
 	"id" text PRIMARY KEY,
 	"key" text NOT NULL UNIQUE,

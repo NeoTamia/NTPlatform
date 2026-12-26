@@ -2,7 +2,7 @@
   "type": "base",
   "version": "10",
   "dialect": "postgres",
-  "id": "b7c4c7e7-01d8-46fb-b9ef-a7fa19061339",
+  "id": "07cc25db-0d66-4aad-b4f5-145ba3425f78",
   "prevIds": [
     "00000000-0000-0000-0000-000000000000"
   ],
@@ -33,6 +33,25 @@
         "n|rel|ntplatform_auth.account",
         "n|type|ntplatform_auth.account",
         "n|rel|ntplatform_auth.account_pkey"
+      ],
+      "reads": [
+        "n|sch|ntplatform_auth"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "ntplatform_auth",
+        "plugin_subject"
+      ],
+      "writes": [
+        "s|tbl|ntplatform_auth.plugin_subject",
+        "n|tbl|ntplatform_auth.plugin_subject",
+        "e|tbl|ntplatform_auth.plugin_subject",
+        "n|rel|ntplatform_auth.plugin_subject",
+        "n|type|ntplatform_auth.plugin_subject",
+        "n|rel|ntplatform_auth.plugin_subject_pkey"
       ],
       "reads": [
         "n|sch|ntplatform_auth"
@@ -341,6 +360,12 @@
     },
     {
       "schema": "ntplatform_auth",
+      "name": "plugin_subject",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "ntplatform_auth",
       "name": "rate_limit",
       "isRlsEnabled": false,
       "entityType": "tables"
@@ -535,6 +560,45 @@
       "schema": "ntplatform_auth",
       "table": "account",
       "name": "updated_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "ntplatform_auth",
+      "table": "plugin_subject",
+      "name": "subject",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "ntplatform_auth",
+      "table": "plugin_subject",
+      "name": "plugin_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "ntplatform_auth",
+      "table": "plugin_subject",
+      "name": "created_at",
       "type": "timestamp with time zone",
       "typeSchema": null,
       "notNull": true,
@@ -1203,6 +1267,16 @@
       "name": "account_pkey",
       "columns": [
         "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "ntplatform_auth",
+      "table": "plugin_subject",
+      "name": "plugin_subject_pkey",
+      "columns": [
+        "subject"
       ],
       "nameExplicit": false,
       "entityType": "pks"

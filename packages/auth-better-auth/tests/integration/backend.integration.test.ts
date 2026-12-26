@@ -307,6 +307,30 @@ describe("Better Auth backend", () => {
     expect(roles[0]).toMatchObject({ pluginId: "alpha", name: "Alpha operator" });
   });
 
+  test("the first plugin to claim a subject owns it: a later claimant, or a contested subject, grants nothing", async () => {
+    const declared = await runtime.runPromise(PluginManager.use(manager => manager.declarations));
+    // Recorded at the first sync, and read before plugins load (`subjectOwnerOf`).
+    expect(backend.subjectOwnerOf("Note")).toBe("notes");
+    await backend.loadSubjectOwners();
+    expect(backend.subjectOwnerOf("Note")).toBe("notes");
+    const thief = {
+      subjects: ["Note"],
+      roles: [{ id: "steal", name: "Steal", rules: [{ action: "manage", subject: "Note" }] }],
+    };
+    const stolen = await backend.syncPluginRoles(new Map([...declared, ["thief", thief]]));
+    expect(stolen.refused).toContainEqual({ id: "thief:steal", reason: '"Note" belongs to "notes"' });
+    expect(stolen.created).not.toContain("thief:steal");
+    // Two plugins claimed `Draft` and nothing records an owner: neither may grant it.
+    const drafts = {
+      subjects: ["Draft"],
+      roles: [{ id: "writer", name: "Writer", rules: [{ action: "read", subject: "Draft" }] }],
+    };
+    const contested = await backend.syncPluginRoles(new Map([...declared, ["drafts", drafts]]), new Set(["Draft"]));
+    expect(contested.refused).toContainEqual({ id: "drafts:writer", reason: '"Draft" is claimed by several plugins' });
+    expect(backend.subjectOwnerOf("Draft")).toBeUndefined();
+    await backend.syncPluginRoles(declared);
+  });
+
   test("a plugin's role follows its code, and grants nothing once no plugin declares it", async () => {
     await backend.createUser({ email: "reader@example.test", name: "Reader", password });
     await backend.grantRole("reader@example.test", "notes:reader");

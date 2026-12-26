@@ -29,6 +29,8 @@ export async function openBetterAuth(env: ApiEnv, auth: BetterAuthEnv, log: Log)
     log: (level, event) => log(level, event),
   });
   await backend.ensurePlatformRoles();
+  // Before any plugin loads: the plugin manager asks who owns each subject (`subjectOwner`).
+  await backend.loadSubjectOwners();
   return backend;
 }
 
@@ -37,7 +39,7 @@ export async function openBetterAuth(env: ApiEnv, auth: BetterAuthEnv, log: Log)
  * `Authorization` header is checked against it (a machine client), any other one by its session.
  */
 export function hostAuthOf(
-  backend: Pick<BetterAuthBackend, "abilities" | "routes" | "syncPluginRoles">,
+  backend: Pick<BetterAuthBackend, "abilities" | "routes" | "syncPluginRoles" | "subjectOwnerOf">,
   log: Log,
   adminToken: string | undefined
 ): HostAuth {
@@ -45,8 +47,9 @@ export function hostAuthOf(
     abilities: RequestAbilities.bearerTokenOr(adminToken, backend.abilities),
     routes: backend.routes,
     cookies: true,
-    syncPluginRoles: async declarations => {
-      const { created, refused, retired } = await backend.syncPluginRoles(declarations);
+    subjectOwner: subject => backend.subjectOwnerOf(subject),
+    syncPluginRoles: async (declarations, contested) => {
+      const { created, refused, retired } = await backend.syncPluginRoles(declarations, contested);
       for (const id of created) log("info", "auth.role.created", { role: id });
       for (const { id } of refused) log("warn", "auth.role.refused", { role: id });
       for (const id of retired) log("warn", "auth.role.retired", { role: id });

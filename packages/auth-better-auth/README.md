@@ -37,9 +37,13 @@ bundles its code leaves the package out of the bundle (`--external`), as `apps/a
 - `platform-admin` grants every action on every subject. The backend creates it, and resets its
   rules, at each start.
 - A plugin declares the subjects it owns and offers roles on them:
-  `definePlugin({ subjects: ["Note"], roles: defineRoles([...]) })`. Two plugins cannot own one
-  subject (the plugin manager refuses the second), and a plugin's role may only name its own
-  subjects, and plugins only as `{ id: "<its id>" }`.
+  `definePlugin({ subjects: ["Note"], roles: defineRoles([...]) })`. A plugin's role may only name
+  its own subjects, and plugins only as `{ id: "<its id>" }`. Two plugins cannot own one subject:
+  the first one to declare it is recorded in `ntplatform_auth.plugin_subject`, and the host's
+  plugin manager refuses any other plugin that claims it (`subjectOwner`), whichever loads first and
+  on every replica. When two plugins claim a subject nobody recorded yet, the second is refused
+  and the subject is contested: neither plugin's roles may grant it until an operator removes one.
+  Plugin packages are discovered in code point order, not the filesystem's.
 - `syncPluginRoles(manager.declarations)` stores them as `<plugin id>:<role id>`, from the plugin's
   code at every start and every change: the plugin owns its roles. A stored plugin role that no
   registered plugin declares validly any more (its plugin was removed, or its rules no longer pass)

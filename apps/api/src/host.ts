@@ -53,7 +53,16 @@ export interface HostAuth {
    * whenever what they declare changes (a plugin installed, upgraded or removed while the host
    * runs). It gets every registered plugin's declarations, the complete set each time.
    */
-  readonly syncPluginRoles?: (declarations: ReadonlyMap<string, PluginDeclaration>) => Promise<void>;
+  readonly syncPluginRoles?: (
+    declarations: ReadonlyMap<string, PluginDeclaration>,
+    /** Subjects two plugins claimed with no owner on record: see `PluginManager.contestedSubjects`. */
+    contested: ReadonlySet<string>
+  ) => Promise<void>;
+  /**
+   * The plugin the backend recorded as the owner of a subject: the plugin manager refuses any other
+   * plugin that claims it, whichever loads first.
+   */
+  readonly subjectOwner?: (subject: string) => string | undefined;
 }
 
 export interface HostOptions {
@@ -160,6 +169,7 @@ export async function createHost(options: HostOptions) {
           onNone: () => services,
           onSome: backend => Context.add(services, Cache, makeCache(backend)),
         }),
+        ...(options.auth?.subjectOwner ? { subjectOwner: options.auth.subjectOwner } : {}),
         ...timeouts,
       })
     )
@@ -207,9 +217,10 @@ export async function createHost(options: HostOptions) {
           let synced: string | undefined;
           const sync = Effect.gen(function* () {
             const declarations = yield* manager.declarations;
-            const key = JSON.stringify([...declarations]);
+            const contested = yield* manager.contestedSubjects;
+            const key = JSON.stringify([[...declarations], [...contested]]);
             if (key === synced) return;
-            yield* Effect.tryPromise(() => syncPluginRoles(declarations)).pipe(
+            yield* Effect.tryPromise(() => syncPluginRoles(declarations, contested)).pipe(
               Effect.tap(() => Effect.sync(() => void (synced = key))),
               Effect.catch(error =>
                 Effect.sync(() => log("error", "auth.roles.sync_failed", { errorType: errorType(error) }))

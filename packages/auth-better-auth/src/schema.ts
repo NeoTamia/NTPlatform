@@ -127,6 +127,16 @@ export const role = authSchema.table("role", {
   updatedAt: updatedAt(),
 });
 
+/**
+ * Which plugin owns each authorization subject: the first one that declared it, recorded at a role
+ * sync. A later plugin that claims the same subject is refused, whichever loads first.
+ */
+export const pluginSubject = authSchema.table("plugin_subject", {
+  subject: text("subject").primaryKey(),
+  pluginId: text("plugin_id").notNull(),
+  createdAt: createdAt(),
+});
+
 /** Which user holds which role. */
 export const userRole = authSchema.table(
   "user_role",

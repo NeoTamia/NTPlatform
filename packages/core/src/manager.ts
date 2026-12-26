@@ -203,6 +203,13 @@ export interface PluginManagerOptions<HostServices = never> {
    */
   readonly services?: Context.Context<HostServices>;
   /**
+   * The plugin the host's records say owns a subject (its authentication backend stores who
+   * claimed it first), or `undefined`. A plugin that claims a subject recorded for another one is
+   * refused, whichever registers first. Without records, the first plugin to register owns it, and
+   * the subject is reported as contested (`contestedSubjects`) once another one claims it.
+   */
+  readonly subjectOwner?: (subject: string) => string | undefined;
+  /**
    * Logger of each plugin. Defaults to JSON lines on the console, where an `Error` among the
    * fields, tagged or not, is written as `{ errorType }` (see `withoutErrors`), and the host's
    * fields (`time`, `level`, `plugin`, `message`) win over the plugin's. A host that gives its own
@@ -277,6 +284,11 @@ export interface PluginManagerShape {
    * plugin id, for the host's authentication backend. A plugin that declares neither is left out.
    */
   readonly declarations: Effect.Effect<ReadonlyMap<string, PluginDeclaration>>;
+  /**
+   * Subjects two plugins claimed with no owner on record: the second one was refused, and neither
+   * should be trusted with the subject until an operator removes one of them.
+   */
+  readonly contestedSubjects: Effect.Effect<ReadonlySet<string>>;
   /**
    * The plugin's status. Its `failure` is the manager's own object, returned as is until the
    * plugin changes state, and each failure is a new one: a caller tells one failure from the next
@@ -444,6 +456,8 @@ export const makePluginManager = <HostServices = never>(
       ...(options.references ?? [])
     )(yield* Effect.context<never>());
     const entries = new Map<string, Entry>();
+    /** Subjects a second plugin claimed while no record named an owner (see `contestedSubjects`). */
+    const contested = new Set<string>();
     const cleanups = new Set<Cleanup>();
     const lock = yield* Semaphore.make(1);
     const enableTimeout = Duration.fromInputUnsafe(options.enableTimeout ?? "10 seconds");
@@ -1021,12 +1035,25 @@ export const makePluginManager = <HostServices = never>(
         if (!Effect.isEffect(definition.enable)) return yield* invalid("enable must be an Effect");
         const authorization = pluginAuthorizationProblem(id, definition.subjects, definition.roles);
         if (authorization !== undefined) return yield* invalid(authorization);
-        // A subject has one owner: otherwise one plugin's roles would grant the other's data.
+        // A subject has one owner: otherwise one plugin's roles would grant the other's data. The
+        // host's records decide first, so that the order plugins register in never does.
         for (const subject of definition.subjects ?? []) {
+          const recorded = options.subjectOwner?.(subject);
+          if (recorded !== undefined && recorded !== id) {
+            logger(id).warn("plugin refused: its subject belongs to another plugin", { subject, owner: recorded });
+            return yield* invalid(`the subject "${subject}" belongs to "${recorded}"`);
+          }
           const owner = [...entries.values()].find(
             entry => entry !== replacing && entry.definition.id !== id && entry.definition.subjects?.includes(subject)
           );
-          if (owner) return yield* invalid(`the subject "${subject}" belongs to "${owner.definition.id}"`);
+          if (owner) {
+            if (recorded === undefined) contested.add(subject);
+            logger(id).warn("plugin refused: its subject belongs to another plugin", {
+              subject,
+              owner: owner.definition.id,
+            });
+            return yield* invalid(`the subject "${subject}" belongs to "${owner.definition.id}"`);
+          }
         }
         const { migrations } = definition;
         if (migrations !== undefined && (typeof migrations !== "string" || !isAbsolute(migrations))) {
@@ -1063,6 +1090,7 @@ export const makePluginManager = <HostServices = never>(
 
     return {
       list: Effect.sync(() => [...entries.values()].map(toStatus)),
+      contestedSubjects: Effect.sync(() => new Set(contested)),
       declarations: Effect.sync(
         () =>
           new Map(

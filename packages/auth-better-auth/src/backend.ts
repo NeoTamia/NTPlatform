@@ -38,7 +38,7 @@ import {
   type PluginDeclaration,
 } from "./roles";
 import { logEventOf } from "./log-events";
-import { account, betterAuthTables, role, session, user, userRole } from "./schema";
+import { account, betterAuthTables, pluginSubject, role, session, user, userRole } from "./schema";
 
 /** Where Better Auth serves its endpoints, on the API's origin. */
 export const AUTH_BASE_PATH = "/api/auth";
@@ -458,6 +458,16 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
     return userId;
   };
 
+  /** The owner of each subject, as `plugin_subject` records them: read at start and at each sync. */
+  const subjectOwners = new Map<string, string>();
+  const loadSubjectOwners = async (): Promise<void> => {
+    const rows = await db
+      .select({ subject: pluginSubject.subject, pluginId: pluginSubject.pluginId })
+      .from(pluginSubject);
+    subjectOwners.clear();
+    for (const { subject, pluginId } of rows) subjectOwners.set(subject, pluginId);
+  };
+
   /** Creates the platform's administrator role if it is missing, and resets its rules. */
   const ensurePlatformRoles = async (): Promise<void> => {
     const { id, name, description, rules } = PLATFORM_ADMIN_ROLE;
@@ -497,6 +507,15 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
 
     ensurePlatformRoles,
 
+    /** Reads which plugin owns each subject, for `subjectOwnerOf`: run it before the plugins load. */
+    loadSubjectOwners,
+
+    /**
+     * The plugin recorded as the owner of `subject`, or `undefined`: what the host's plugin manager
+     * asks (`subjectOwner`) before it lets a plugin claim a subject.
+     */
+    subjectOwnerOf: (subject: string): string | undefined => subjectOwners.get(subject),
+
     /**
      * Stores the roles plugins declare, as `<plugin id>:<role id>`, from the plugin's code: a role
      * that is missing is created, an existing one gets the declared name, description and rules
@@ -507,13 +526,43 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
      * plugin declares validly any more keeps its holders and grants nothing. Pass every registered
      * plugin's declarations: a plugin left out counts as removed.
      */
-    async syncPluginRoles(declarations: ReadonlyMap<string, PluginDeclaration>): Promise<RoleSync> {
+    async syncPluginRoles(
+      declarations: ReadonlyMap<string, PluginDeclaration>,
+      contested: ReadonlySet<string> = new Set()
+    ): Promise<RoleSync> {
       const refused: { id: string; reason: string }[] = [];
       const rows: (typeof role.$inferInsert)[] = [];
+      // Who owns each subject: the record first, then the first claimant of an unrecorded one
+      // (recorded now). A contested subject without a record belongs to nobody.
+      await loadSubjectOwners();
+      const blocked = new Map<string, Map<string, string>>();
+      const claimed: { subject: string; pluginId: string }[] = [];
+      for (const [pluginId, { subjects }] of declarations) {
+        for (const subject of subjects) {
+          const owner = subjectOwners.get(subject);
+          const reason =
+            owner !== undefined && owner !== pluginId
+              ? `"${subject}" belongs to "${owner}"`
+              : owner === undefined && contested.has(subject)
+                ? `"${subject}" is claimed by several plugins`
+                : undefined;
+          if (reason !== undefined) blocked.set(pluginId, (blocked.get(pluginId) ?? new Map()).set(subject, reason));
+          else if (owner === undefined) claimed.push({ subject, pluginId });
+        }
+      }
       for (const [pluginId, { subjects, roles }] of declarations) {
         for (const declared of roles) {
           const id = pluginRoleId(pluginId, declared.id);
-          const reason = pluginRoleProblem(pluginId, subjects, declared);
+          const named = new Set(
+            (declared.rules as readonly { readonly subject?: unknown }[]).flatMap(rule =>
+              typeof rule.subject === "string" ? [rule.subject] : Array.isArray(rule.subject) ? rule.subject : []
+            )
+          );
+          const blockedSubject = [...named].find(subject => blocked.get(pluginId)?.has(subject));
+          const reason =
+            blockedSubject === undefined
+              ? pluginRoleProblem(pluginId, subjects, declared)
+              : blocked.get(pluginId)?.get(blockedSubject);
           if (reason !== undefined) refused.push({ id, reason });
           else {
             // Checked just above by `pluginRoleProblem`.
@@ -524,6 +573,10 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
       }
       const kept = rows.map(row => row.id);
       return await db.transaction(async tx => {
+        if (claimed.length > 0) {
+          // The first claimant wins; another host recording the same subject meanwhile keeps its own.
+          await tx.insert(pluginSubject).values(claimed).onConflictDoNothing();
+        }
         const before = new Map(
           (await tx.select({ id: role.id }).from(role).where(isNotNull(role.pluginId))).map(row => [row.id, true])
         );
@@ -556,6 +609,7 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
           )
           .returning({ id: role.id });
         rolesCache.clear();
+        for (const { subject, pluginId } of await tx.select().from(pluginSubject)) subjectOwners.set(subject, pluginId);
         return {
           created: kept.filter(id => !before.has(id)),
           updated: kept.filter(id => before.has(id)),

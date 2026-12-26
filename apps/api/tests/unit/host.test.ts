@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MigrationLocked, PluginMigrator } from "@neotamia/ntplatform-core";
+import { MigrationLocked, PluginManager, PluginMigrator } from "@neotamia/ntplatform-core";
 import { PluginLoader } from "@neotamia/ntplatform-core/discovery";
 import { RequestAbilities } from "@neotamia/ntplatform-http";
 import type { PluginDeclaration } from "@neotamia/ntplatform-core";
@@ -457,6 +457,46 @@ describe("authentication backend", () => {
     expect(synced.map(declarations => Array.from(declarations))).toEqual([
       [["readers", { subjects: [], roles: [role] }]],
     ]);
+  });
+
+  test("the backend's record of subject owners decides which plugin registers", async () => {
+    const synced: ReadonlySet<string>[] = [];
+    const request = await start({
+      discovery: { allow: {}, logger: silent },
+      // Registered first, and still refused: the record names `notes`.
+      plugins: [
+        definePlugin({ id: "thief", name: "Thief", subjects: ["Note"] }),
+        definePlugin({ id: "notes", name: "Notes", subjects: ["Note"] }),
+        definePlugin({ id: "first", name: "First", subjects: ["Draft"] }),
+      ],
+      auth: {
+        abilities: RequestAbilities.bearerToken(adminToken),
+        subjectOwner: subject => (subject === "Note" ? "notes" : undefined),
+        syncPluginRoles: async (_declarations, contested) => void synced.push(contested),
+      },
+    }).catch((error: unknown) => error);
+    expect(request).toMatchObject({ reason: 'the subject "Note" belongs to "notes"' });
+  });
+
+  test("a subject claimed twice with no record reaches the backend as contested", async () => {
+    const synced: ReadonlySet<string>[] = [];
+    const request = await start({
+      discovery: { allow: {}, logger: silent },
+      plugins: [definePlugin({ id: "drafts", name: "Drafts", subjects: ["Draft"] })],
+      retryInterval: "50 millis",
+      auth: {
+        abilities: RequestAbilities.bearerToken(adminToken),
+        syncPluginRoles: async (_declarations, contested) => void synced.push(contested),
+      },
+    });
+    await host?.runtime.runPromise(
+      PluginManager.use(manager =>
+        Effect.flip(manager.register(definePlugin({ id: "copy", name: "Copy", subjects: ["Draft"] })))
+      )
+    );
+    expect((await request("/api/v1/plugins", { headers: admin })).status).toBe(200);
+    await eventually(async () => synced.some(set => set.has("Draft")));
+    expect(synced.map(set => Array.from(set))).toEqual([[], ["Draft"]]);
   });
 
   test("a failed role sync is logged, and the host serves anyway", async () => {

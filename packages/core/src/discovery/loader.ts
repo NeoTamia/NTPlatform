@@ -1117,7 +1117,9 @@ export const makePluginLoader = (
             if (!entry.startsWith(".") && (yield* files.isDirectory(scopedPath))) paths.push(scopedPath);
           }
         }
-        return { paths, problems };
+        // In code point order, not the filesystem's: which of two packages registers first (the
+        // one a conflict then favours) must not depend on the disk, nor differ between replicas.
+        return { paths: paths.toSorted((left, right) => (left < right ? -1 : left > right ? 1 : 0)), problems };
       });
 
     const listDependencies = (

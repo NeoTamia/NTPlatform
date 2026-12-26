@@ -9,6 +9,7 @@ const backend = {
   abilities: RequestAbilities.fixed(createPlatformAbility([{ action: "read", subject: "Plugin" }])),
   routes: [],
   syncPluginRoles: async () => ({ created: [], updated: [], refused: [], retired: [] }),
+  subjectOwnerOf: (subject: string) => (subject === "Note" ? "notes" : undefined),
 };
 
 const rulesFor = (auth: ReturnType<typeof hostAuthOf>, headers: Record<string, string>) =>
