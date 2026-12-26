@@ -1,6 +1,12 @@
 /**
  * The cache plugins use. Each call works in the namespace of the calling plugin, the one its
- * {@link Plugin} service names: a plugin cannot read, write or invalidate another plugin's entries.
+ * {@link Plugin} service names: a plugin cannot read, write or invalidate another plugin's entries
+ * by mistake, whatever keys, prefixes or tags it picks.
+ *
+ * This guards against mistakes, not against a hostile plugin. Plugins run in the host's process,
+ * and one that provides itself another identity (`Effect.provideService(effect, Plugin, { id:
+ * "other", ... })`) works in that plugin's namespace. The host trusts the plugins it loads, as it
+ * does for `PluginDatabase`, whose connection follows the same service.
  *
  * @module
  */
