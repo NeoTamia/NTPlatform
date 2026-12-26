@@ -2,7 +2,8 @@
  * What the API's bundle inlines, module by module. `bun build` marks each inlined module with a
  * `// <path>` comment, relative to the directory it ran in. The optional backends must not be
  * among them: the API's build leaves them `--external`, and the image installs only the chosen
- * ones (`CACHE_BACKENDS`).
+ * ones (`CACHE_BACKENDS`, `AUTH_BACKENDS`). The build splits the bundle (`--splitting`, so that a
+ * backend's glue loads only with it): every file of `dist/` counts.
  *
  * `bun tooling/modularity/bundle.ts` builds the API as `bun run build` does and lists what its
  * bundle inlines, by package: what to weigh before inlining a package or leaving it external.
@@ -14,7 +15,7 @@ import { packageOfFile, root, workspaceDirectories } from "./packages";
 
 /** Where the API is built, and its bundle. */
 export const api = join(root, "apps", "api");
-export const apiBundle = join(api, "dist", "index.js");
+export const apiBundle = join(api, "dist");
 
 /** Builds the API with its own `build` script, flags included. */
 export function buildApi(): void {
@@ -28,14 +29,17 @@ export interface InlinedModule {
   readonly packageName: string | undefined;
 }
 
-/** The modules a bundle built in `directory` inlined. */
+/** The modules a bundle built in `directory` inlined, in every file of `bundle` (its entry points and chunks). */
 export async function inlinedModules(bundle: string, directory: string): Promise<InlinedModule[]> {
-  const text = await Bun.file(bundle).text();
+  const files = Array.from(new Bun.Glob("*.js").scanSync({ cwd: bundle }));
+  const texts = await Promise.all(files.map(file => Bun.file(join(bundle, file)).text()));
   const workspaces = await workspaceDirectories();
-  return [...text.matchAll(/^\/\/ (\S+\.(?:[cm]?[jt]sx?|json))$/gmu)].map(([, relative]) => {
-    const path = resolve(directory, relative!);
-    return { path, packageName: packageOfFile(path, workspaces) };
-  });
+  return texts.flatMap(text =>
+    [...text.matchAll(/^\/\/ (\S+\.(?:[cm]?[jt]sx?|json))$/gmu)].map(([, relative]) => {
+      const path = resolve(directory, relative!);
+      return { path, packageName: packageOfFile(path, workspaces) };
+    })
+  );
 }
 
 if (import.meta.main) {

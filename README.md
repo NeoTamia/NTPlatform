@@ -320,7 +320,9 @@ leaves the package out (`--external`): the repository's workspace installs it, t
 with `--build-arg AUTH_BACKENDS=token,better-auth` (the default, `token`, does not contain it), and
 the web image adds the layer only with `--build-arg AUTH_BACKEND=better-auth` (it never contains
 `better-auth` itself). An API started with `AUTH_BACKEND=better-auth` without the package stops at
-once with the event `auth.backend.not_installed`. It needs `BETTER_AUTH_SECRET` (at least 32 characters, or
+once with the event `auth.backend.not_installed`. `bun run test:modularity` checks that the API with the admin token (from
+its sources and its bundle) and an npm project built from the archives without the package neither
+install nor load Better Auth, and that the bundle inlines none of it. It needs `BETTER_AUTH_SECRET` (at least 32 characters, or
 `BETTER_AUTH_SECRET_FILE`) and `BETTER_AUTH_URL`, the API's public origin (`https:` outside
 `localhost`). Sign-ins are rate limited per client address (`AUTH_RATE_LIMIT`, on in production),
 counted in the database so replicas share the counters. Production requires `AUTH_TRUSTED_PROXIES`:
