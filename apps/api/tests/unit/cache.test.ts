@@ -55,6 +55,25 @@ const reader = definePlugin({
   }),
 });
 
+/** A memory backend whose release, and the plugin's, are recorded in `events`. */
+const tracked = (events: string[]) => ({
+  cache: Layer.effect(
+    CacheStore,
+    Effect.acquireRelease(
+      Effect.gen(function* () {
+        return yield* CacheStore;
+      }),
+      () => Effect.sync(() => events.push("backend released"))
+    )
+  ).pipe(Layer.provide(memoryCacheStore())),
+  plugin: definePlugin({
+    id: "tracked",
+    name: "Tracked",
+    requires: [Cache],
+    enable: Effect.addFinalizer(() => Effect.sync(() => events.push("plugin stopped"))),
+  }) satisfies PluginDefinition,
+});
+
 describe("host cache", () => {
   test("gives each plugin its own namespace of the chosen backend", async () => {
     seen.clear();
@@ -75,25 +94,21 @@ describe("host cache", () => {
     expect(writerStatus.waitingFor).toEqual(["ntplatform/Cache"]);
   });
 
-  test("releases the backend after the plugins stopped", async () => {
+  test("stop releases the backend after the plugins stopped", async () => {
     const events: string[] = [];
-    const tracked = Layer.effect(
-      CacheStore,
-      Effect.acquireRelease(
-        Effect.gen(function* () {
-          return yield* CacheStore;
-        }),
-        () => Effect.sync(() => events.push("backend released"))
-      )
-    ).pipe(Layer.provide(memoryCacheStore()));
-    const plugin: PluginDefinition = definePlugin({
-      id: "tracked",
-      name: "Tracked",
-      requires: [Cache],
-      enable: Effect.addFinalizer(() => Effect.sync(() => events.push("plugin stopped"))),
-    });
-    const started = await start({ cache: tracked, plugins: [plugin] });
+    const { cache, plugin } = tracked(events);
+    const started = await start({ cache, plugins: [plugin] });
     await started.stop();
+    host = undefined;
+    expect(events).toEqual(["plugin stopped", "backend released"]);
+  });
+
+  test("disposing the runtime alone releases the backend after the plugins stopped", async () => {
+    const events: string[] = [];
+    const { cache, plugin } = tracked(events);
+    const started = await start({ cache, plugins: [plugin] });
+    // Without `stop`, nothing disables the plugins first: the layers' order alone decides.
+    await started.runtime.dispose();
     host = undefined;
     expect(events).toEqual(["plugin stopped", "backend released"]);
   });
