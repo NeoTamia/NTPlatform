@@ -131,7 +131,7 @@ export function makeRedisCacheStore(
   const layout = (namespace: string): Layout => {
     if (!isPluginId(namespace)) throw new RangeError(`Invalid cache namespace "${namespace}"`);
     const base = `${keyPrefix}:${namespace}:`;
-    return { value: (key: string) => `${base}v:${key}`, values: `${base}v:`, tags: `${base}t:` };
+    return { value: (key: string) => `${base}v:${key}`, values: `${base}v:`, tags: `${base}z:` };
   };
 
   /** Runs `use` with the layout of `namespace`: a namespace that is not a plugin id is a defect. */

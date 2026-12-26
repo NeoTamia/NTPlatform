@@ -45,14 +45,14 @@ describe("redis cache store", () => {
     expect(await admin.hget(`${keyPrefix}:layout:v:user:1`, "v")).toBe('"Ada"');
     const ttl = await admin.send("PTTL", [`${keyPrefix}:layout:v:user:1`]);
     expect(ttl).toBeGreaterThan(50_000);
-    expect(await admin.send("ZRANGE", [`${keyPrefix}:layout:t:users`, 0, -1])).toEqual([
+    expect(await admin.send("ZRANGE", [`${keyPrefix}:layout:z:users`, 0, -1])).toEqual([
       `${keyPrefix}:layout:v:user:1`,
     ]);
-    expect(await admin.send("PTTL", [`${keyPrefix}:layout:t:users`])).toBeGreaterThan(50_000);
+    expect(await admin.send("PTTL", [`${keyPrefix}:layout:z:users`])).toBeGreaterThan(50_000);
   });
 
   test("a tag index holds about its live entries under continuous writes, and expires with them", async () => {
-    const tagIndex = `${keyPrefix}:churn:t:users`;
+    const tagIndex = `${keyPrefix}:churn:z:users`;
     await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
@@ -79,7 +79,7 @@ describe("redis cache store", () => {
   });
 
   test("a tag index of entries rewritten with a TTL is no longer persistent", async () => {
-    const index = `${keyPrefix}:rewrite:t:t`;
+    const index = `${keyPrefix}:rewrite:z:t`;
     await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
@@ -157,7 +157,7 @@ describe("redis cache store", () => {
         })
       )
     );
-    expect(await admin.exists(`${keyPrefix}:batches:t:t`)).toBe(false);
+    expect(await admin.exists(`${keyPrefix}:batches:z:t`)).toBe(false);
   });
 
   test("two hosts with different prefixes share a Redis without seeing each other", async () => {

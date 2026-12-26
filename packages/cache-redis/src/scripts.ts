@@ -2,10 +2,11 @@
  * The Lua scripts that keep an entry and its tags consistent: Redis runs each one atomically, so a
  * concurrent write never sees a value without its tags, or a tag index missing a member.
  *
- * Layout, under `<host prefix>:<plugin id>:`:
+ * Layout, under `<host prefix>:<plugin id>:`. Tag indexes moved from plain sets under `t:` to
+ * sorted sets under `z:`: a Redis that holds `t:` keys of an earlier build can drop them.
  * - `v:<key>` is a hash: `v` holds the encoded value, `t` the JSON array of its tags. The hash
  *   carries the entry's TTL.
- * - `t:<tag>` is a sorted set of the value keys tagged `tag`, scored by when each one expires, in
+ * - `z:<tag>` is a sorted set of the value keys tagged `tag`, scored by when each one expires, in
  *   milliseconds of the Redis clock (`+inf` without TTL).
  *
  * The indexes rely on Redis never evicting a key on its own (`maxmemory-policy noeviction`): an
