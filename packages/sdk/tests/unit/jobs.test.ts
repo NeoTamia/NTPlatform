@@ -1,0 +1,108 @@
+import { describe, expect, test } from "bun:test";
+import {
+  backoffDelay,
+  child,
+  defineJob,
+  encodeFlow,
+  InvalidJobPayload,
+  type JobClient,
+  type JobContext,
+} from "@neotamia/ntplatform-sdk/jobs";
+import { Context, Duration, Effect, Schema, type Scope } from "effect";
+
+class Places extends Context.Service<Places, { readonly rating: (id: string) => Effect.Effect<number> }>()(
+  "test/Places"
+) {}
+class Scores extends Context.Service<Scores, { readonly save: (n: number) => Effect.Effect<void> }>()("test/Scores") {}
+
+const Place = Schema.Struct({ placeId: Schema.String });
+const enrich = defineJob({
+  name: "enrich",
+  payload: Place,
+  result: Schema.Number,
+  handler: ({ placeId }) => Places.use(places => places.rating(placeId)),
+});
+const score = defineJob({
+  name: "score",
+  payload: Schema.Struct({}),
+  handler: (_, context: JobContext) =>
+    context.children(enrich).pipe(Effect.flatMap(ratings => Scores.use(scores => scores.save(ratings.length)))),
+});
+
+describe("defineJob", () => {
+  test("resolves the defaults", () => {
+    expect(score.settings).toEqual({
+      attempts: 3,
+      backoff: { type: "exponential", delay: Duration.seconds(1) },
+      timeout: Duration.minutes(5),
+      concurrency: 1,
+    });
+  });
+
+  test("refuses a name that is not kebab-case, and settings out of range", () => {
+    const fields = { payload: Place, handler: () => Effect.void };
+    expect(() => defineJob({ ...fields, name: "Enrich" })).toThrow('Invalid job name "Enrich"');
+    expect(() => defineJob({ ...fields, name: "a:b" })).toThrow("use kebab-case");
+    expect(() => defineJob({ ...fields, name: "x", attempts: 0 })).toThrow('Invalid attempts of job "x"');
+    expect(() => defineJob({ ...fields, name: "x", concurrency: 1.5 })).toThrow("Invalid concurrency");
+    expect(() => defineJob({ ...fields, name: "x", timeout: "0 millis" })).toThrow("Invalid timeout");
+    expect(() => defineJob({ ...fields, name: "x", rateLimit: { limit: 0, interval: "1 second" } })).toThrow(
+      "Invalid rate limit"
+    );
+  });
+
+  test("decodes the payload, runs the handler and encodes the result", async () => {
+    const context = {} as JobContext;
+    const run = enrich
+      .process({ placeId: "p1" }, context)
+      .pipe(Effect.provideService(Places, { rating: id => Effect.succeed(id.length) }));
+    expect(await Effect.runPromise(run)).toBe(2);
+    const invalid = await Effect.runPromise(
+      Effect.flip(
+        enrich.process({ id: 1 }, context).pipe(Effect.provideService(Places, { rating: () => Effect.succeed(0) }))
+      )
+    );
+    expect(invalid).toBeInstanceOf(InvalidJobPayload);
+    expect(enrich.isRetryable(invalid)).toBe(false);
+  });
+});
+
+test("backoffDelay doubles from the first delay, or keeps it", () => {
+  const exponential = { type: "exponential", delay: Duration.millis(100) } as const;
+  expect([1, 2, 3, 4].map(n => Duration.toMillis(backoffDelay(exponential, n)))).toEqual([100, 200, 400, 800]);
+  expect(Duration.toMillis(backoffDelay({ ...exponential, type: "fixed" }, 4))).toBe(100);
+});
+
+test("encodeFlow derives the keys of the children from the parent's", async () => {
+  const flow = await Effect.runPromise(
+    encodeFlow(
+      score,
+      {},
+      {
+        key: "reunion",
+        children: [child(enrich, { placeId: "a" }), child(enrich, { placeId: "b" }, { key: "own" })],
+        onChildFailure: "ignore",
+      }
+    )
+  );
+  expect(flow.key).toBe("reunion");
+  expect(flow.onChildFailure).toBe("ignore");
+  expect(flow.children.map(each => [each.key, each.payload])).toEqual([
+    ["reunion/0", { placeId: "a" }],
+    ["own", { placeId: "b" }],
+  ]);
+});
+
+/** Types only: never run. */
+function typedWork(jobs: JobClient) {
+  const both = jobs.work(enrich, score);
+  // @ts-expect-error -- Scores is missing.
+  const partial: Effect.Effect<void, unknown, Places | Scope.Scope> = both;
+  // @ts-expect-error -- the payload must match the job's schema.
+  void jobs.enqueue(enrich, { place: "a" });
+  return partial;
+}
+
+test("work requires the services of every handler", () => {
+  expect(typeof typedWork).toBe("function");
+});
