@@ -18,7 +18,7 @@
     },
     "apps/api": {
       "name": "@neotamia/ntplatform-api",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "dependencies": {
         "@casl/ability": "catalog:",
         "@neotamia/ntplatform-core": "workspace:*",
@@ -38,7 +38,7 @@
     },
     "apps/web": {
       "name": "@neotamia/ntplatform-web",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "dependencies": {
         "@casl/ability": "catalog:",
         "@casl/vue": "catalog:",
@@ -64,7 +64,7 @@
     },
     "packages/api-client": {
       "name": "@neotamia/ntplatform-api-client",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "dependencies": {
         "@elysia/eden": "catalog:",
       },
@@ -89,7 +89,7 @@
     },
     "packages/contracts": {
       "name": "@neotamia/ntplatform-contracts",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "dependencies": {
         "@neotamia/ntplatform-sdk": "workspace:*",
       },
@@ -107,7 +107,7 @@
     },
     "packages/core": {
       "name": "@neotamia/ntplatform-core",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "dependencies": {
         "@neotamia/ntplatform-sdk": "workspace:*",
       },
@@ -123,7 +123,7 @@
     },
     "packages/dashboard": {
       "name": "@neotamia/ntplatform-dashboard",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "dependencies": {
         "@iconify-json/lucide": "catalog:",
         "@neotamia/ntplatform-api-client": "workspace:*",
@@ -156,7 +156,7 @@
     },
     "packages/database": {
       "name": "@neotamia/ntplatform-database",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "dependencies": {
         "@neotamia/ntplatform-contracts": "workspace:*",
         "@neotamia/ntplatform-core": "workspace:*",
@@ -178,7 +178,7 @@
     },
     "packages/http": {
       "name": "@neotamia/ntplatform-http",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "dependencies": {
         "@elysia/cors": "catalog:",
         "@neotamia/ntplatform-contracts": "workspace:*",
@@ -201,7 +201,7 @@
     },
     "packages/sdk": {
       "name": "@neotamia/ntplatform-sdk",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "devDependencies": {
         "@casl/ability": "catalog:",
         "@elysia/eden": "catalog:",
