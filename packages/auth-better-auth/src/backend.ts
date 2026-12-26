@@ -381,9 +381,14 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
     ensurePlatformRoles,
 
     /**
-     * Stores the roles plugins declare, as `<plugin id>:<role id>`, when they do not exist yet. An
-     * existing role is never changed: operators own it once created. A role that would grant more
-     * than its plugin's own subjects is refused.
+     * Stores the roles plugins declare, as `<plugin id>:<role id>`, from the plugin's code: a role
+     * that is missing is created, an existing one gets the declared name, description and rules
+     * again, whoever changed them. The plugin owns its roles: operators assign and revoke them
+     * (`grantRole`, `revokeRole`), and define roles of their own (`defineRole`, kebab-case ids) to
+     * grant something else; `defineRole` refuses a plugin's id. A declared role that would grant
+     * more than its plugin's own subjects is refused, and a stored plugin role that no registered
+     * plugin declares validly any more keeps its holders and grants nothing. Pass every registered
+     * plugin's declarations: a plugin left out counts as removed.
      */
     async syncPluginRoles(declarations: ReadonlyMap<string, PluginDeclaration>): Promise<RoleSync> {
       const refused: { id: string; reason: string }[] = [];

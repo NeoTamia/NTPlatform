@@ -100,9 +100,11 @@ export const rateLimit = authSchema.table("rate_limit", {
 });
 
 /**
- * A role: rules that grant (or deny) actions on the platform's subjects. Roles that plugins
- * declare are created once under `<plugin id>:<role id>`, with `pluginId` set; operators may
- * change their rules afterwards, which a later start never overwrites.
+ * A role: rules that grant (or deny) actions on the platform's subjects. A role a plugin declares
+ * is stored as `<plugin id>:<role id>`, with `pluginId` set, and its plugin's code owns it: each
+ * sync writes its name, description and rules again, and empties the rules of one no plugin
+ * declares any more. Operators assign such roles; to grant something else, they define roles of
+ * their own (kebab-case ids, `pluginId` null), which no sync touches.
  */
 export const role = authSchema.table("role", {
   id: text("id").primaryKey(),
