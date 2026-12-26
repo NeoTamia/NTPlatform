@@ -3,6 +3,7 @@ import { errorType } from "@neotamia/ntplatform-core";
 import { log } from "@neotamia/ntplatform-http";
 import { sql } from "drizzle-orm";
 import { Duration } from "effect";
+import { CacheBackendNotInstalled, loadCacheStore } from "./cache";
 import { loadApiEnv } from "./env";
 import { createHost, type Host } from "./host";
 
@@ -13,6 +14,8 @@ const { client, db } = createDatabase(env.databaseUrl);
 let host: Host | undefined;
 
 try {
+  // Before the migrations: a backend package that does not load fails the startup at once.
+  const cache = await loadCacheStore(env.cache, { warn: event => log("warn", event) });
   log("info", "migrations.started");
   await runMigrations(env.databaseUrl);
   log("info", "migrations.completed");
@@ -26,6 +29,7 @@ try {
     },
     migrator: pluginMigratorLayer(env.databaseUrl),
     database: makePluginDatabase(env.databaseUrl),
+    cache,
     retryInterval: Duration.seconds(env.plugins.retrySeconds),
     isReady: async () => {
       try {
@@ -41,6 +45,8 @@ try {
     log("info", "server.started", { host: env.host, port: env.port })
   );
 } catch (error) {
+  // A fixed event an operator can search for: the image lacks the package of CACHE_BACKEND.
+  if (error instanceof CacheBackendNotInstalled) log("error", "cache.backend.not_installed");
   log("error", "startup.failed", { errorType: errorType(error) });
   await host?.runtime.dispose();
   await client.end();

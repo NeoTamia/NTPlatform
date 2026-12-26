@@ -148,6 +148,69 @@ A plugin's response stream that fails (an SSE whose upstream broke) cuts the cli
 as any failed stream does; the host logs `plugin stream failed` with the request id and `errorType`
 under the plugin's logger, and the runtime writes nothing of its own.
 
+#### Cache of the API
+
+Plugins that list `Cache` (from `@neotamia/ntplatform-sdk/cache`) in `requires` get a cache of
+their own: every key, prefix and tag lives in the plugin's namespace, so a plugin cannot read,
+overwrite or invalidate another plugin's entries. Values go through an Effect `Schema`, encoded to
+JSON on `set` and decoded on `get`; a value that no longer decodes (written by an older version)
+is a miss. On a shared Redis during a rolling deploy, both versions run at once and would keep
+overwriting each other's values: when a value's schema changes incompatibly, change its keys too
+(`user:v2:42`). Failures are typed: `CacheUnavailable` when the backend does not answer,
+`InvalidCacheArgument`, `CacheValueInvalid`.
+
+```ts
+Effect.gen(function* () {
+  const cache = yield* Cache;
+  yield* cache.set("user:42", User, user, { ttl: "5 minutes", tags: ["users"] });
+  const cached = yield* cache.get("user:42", User); // Option<User>
+  yield* cache.invalidateTag("users"); // or cache.invalidatePrefix("user:"), cache.delete("user:42")
+});
+```
+
+The SDK holds only the port (`Cache`, `CacheStore`). Each backend is its own package, with its own
+dependencies, and the API imports the one `CACHE_BACKEND` names when it starts, never the other:
+
+| Variable                       | Default      | Meaning                                                                                               |
+| ------------------------------ | ------------ | ----------------------------------------------------------------------------------------------------- |
+| `CACHE_BACKEND`                | `memory`     | `memory` (`@neotamia/ntplatform-cache-memory`) or `redis` (`@neotamia/ntplatform-cache-redis`)        |
+| `CACHE_MAX_ENTRIES`            | `10000`      | `memory`: most entries held, across every plugin; each plugin holds half at most                      |
+| `CACHE_MAX_BYTES`              | `67108864`   | `memory`: most bytes of keys, values and tags (64 MiB, at least 4 MiB), with the same half per plugin |
+| `REDIS_URL` / `REDIS_URL_FILE` | none         | `redis`: required, a `redis://`, `rediss://` or `valkey://` URL with credentials and database         |
+| `CACHE_KEY_PREFIX`             | `ntplatform` | `redis`: first segment of every key (`<prefix>:<plugin id>:...`), one per host or environment         |
+
+The memory backend lives in the API process: entries are lost on restart and not shared between
+replicas. Past a plugin's half of either bound, its writes evict its own least recently used
+entries. Past the whole bound, expired entries go first, then the least recently used entries of
+the plugin that holds the most (the writer, on a tie): however many plugins write, one that holds
+little keeps its entries. An entry larger than a plugin's half is refused and evicts nothing. A value whose JSON exceeds 1 MiB is refused by every backend (`MAX_CACHE_VALUE_BYTES`).
+
+The Redis backend uses Bun's native client: Redis TTLs, tags as sorted sets scored by expiry (Lua
+scripts keep them exact, drop expired members on each write and expire them with their last
+entry), prefix invalidation with `SCAN` (never `KEYS`), a 2-second bound on each command, and the
+connection closed when the host stops, after its plugins. A `CacheUnavailable` from Redis does not
+mean nothing was written: a command that timed out may still have run. `SCAN MATCH` filters after
+reading, so each prefix invalidation reads every key of the Redis database: give the cache a
+database of its own (`redis://host:6379/2`), or a Redis of its own. It needs a standalone Redis 7+
+or Valkey; Redis Cluster is not supported. Keep its `maxmemory-policy` at `noeviction` (the
+default): under `allkeys-*` or `volatile-*`, Redis may evict a tag index while its entries live on,
+and `invalidateTag` misses them. The API logs `cache.redis.eviction_unsafe` at startup when the
+policy is another one (when Redis lets it read `CONFIG`). For development, `docker compose --profile redis up -d
+redis` starts one on `127.0.0.1:${REDIS_HOST_PORT:-56399}`.
+
+The repository's workspace installs every backend. The API's build leaves the optional ones out of
+its bundle (`--external @neotamia/ntplatform-cache-redis`) and imports the chosen one from
+`node_modules` when it starts. The production image installs only the backends of its
+`CACHE_BACKENDS` build argument, `memory` by default: build it with
+`--build-arg CACHE_BACKENDS=memory,redis` to ship the Redis backend (see
+[Docker deployment](deploy/README.md#production)). With `CACHE_BACKEND=redis` and no Redis backend
+installed, the API stops at startup with the `cache.backend.not_installed` event. A project built on
+the packages that does not want Redis installs only `@neotamia/ntplatform-cache-memory` and deletes
+the `redis` branch of `apps/api/src/cache.ts`: `bun check` resolves every `import()`, so the
+package cannot go while that branch stays. `bun run test:modularity` checks that a project
+built from the npm archives, and the API on `memory` up to serving requests, neither install nor
+load any Redis code, and that the API's bundle inlines no optional backend.
+
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 ### Uses
@@ -169,7 +232,9 @@ under the plugin's logger, and the runtime writes nothing of its own.
 apps/api            playground host: plugin manager, plugin loader and HTTP layer
 apps/web            Nuxt dashboard host, a thin app extending packages/dashboard
 packages/sdk        public API plugins build against: `definePlugin`, `/http` (`Http` mount point,
-                    Effect to RFC 9457), `/abilities` (CASL vocabulary plugins extend)
+                    Effect to RFC 9457), `/abilities` (CASL vocabulary plugins extend), `/cache`
+                    (`Cache` service and the `CacheStore` port of backends)
+packages/cache-*    cache backends: `cache-memory` (in-process LRU), `cache-redis` (Bun's Redis client)
 packages/core       plugin registry, lifecycle and retries (`PluginManager`), discovery (`/discovery`)
 packages/http       host HTTP layer: Elysia app, admin API, plugin gate, CORS
 packages/contracts  framework-independent Effect schemas of the admin API
@@ -218,7 +283,8 @@ bun add @neotamia/ntplatform-sdk 'effect@^4.2.2'
 ```
 
 An API can compose `@neotamia/ntplatform-core`, `@neotamia/ntplatform-http` and
-`@neotamia/ntplatform-database`. For a Nuxt application, extend
+`@neotamia/ntplatform-database`, plus the cache backend it chose: `@neotamia/ntplatform-cache-memory`
+or `@neotamia/ntplatform-cache-redis`. For a Nuxt application, extend
 [`@neotamia/ntplatform-dashboard`](packages/dashboard/README.md). The host client and shared
 schemas are available as `@neotamia/ntplatform-api-client` and `@neotamia/ntplatform-contracts`.
 
@@ -308,11 +374,14 @@ Stop it without deleting PostgreSQL data with `docker compose down`. Running
 
 ```sh
 bun run check             # format, lint, types, unit tests and builds (also: bun check)
-bun run test:integration  # requires the test PostgreSQL database
+bun run test:integration  # requires the test PostgreSQL database and TEST_REDIS_URL
+bun run test:modularity   # packs the npm archives, checks unchosen backends stay out (test database)
 bun run test:e2e          # dashboard browser journeys (the admin API is mocked)
 ```
 
-Integration commands refuse to use a database whose name does not contain `test`.
+Integration commands refuse to use a database whose name does not contain `test`. The Redis
+integration tests write only under a key prefix of their own run and remove it afterwards; start a
+Redis with `docker compose --profile redis up -d redis` for the `TEST_REDIS_URL` of `.env.example`.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

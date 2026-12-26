@@ -18,9 +18,10 @@ import {
   type Log,
 } from "@neotamia/ntplatform-http";
 import type { PluginDefinition } from "@neotamia/ntplatform-sdk";
+import { Cache, CacheStore, makeCache } from "@neotamia/ntplatform-sdk/cache";
 import { PluginDatabase, type PluginDatabaseShape } from "@neotamia/ntplatform-sdk/database";
 import { Http } from "@neotamia/ntplatform-sdk/http";
-import { Context, Duration, Effect, Exit, Layer, ManagedRuntime, Scope } from "effect";
+import { Context, Duration, Effect, Exit, Layer, ManagedRuntime, Option, Scope } from "effect";
 
 /** Where plugin packages are discovered at boot (see `PluginLoaderOptions`), and whether to watch. */
 export interface HostDiscovery extends PluginLoaderOptions {
@@ -41,6 +42,11 @@ export interface HostOptions {
   readonly migrator?: Layer.Layer<PluginMigrator>;
   /** The database plugins may require. */
   readonly database?: PluginDatabaseShape;
+  /**
+   * The cache backend behind the `Cache` service plugins may require. Built before the plugins
+   * start and released after they stop. Without it, a plugin that requires `Cache` waits.
+   */
+  readonly cache?: Layer.Layer<CacheStore, unknown>;
   /**
    * How often the plugins whose failure may pass (`locked`, `pending`, `interrupted`) are retried,
    * and how old such a failure must be. Defaults to 30 seconds.
@@ -104,9 +110,19 @@ export async function createHost(options: HostOptions) {
   const routes = makePluginRoutes(options.drainTimeout === undefined ? {} : { drainTimeout: options.drainTimeout });
   const http = Context.make(Http, routes.http);
   const services = options.database ? Context.add(http, PluginDatabase, options.database) : http;
-  const managerLayer = PluginManager.layer({ services, ...timeouts }).pipe(
-    Layer.provide(options.migrator ?? Layer.empty)
-  );
+  // The backend is provided below the manager: it is built first and released last, once every
+  // plugin stopped. A backend that cannot start (Redis unreachable) fails the host's startup.
+  const managerLayer = Layer.unwrap(
+    Effect.map(Effect.serviceOption(CacheStore), store =>
+      PluginManager.layer({
+        services: Option.match(store, {
+          onNone: () => services,
+          onSome: backend => Context.add(services, Cache, makeCache(backend)),
+        }),
+        ...timeouts,
+      })
+    )
+  ).pipe(Layer.provide(options.migrator ?? Layer.empty), Layer.provide(Layer.orDie(options.cache ?? Layer.empty)));
   const { watch = false, ...discovery } = options.discovery ?? { allow: {} };
   // Without sources the loader finds nothing and watches nothing; it is there either way.
   const loaderLayer = bunPluginLoader(discovery);

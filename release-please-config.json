@@ -63,6 +63,14 @@
       "component": "api-client",
       "release-type": "node"
     },
+    "packages/cache-memory": {
+      "component": "cache-memory",
+      "release-type": "node"
+    },
+    "packages/cache-redis": {
+      "component": "cache-redis",
+      "release-type": "node"
+    },
     "packages/contracts": {
       "component": "contracts",
       "release-type": "node"

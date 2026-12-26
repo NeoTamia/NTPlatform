@@ -89,6 +89,8 @@ docker compose --env-file deploy/production.env -f compose.production.yaml ps
 docker compose --env-file deploy/production.env -f compose.production.yaml logs --tail=100 api
 ```
 
+The API caches in its own memory by default, and the image ships only that backend. To share a cache between replicas, build the image with the Redis backend, `docker build -f docker/Dockerfile --target api --build-arg CACHE_BACKENDS=memory,redis .` (the image then holds `@neotamia/ntplatform-cache-redis` in `node_modules`), add a Redis to the stack and set `CACHE_BACKEND=redis` on the `api` service, with `REDIS_URL_FILE` pointing to a secret that holds the URL (see the README's cache section). An image built without it refuses `CACHE_BACKEND=redis` at startup with the `cache.backend.not_installed` event.
+
 Keep `deploy/production.env` and `deploy/secrets/` outside version control. Health checks report readiness; JSON API logs include a server-generated request ID also returned in `x-request-id` and error responses. Only explicit operational fields are logged, not payloads or raw exception messages.
 
 ## Updates

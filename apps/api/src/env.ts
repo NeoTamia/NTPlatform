@@ -13,6 +13,22 @@ export interface PluginsEnv {
   retrySeconds: number;
 }
 
+/** The cache backend behind the plugins' `Cache` service. */
+export type CacheEnv =
+  | {
+      backend: "memory";
+      /** Most entries held, across every plugin; each one holds half at most. */
+      maxEntries: number;
+      /** Most bytes held, across every plugin; each one holds half at most. */
+      maxBytes: number;
+    }
+  | {
+      backend: "redis";
+      url: string;
+      /** First segment of every key: one per host or environment sharing the Redis. */
+      keyPrefix: string;
+    };
+
 export interface ApiEnv {
   host: string;
   port: number;
@@ -21,6 +37,7 @@ export interface ApiEnv {
   /** Bearer token that grants every permission. Without it, the admin API denies every request. */
   adminToken: string | undefined;
   plugins: PluginsEnv;
+  cache: CacheEnv;
 }
 
 // A leading `*.` allows any subdomain depth, for example worktree-isolated
@@ -87,6 +104,47 @@ function loadPluginsEnv(): PluginsEnv {
   };
 }
 
+const REDIS_PROTOCOLS = new Set([
+  "redis:",
+  "rediss:",
+  "redis+tls:",
+  "redis+unix:",
+  "redis+tls+unix:",
+  "valkey:",
+  "valkeys:",
+]);
+
+/** Smallest `CACHE_MAX_BYTES`: 4 MiB, so that each plugin's half holds the largest entry. */
+export const MIN_CACHE_MAX_BYTES = 4 * 1024 * 1024;
+
+/** `CACHE_BACKEND` (`memory` by default, or `redis` with `REDIS_URL`) and its settings. */
+export async function loadCacheEnv(): Promise<CacheEnv> {
+  const backend = process.env.CACHE_BACKEND?.trim() || "memory";
+  if (backend === "memory") {
+    const maxEntries = Number(process.env.CACHE_MAX_ENTRIES?.trim() || "10000");
+    if (!Number.isSafeInteger(maxEntries) || maxEntries < 1) {
+      throw new Error("CACHE_MAX_ENTRIES must be a positive integer");
+    }
+    const maxBytes = Number(process.env.CACHE_MAX_BYTES?.trim() || String(64 * 1024 * 1024));
+    // Each plugin holds half: that half must fit the largest entry, a value of
+    // MAX_CACHE_VALUE_BYTES (1 MiB) with its key and tags, so 1 MiB a plugin is not enough.
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < MIN_CACHE_MAX_BYTES) {
+      throw new Error(`CACHE_MAX_BYTES must be an integer of at least ${MIN_CACHE_MAX_BYTES} (4 MiB)`);
+    }
+    return { backend, maxEntries, maxBytes };
+  }
+  if (backend !== "redis") throw new Error("CACHE_BACKEND must be memory or redis");
+  const url = await readSecret("REDIS_URL");
+  if (!url) throw new Error("REDIS_URL or REDIS_URL_FILE is required when CACHE_BACKEND is redis");
+  if (!REDIS_PROTOCOLS.has(URL.parse(url)?.protocol ?? "")) {
+    throw new Error("REDIS_URL must be a redis://, rediss:// or valkey:// URL");
+  }
+  // Checked by `loadCacheStore` against the backend's own pattern: importing it here would load
+  // the Redis backend in every host.
+  const keyPrefix = process.env.CACHE_KEY_PREFIX?.trim() || "ntplatform";
+  return { backend, url, keyPrefix };
+}
+
 export async function loadApiEnv(): Promise<ApiEnv> {
   const databaseUrl = await readSecret("DATABASE_URL");
   if (!databaseUrl) throw new Error("DATABASE_URL or DATABASE_URL_FILE is required");
@@ -119,5 +177,6 @@ export async function loadApiEnv(): Promise<ApiEnv> {
     databaseUrl,
     adminToken,
     plugins: loadPluginsEnv(),
+    cache: await loadCacheEnv(),
   };
 }

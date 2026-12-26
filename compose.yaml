@@ -14,6 +14,8 @@ x-workspace: &workspace
     - api-node-modules:/workspace/apps/api/node_modules
     - web-node-modules:/workspace/apps/web/node_modules
     - api-client-node-modules:/workspace/packages/api-client/node_modules
+    - cache-memory-node-modules:/workspace/packages/cache-memory/node_modules
+    - cache-redis-node-modules:/workspace/packages/cache-redis/node_modules
     - config-node-modules:/workspace/packages/config/node_modules
     - contracts-node-modules:/workspace/packages/contracts/node_modules
     - core-node-modules:/workspace/packages/core/node_modules
@@ -42,6 +44,21 @@ services:
       timeout: 5s
       retries: 10
       start_period: 10s
+    restart: unless-stopped
+
+  # Optional cache backend: `docker compose --profile redis up -d redis`, then set
+  # CACHE_BACKEND=redis and REDIS_URL (see .env.example). The API uses the memory cache otherwise.
+  redis:
+    image: redis:8.10.1-alpine@sha256:ef216d85ec44f4fdf7c0e6df2d1757a4734ed32fbb278cabd3181b5a27353b79
+    profiles: ["redis"]
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:${REDIS_HOST_PORT:-56399}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
     restart: unless-stopped
 
   # Syncs the dependency volumes with the bind-mounted lockfile before the applications start.
@@ -116,6 +133,8 @@ volumes:
   api-node-modules:
   web-node-modules:
   api-client-node-modules:
+  cache-memory-node-modules:
+  cache-redis-node-modules:
   config-node-modules:
   contracts-node-modules:
   core-node-modules:

@@ -21,6 +21,8 @@
       "version": "0.0.0",
       "dependencies": {
         "@casl/ability": "catalog:",
+        "@neotamia/ntplatform-cache-memory": "workspace:*",
+        "@neotamia/ntplatform-cache-redis": "workspace:*",
         "@neotamia/ntplatform-core": "workspace:*",
         "@neotamia/ntplatform-database": "workspace:*",
         "@neotamia/ntplatform-http": "workspace:*",
@@ -81,6 +83,40 @@
       "peerDependencies": {
         "@neotamia/ntplatform-http": "workspace:*",
         "elysia": "catalog:",
+      },
+    },
+    "packages/cache-memory": {
+      "name": "@neotamia/ntplatform-cache-memory",
+      "version": "0.0.0",
+      "dependencies": {
+        "@neotamia/ntplatform-sdk": "workspace:*",
+      },
+      "devDependencies": {
+        "@neotamia/ntplatform-config": "workspace:*",
+        "@neotamia/ntplatform-test-utils": "workspace:*",
+        "@types/bun": "catalog:",
+        "effect": "catalog:",
+        "typescript": "catalog:",
+      },
+      "peerDependencies": {
+        "effect": "catalog:",
+      },
+    },
+    "packages/cache-redis": {
+      "name": "@neotamia/ntplatform-cache-redis",
+      "version": "0.0.0",
+      "dependencies": {
+        "@neotamia/ntplatform-sdk": "workspace:*",
+      },
+      "devDependencies": {
+        "@neotamia/ntplatform-config": "workspace:*",
+        "@neotamia/ntplatform-test-utils": "workspace:*",
+        "@types/bun": "catalog:",
+        "effect": "catalog:",
+        "typescript": "catalog:",
+      },
+      "peerDependencies": {
+        "effect": "catalog:",
       },
     },
     "packages/config": {
@@ -227,10 +263,17 @@
     "packages/test-utils": {
       "name": "@neotamia/ntplatform-test-utils",
       "version": "0.0.0",
+      "dependencies": {
+        "@neotamia/ntplatform-sdk": "workspace:*",
+      },
       "devDependencies": {
         "@neotamia/ntplatform-config": "workspace:*",
         "@types/bun": "catalog:",
+        "effect": "catalog:",
         "typescript": "catalog:",
+      },
+      "peerDependencies": {
+        "effect": "catalog:",
       },
     },
     "plugins/example": {
@@ -519,6 +562,10 @@
     "@neotamia/ntplatform-api": ["@neotamia/ntplatform-api@workspace:apps/api"],
 
     "@neotamia/ntplatform-api-client": ["@neotamia/ntplatform-api-client@workspace:packages/api-client"],
+
+    "@neotamia/ntplatform-cache-memory": ["@neotamia/ntplatform-cache-memory@workspace:packages/cache-memory"],
+
+    "@neotamia/ntplatform-cache-redis": ["@neotamia/ntplatform-cache-redis@workspace:packages/cache-redis"],
 
     "@neotamia/ntplatform-config": ["@neotamia/ntplatform-config@workspace:packages/config"],
 
