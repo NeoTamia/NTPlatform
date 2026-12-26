@@ -298,10 +298,8 @@ describe("Better Auth backend", () => {
       ],
       retired: [],
     });
-    expect(await backend.syncPluginRoles(declared)).toMatchObject({
-      created: [],
-      updated: ["alpha:operator", "notes:reader"],
-    });
+    // Nothing changed in the plugins' code: nothing is rewritten.
+    expect(await backend.syncPluginRoles(declared)).toMatchObject({ created: [], updated: [] });
     const roles = await backend.listRoles();
     expect(roles.map(role => role.id)).toEqual(["alpha:operator", "notes:reader", "platform-admin"]);
     expect(roles[0]).toMatchObject({ pluginId: "alpha", name: "Alpha operator" });
@@ -337,7 +335,7 @@ describe("Better Auth backend", () => {
     const declared = await runtime.runPromise(PluginManager.use(manager => manager.declarations));
     // An operator's edit of a plugin's role is undone: the plugin owns it.
     await sql`update ntplatform_auth.role set rules = '[{"action":"manage","subject":"all"}]' where id = 'notes:reader'`;
-    await backend.syncPluginRoles(declared);
+    expect((await backend.syncPluginRoles(declared)).updated).toEqual(["notes:reader"]);
     const [restored] = await sql`select rules from ntplatform_auth.role where id = 'notes:reader'`;
     expect(restored?.rules).toEqual([{ action: "read", subject: "Note" }]);
     // `notes` uninstalled: its role stays assigned and grants nothing (another plugin may claim `Note`).

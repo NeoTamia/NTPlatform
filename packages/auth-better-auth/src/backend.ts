@@ -115,7 +115,7 @@ export interface StoredRole {
 export interface RoleSync {
   /** Roles created now, as `<plugin id>:<role id>`. */
   readonly created: readonly string[];
-  /** Roles stored again from the plugin's code: plugins own their roles. */
+  /** Existing roles the sync rewrote because the plugin's code declares them differently. */
   readonly updated: readonly string[];
   /** Declared roles that were not stored, and why. */
   readonly refused: readonly { readonly id: string; readonly reason: string }[];
@@ -577,24 +577,28 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
           // The first claimant wins; another host recording the same subject meanwhile keeps its own.
           await tx.insert(pluginSubject).values(claimed).onConflictDoNothing();
         }
-        const before = new Map(
-          (await tx.select({ id: role.id }).from(role).where(isNotNull(role.pluginId))).map(row => [row.id, true])
-        );
-        if (rows.length > 0) {
-          // One statement: each row's conflict takes that row's values (`excluded`).
-          await tx
-            .insert(role)
-            .values(rows)
-            .onConflictDoUpdate({
-              target: role.id,
-              set: {
-                name: sql`excluded.name`,
-                description: sql`excluded.description`,
-                rules: sql`excluded.rules`,
-                pluginId: sql`excluded.plugin_id`,
-              },
-            });
-        }
+        const before = new Set((await tx.select({ id: role.id }).from(role)).map(row => row.id));
+        // One statement: each row's conflict takes that row's values (`excluded`), and only a row
+        // that differs is written (and returned): jsonb compares the rules by value.
+        const written =
+          rows.length === 0
+            ? []
+            : await tx
+                .insert(role)
+                .values(rows)
+                .onConflictDoUpdate({
+                  target: role.id,
+                  set: {
+                    name: sql`excluded.name`,
+                    description: sql`excluded.description`,
+                    rules: sql`excluded.rules`,
+                    pluginId: sql`excluded.plugin_id`,
+                  },
+                  setWhere: sql`(${role.name}, ${role.description}, ${role.rules}, ${role.pluginId})
+                    is distinct from (excluded.name, excluded.description, excluded.rules, excluded.plugin_id)`,
+                })
+                .returning({ id: role.id });
+        const changed = written.map(row => row.id).toSorted();
         // A plugin's role that no plugin declares validly any more grants nothing until it does again:
         // its plugin was removed (another one may claim its subjects), or its rules no longer pass.
         const retired = await tx
@@ -611,8 +615,8 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
         rolesCache.clear();
         for (const { subject, pluginId } of await tx.select().from(pluginSubject)) subjectOwners.set(subject, pluginId);
         return {
-          created: kept.filter(id => !before.has(id)),
-          updated: kept.filter(id => before.has(id)),
+          created: changed.filter(id => !before.has(id)),
+          updated: changed.filter(id => before.has(id)),
           refused,
           retired: retired.map(row => row.id).toSorted(),
         };

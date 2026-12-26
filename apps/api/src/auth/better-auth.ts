@@ -49,8 +49,9 @@ export function hostAuthOf(
     cookies: true,
     subjectOwner: subject => backend.subjectOwnerOf(subject),
     syncPluginRoles: async (declarations, contested) => {
-      const { created, refused, retired } = await backend.syncPluginRoles(declarations, contested);
+      const { created, updated, refused, retired } = await backend.syncPluginRoles(declarations, contested);
       for (const id of created) log("info", "auth.role.created", { role: id });
+      for (const id of updated) log("info", "auth.role.updated", { role: id });
       for (const { id } of refused) log("warn", "auth.role.refused", { role: id });
       for (const id of retired) log("warn", "auth.role.retired", { role: id });
     },

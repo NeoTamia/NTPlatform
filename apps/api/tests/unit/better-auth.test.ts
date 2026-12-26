@@ -29,6 +29,30 @@ describe("the Better Auth host", () => {
     expect(await rulesFor(auth, {})).toEqual([{ action: "read", subject: "Plugin" }]);
   });
 
+  test("logs the roles the sync created, rewrote, refused and retired, by id", async () => {
+    const events: string[] = [];
+    const auth = hostAuthOf(
+      {
+        ...backend,
+        syncPluginRoles: async () => ({
+          created: ["notes:reader"],
+          updated: ["notes:editor"],
+          refused: [{ id: "thief:steal", reason: "..." }],
+          retired: ["gone:role"],
+        }),
+      },
+      (_level, event, fields) => void events.push(`${event} ${fields?.role}`),
+      undefined
+    );
+    await auth.syncPluginRoles?.(new Map(), new Set());
+    expect(events).toEqual([
+      "auth.role.created notes:reader",
+      "auth.role.updated notes:editor",
+      "auth.role.refused thief:steal",
+      "auth.role.retired gone:role",
+    ]);
+  });
+
   test("without an admin token, only sessions count", async () => {
     const auth = hostAuthOf(backend, () => {}, undefined);
     expect(await rulesFor(auth, { authorization: "Bearer anything" })).toEqual([{ action: "read", subject: "Plugin" }]);
