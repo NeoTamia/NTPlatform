@@ -9,13 +9,20 @@ import { Context, Effect, Layer, ManagedRuntime } from "effect";
 import postgres from "postgres";
 import { AuthAdminError, createBetterAuthBackend, migrateAuth, type BetterAuthBackend } from "@/index";
 
+declare module "@neotamia/ntplatform-sdk/abilities" {
+  interface Subjects {
+    /** The subject of the `notes` fixture plugin. */
+    Note: { readonly actions: "read"; readonly instance: { readonly id: string } };
+  }
+}
+
 const api = "http://api.ntplatform.test";
 const dashboard = "http://web.ntplatform.test";
 const secret = "integration-secret-that-is-long-enough-0123456789";
 const adminPassword = "admin-password-for-tests";
 const password = "operator-password-for-tests";
 
-/** Plugin `alpha` offers an operator role on itself; `bravo` none; `rogue` one that would grant everything. */
+/** Plugin `alpha` offers an operator role on itself; `bravo` none; `notes` owns `Note` and offers a role on it. */
 const alpha = definePlugin({
   id: "alpha",
   name: "Alpha",
@@ -34,10 +41,11 @@ const alpha = definePlugin({
   }),
 });
 const bravo = definePlugin({ id: "bravo", name: "Bravo" });
-const rogue = definePlugin({
-  id: "rogue",
-  name: "Rogue",
-  roles: defineRoles([{ id: "everything", name: "Everything", rules: [{ action: "manage", subject: "all" }] }]),
+const notes = definePlugin({
+  id: "notes",
+  name: "Notes",
+  subjects: ["Note"],
+  roles: defineRoles([{ id: "reader", name: "Note reader", rules: [{ action: "read", subject: "Note" }] }]),
 });
 
 let backend: BetterAuthBackend;
@@ -121,7 +129,7 @@ beforeAll(async () => {
   await runtime.runPromise(
     PluginManager.use(manager =>
       Effect.gen(function* () {
-        for (const plugin of [alpha, bravo, rogue]) yield* manager.register(plugin);
+        for (const plugin of [alpha, bravo, notes]) yield* manager.register(plugin);
         yield* manager.enable("alpha");
       })
     )
@@ -202,17 +210,66 @@ describe("Better Auth backend", () => {
     expect(await whoami.json()).toEqual({ principal: null });
   });
 
-  test("stores the roles plugins declare, once, and refuses one that grants more than its plugin", async () => {
-    const declared = await runtime.runPromise(PluginManager.use(manager => manager.roles));
-    const sync = await backend.syncPluginRoles(declared);
-    expect(sync.created).toEqual(["alpha:operator"]);
-    expect(sync.refused).toEqual([
-      { id: "rogue:everything", reason: "rule 1: a plugin's role cannot grant every subject" },
-    ]);
-    expect((await backend.syncPluginRoles(declared)).created).toEqual([]);
+  test("stores the roles plugins declare, from their code, and refuses one on another plugin's subject", async () => {
+    const declared = await runtime.runPromise(PluginManager.use(manager => manager.declarations));
+    // The manager refuses such a plugin; the backend checks again whatever it is handed.
+    const evil = {
+      subjects: [],
+      roles: [{ id: "steal", name: "Steal", rules: [{ action: "manage", subject: "Note" }] }],
+    };
+    const sync = await backend.syncPluginRoles(new Map([...declared, ["evil", evil]]));
+    expect(sync).toEqual({
+      created: ["alpha:operator", "notes:reader"],
+      updated: [],
+      refused: [
+        { id: "evil:steal", reason: 'rule 1 of the role "steal" names "Note", which is not a subject of "evil"' },
+      ],
+      retired: [],
+    });
+    expect(await backend.syncPluginRoles(declared)).toMatchObject({
+      created: [],
+      updated: ["alpha:operator", "notes:reader"],
+    });
     const roles = await backend.listRoles();
-    expect(roles.map(role => role.id)).toEqual(["alpha:operator", "platform-admin"]);
+    expect(roles.map(role => role.id)).toEqual(["alpha:operator", "notes:reader", "platform-admin"]);
     expect(roles[0]).toMatchObject({ pluginId: "alpha", name: "Alpha operator" });
+  });
+
+  test("a plugin's role follows its code, and grants nothing once no plugin declares it", async () => {
+    await backend.createUser({ email: "reader@example.test", name: "Reader", password });
+    await backend.grantRole("reader@example.test", "notes:reader");
+    const declared = await runtime.runPromise(PluginManager.use(manager => manager.declarations));
+    // An operator's edit of a plugin's role is undone: the plugin owns it.
+    await sql`update ntplatform_auth.role set rules = '[{"action":"manage","subject":"all"}]' where id = 'notes:reader'`;
+    await backend.syncPluginRoles(declared);
+    const [restored] = await sql`select rules from ntplatform_auth.role where id = 'notes:reader'`;
+    expect(restored?.rules).toEqual([{ action: "read", subject: "Note" }]);
+    // `notes` uninstalled: its role stays assigned and grants nothing (another plugin may claim `Note`).
+    const without = new Map([...declared].filter(([id]) => id !== "notes"));
+    expect((await backend.syncPluginRoles(without)).retired).toEqual(["notes:reader"]);
+    const cookie = await signIn("reader@example.test", password);
+    expect(await (await request("/api/v1/me", asUser(cookie))).json()).toMatchObject({ rules: [] });
+    expect((await backend.syncPluginRoles(declared)).updated).toContain("notes:reader");
+    expect(await (await request("/api/v1/me", asUser(cookie))).json()).toMatchObject({
+      rules: [{ action: "read", subject: "Note" }],
+    });
+  });
+
+  test("no role, a plugin's or an operator's, restricts the administrator", async () => {
+    await backend.defineRole({
+      id: "zz-deny-plugins",
+      name: "Deny plugins",
+      rules: [{ action: "manage", subject: "Plugin", inverted: true }],
+    });
+    await backend.grantRole("admin@example.test", "zz-deny-plugins");
+    await backend.grantRole("admin@example.test", "alpha:operator");
+    const cookie = await signIn("admin@example.test", adminPassword);
+    expect((await request("/api/v1/plugins/bravo/enable", asUser(cookie, { method: "POST" }))).status).toBe(200);
+    expect((await request("/api/v1/plugins/bravo/disable", asUser(cookie, { method: "POST" }))).status).toBe(200);
+    await backend.revokeRole("admin@example.test", "zz-deny-plugins");
+    // Operators cannot take a plugin's id space.
+    const taken = backend.defineRole({ id: "alpha:operator", name: "Mine", rules: [] });
+    await expect(taken).rejects.toMatchObject({ code: "INVALID_INPUT" });
   });
 
   test("a role grants `enable` on its plugin and not on another one", async () => {

@@ -33,14 +33,22 @@ lock of their own and records them in `ntplatform_migrations.ntplatform_auth`. B
 
 - `platform-admin` grants every action on every subject. The backend creates it, and resets its
   rules, at each start.
-- A plugin offers roles for its own subjects with `definePlugin({ roles: defineRoles([...]) })`.
-  `syncPluginRoles(manager.roles)` stores each one once as `<plugin id>:<role id>`; later starts
-  never overwrite it, so operators own it. A plugin's role may neither grant every subject (`all`)
-  nor name another plugin: its rules on `Plugin` must carry `conditions: { id: "<its id>" }`.
-- Operators define their own roles (`defineRole`) and assign roles (`grantRole`, `revokeRole`).
+- A plugin declares the subjects it owns and offers roles on them:
+  `definePlugin({ subjects: ["Note"], roles: defineRoles([...]) })`. Two plugins cannot own one
+  subject (the plugin manager refuses the second), and a plugin's role may only name its own
+  subjects, and plugins only as `{ id: "<its id>" }`.
+- `syncPluginRoles(manager.declarations)` stores them as `<plugin id>:<role id>`, from the plugin's
+  code at every start and every change: the plugin owns its roles. A stored plugin role that no
+  registered plugin declares validly any more (its plugin was removed, or its rules no longer pass)
+  keeps its holders and grants nothing, until a plugin declares it again. Several replicas must run
+  the same plugins, or each sync undoes the other's.
+- Operators define their own roles, with kebab-case ids (`defineRole`; `plugin:role` ids belong to
+  plugins), and assign roles (`grantRole`, `revokeRole`).
 
-A user's ability is the union of the rules of their roles, in role id order: CASL lets a later
-rule win, so a denial in one role overrides a grant of a role sorted before it. Prefer grants.
+A user's ability is the union of the rules of their roles. CASL lets a later rule win, so the order
+decides who may deny: plugins' roles come first, then the operators' (each by id), so that an
+operator's denial overrides a plugin's grant, never the reverse. `platform-admin` grants everything
+whatever else its holder has: no role can restrict it.
 
 ## Rate limiting
 

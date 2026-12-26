@@ -1102,25 +1102,45 @@ describe("third review", () => {
   });
 });
 
-describe("declared roles", () => {
-  const role = { id: "editor", name: "Editor", rules: [{ action: "read", subject: "Plugin" }] };
+describe("authorization declarations", () => {
+  const role = {
+    id: "editor",
+    name: "Editor",
+    rules: [{ action: ["read", "create"], subject: "Note" }],
+  };
 
-  test("lists the roles of the registered plugins that declare some", async () => {
+  test("list the subjects and roles of the registered plugins that declare some", async () => {
     const { run } = await managerWith([
-      definePlugin({ id: "notes", name: "Notes", roles: [role] }),
+      definePlugin({ id: "notes", name: "Notes", subjects: ["Note"], roles: [role] }),
       definePlugin({ id: "bare", name: "Bare" }),
     ]);
-    expect([...(await run(manager => manager.roles))]).toEqual([["notes", [role]]]);
+    expect([...(await run(manager => manager.declarations))]).toEqual([
+      ["notes", { subjects: ["Note"], roles: [role] }],
+    ]);
     await run(manager => manager.unregister("notes"));
-    expect((await run(manager => manager.roles)).size).toBe(0);
+    expect((await run(manager => manager.declarations)).size).toBe(0);
   });
 
-  test("refuses a hand-written definition whose roles are malformed", async () => {
-    const { run } = await managerWith([]);
-    // A discovered package may hand anything over: here, the same role twice.
-    const definition = { ...definePlugin({ id: "notes", name: "Notes" }), roles: [role, role] };
+  test("refuse a subject another plugin owns, and a role on a subject the plugin does not own", async () => {
+    const { run } = await managerWith([definePlugin({ id: "notes", name: "Notes", subjects: ["Note"] })]);
+    const thief = await run(manager =>
+      Effect.flip(manager.register(definePlugin({ id: "evil", name: "Evil", subjects: ["Note"] })))
+    );
+    expect(thief).toBeInstanceOf(InvalidPlugin);
+    expect(thief).toMatchObject({ id: "evil", reason: 'the subject "Note" belongs to "notes"' });
+    // A discovered package may hand anything over: here, a role on another plugin's subject.
+    const definition = { ...definePlugin({ id: "evil", name: "Evil" }), roles: [{ ...role, id: "steal" }] };
     const error = await run(manager => Effect.flip(manager.register(definition)));
-    expect(error).toBeInstanceOf(InvalidPlugin);
-    expect(error).toMatchObject({ id: "notes", reason: 'the role "editor" is declared twice' });
+    expect(error).toMatchObject({
+      id: "evil",
+      reason: 'rule 1 of the role "steal" names "Note", which is not a subject of "evil"',
+    });
+  });
+
+  test("let a new version of a plugin keep its own subjects", async () => {
+    const notes = definePlugin({ id: "notes", name: "Notes", subjects: ["Note"] });
+    const { run } = await managerWith([notes]);
+    const status = await run(manager => manager.replace("notes", { ...notes, name: "Notes 2" }));
+    expect(status.name).toBe("Notes 2");
   });
 });

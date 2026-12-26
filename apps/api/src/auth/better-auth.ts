@@ -37,10 +37,11 @@ export function hostAuthOf(backend: BetterAuthBackend, log: Log): HostAuth {
     abilities: backend.abilities,
     routes: backend.routes,
     cookies: true,
-    syncPluginRoles: async roles => {
-      const { created, refused } = await backend.syncPluginRoles(roles);
+    syncPluginRoles: async declarations => {
+      const { created, refused, retired } = await backend.syncPluginRoles(declarations);
       for (const id of created) log("info", "auth.role.created", { role: id });
       for (const { id } of refused) log("warn", "auth.role.refused", { role: id });
+      for (const id of retired) log("warn", "auth.role.retired", { role: id });
     },
   };
 }

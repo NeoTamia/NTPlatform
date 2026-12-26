@@ -13,8 +13,9 @@
  * }
  * ```
  *
- * Use subject names that start with the plugin's own name (`Note` in the example plugin, not
- * `User`): two plugins that declare the same subject share its rules.
+ * Declare the subjects a plugin adds in `definePlugin({ subjects })` too: the host refuses a second
+ * plugin that claims one, and a plugin's roles may only grant its own subjects. Use names that
+ * start with the plugin's own name (`Note` in the example plugin, not `User`).
  *
  * @module
  */

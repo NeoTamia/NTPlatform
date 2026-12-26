@@ -9,6 +9,7 @@ export {
   makePluginManager,
   type EnableOptions,
   type FailureReason,
+  type PluginDeclaration,
   type PluginFailure,
   type PluginManagerOptions,
   type PluginManagerShape,
