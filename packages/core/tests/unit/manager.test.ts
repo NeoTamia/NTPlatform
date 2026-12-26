@@ -1196,7 +1196,7 @@ describe("authorization declarations", () => {
     const draftRole = { id: "writer", name: "Writer", rules: [{ action: "create", subject: "Draft" }] };
     const drafts = definePlugin({ id: "drafts", name: "Drafts", subjects: ["Draft"], roles: [draftRole] });
     const { run } = await managerWith([notes, drafts]);
-    const contested = () => run(manager => manager.contestedSubjects).then(set => [...set].sort());
+    const contested = () => run(manager => manager.contestedSubjects).then(set => Array.from(set).toSorted());
     const thief = definePlugin({ id: "thief", name: "Thief", subjects: ["Note", "Own", "Draft"] });
     const error = await run(manager => Effect.flip(manager.register(thief)));
     expect(error).toMatchObject({

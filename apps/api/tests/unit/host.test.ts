@@ -515,7 +515,10 @@ describe("authentication backend", () => {
       auth: {
         abilities: RequestAbilities.bearerToken(adminToken),
         syncPluginRoles: async (declarations, contested) =>
-          void synced.push({ contested: [...contested].sort(), owners: [...declarations.keys()].sort() }),
+          void synced.push({
+            contested: Array.from(contested).toSorted(),
+            owners: Array.from(declarations.keys()).toSorted(),
+          }),
       },
     });
     const error = await host?.runtime.runPromise(
