@@ -121,3 +121,40 @@ test("the retention deletes finished jobs by batches, all of them in one round",
     await Promise.all(hosts.map(each => each.close()));
   }
 });
+
+test("a rate limit window starts when its jobs do, not when the claim waited for it", async () => {
+  const host = await openHost({
+    ...slowPolling,
+    make: options => makePostgresJobs({ databaseUrl, ...options, pollInterval: "50 millis" }).pipe(Effect.orDie),
+  });
+  try {
+    const plugin = await host.plugin();
+    const starts: number[] = [];
+    const once = defineJob({
+      name: "once-a-window",
+      payload: Schema.Struct({ n: Schema.Number }),
+      concurrency: 2,
+      rateLimit: { limit: 1, interval: "600 millis" },
+      handler: () => Effect.sync(() => starts.push(performance.now())),
+    });
+    await plugin.run(Effect.forEach([1, 2], n => plugin.jobs.enqueue(once, { n })));
+    // Another host holds the window: the first claim waits for it, inside its transaction.
+    await client.unsafe(`insert into "${JOBS_SCHEMA}".rate_limits (plugin, limiter) values ($1, $2)`, [
+      plugin.id,
+      "once-a-window",
+    ]);
+    const holder = await client.reserve();
+    await holder.unsafe("begin");
+    await holder.unsafe(`select 1 from "${JOBS_SCHEMA}".rate_limits where plugin = $1 for update`, [plugin.id]);
+    await plugin.run(plugin.jobs.work(once));
+    await Bun.sleep(400);
+    await holder.unsafe("commit");
+    holder.release();
+    await eventually(() => (starts.length === 2 ? true : undefined), { timeout: 5_000, what: "both jobs" });
+    // One window apart, counted from the first start: not from the claim's transaction, 400 ms
+    // earlier, which would let the second job start 200 ms after the first.
+    expect((starts[1] ?? 0) - (starts[0] ?? 0)).toBeGreaterThanOrEqual(550);
+  } finally {
+    await host.close();
+  }
+});

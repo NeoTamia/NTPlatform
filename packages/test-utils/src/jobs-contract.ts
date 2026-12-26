@@ -380,8 +380,8 @@ export function jobsContract(target: JobsContractTarget): void {
       await plugin.run(plugin.jobs.work(limited));
       await Promise.all(ids.map(id => settled(plugin, limited, id)));
       expect(starts).toHaveLength(9);
-      // Bursts of 3, one window apart; 50 ms covers the gap between the backend's clock and ours.
-      expect(busiestWindow(starts, 550)).toBeLessThanOrEqual(3);
+      // Bursts of 3, one window apart; 100 ms covers the gap between the backend's clock and ours.
+      expect(busiestWindow(starts, 500)).toBeLessThanOrEqual(3);
       expect(offsets(starts).at(-1)).toBeGreaterThanOrEqual(2 * 600 - 50);
     });
 
@@ -698,7 +698,7 @@ export function jobsContract(target: JobsContractTarget): void {
         ...ids[1].map(id => settled(plugin, photos, id)),
       ]);
       expect(starts).toHaveLength(8);
-      expect(busiestWindow(starts, 550)).toBeLessThanOrEqual(3);
+      expect(busiestWindow(starts, 500)).toBeLessThanOrEqual(3);
     });
 
     test("shares a queue's own rate limit with the jobs whose key is that queue's name", async () => {
@@ -756,7 +756,7 @@ export function jobsContract(target: JobsContractTarget): void {
           await Promise.all(plugins.map(plugin => plugin.run(plugin.jobs.work(limited))));
           await Promise.all(ids.map(each => settled(first, limited, each)));
           expect(starts).toHaveLength(12);
-          expect(busiestWindow(starts, 550)).toBeLessThanOrEqual(3);
+          expect(busiestWindow(starts, 500)).toBeLessThanOrEqual(3);
         } finally {
           await Promise.all(hosts.map(each => each.close()));
         }

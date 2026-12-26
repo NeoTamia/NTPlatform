@@ -721,9 +721,10 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
                   .select({
                     count: rateLimits.windowCount,
                     expired: sql<boolean>`${rateLimits.windowStartedAt} is null
-                      or ${rateLimits.windowStartedAt} + ${intervalMs}::double precision * interval '1 millisecond' <= now()`,
+                      or ${rateLimits.windowStartedAt} + ${intervalMs}::double precision * interval '1 millisecond'
+                        <= clock_timestamp()`,
                     remainingMs: sql<number>`coalesce(extract(epoch from (${rateLimits.windowStartedAt}
-                      + ${intervalMs}::double precision * interval '1 millisecond' - now())) * 1000, 0)::float8`,
+                      + ${intervalMs}::double precision * interval '1 millisecond' - clock_timestamp())) * 1000, 0)::float8`,
                   })
                   .from(rateLimits)
                   .where(and(eq(rateLimits.plugin, plugin), eq(rateLimits.limiter, rateLimit.key)))
@@ -738,7 +739,9 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
                     .update(rateLimits)
                     .set({
                       windowCount: used + rows.length,
-                      ...(window.expired ? { windowStartedAt: sql`now()` } : {}),
+                      // When the jobs started, not when the transaction did: it may have waited
+                      // for the window's lock, and a window dated earlier would end too soon.
+                      ...(window.expired ? { windowStartedAt: sql`clock_timestamp()` } : {}),
                     })
                     .where(and(eq(rateLimits.plugin, plugin), eq(rateLimits.limiter, rateLimit.key)));
                 }
