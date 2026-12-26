@@ -10,5 +10,10 @@
  * @module
  */
 export { makePostgresJobs, type PostgresJobsOptions } from "./backend";
-export { JOBS_MIGRATIONS_LOCK, runJobsMigrations, type JobsMigrationOptions } from "./migrations";
+export {
+  JOBS_MIGRATIONS_LOCK,
+  JOBS_MIGRATIONS_TABLE,
+  runJobsMigrations,
+  type JobsMigrationOptions,
+} from "./migrations";
 export { JOBS_SCHEMA } from "./schema";
