@@ -193,6 +193,25 @@ export function cacheStoreContract(name: string, options: CacheStoreContractOpti
     );
 
     test(
+      "a tag outlives a short-lived entry while a longer-lived one carries it",
+      run(({ cache }) =>
+        Effect.gen(function* () {
+          const plugin = as(freshPlugin());
+          yield* plugin(cache.set("short", Schema.String, "a", { ttl: shortTtl, tags: ["t"] }));
+          yield* plugin(cache.set("long", Schema.String, "b", { ttl: "1 hour", tags: ["t"] }));
+          // In the other order too: an entry without TTL keeps the tag of a short-lived one.
+          yield* plugin(cache.set("brief", Schema.String, "d", { ttl: shortTtl, tags: ["u"] }));
+          yield* plugin(cache.set("forever", Schema.String, "c", { tags: ["u"] }));
+          yield* Effect.sleep(shortTtl * 4);
+          expect(yield* plugin(cache.invalidateTag("t"))).toBe(1);
+          expect(yield* plugin(cache.get("long", Schema.String))).toEqual(Option.none());
+          expect(yield* plugin(cache.invalidateTag("u"))).toBe(1);
+          expect(yield* plugin(cache.get("forever", Schema.String))).toEqual(Option.none());
+        })
+      )
+    );
+
+    test(
       "a deleted key leaves its tags",
       run(({ cache }) =>
         Effect.gen(function* () {
