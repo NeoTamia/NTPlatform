@@ -114,6 +114,37 @@ describe("redis cache store", () => {
     );
   });
 
+  test("reports an eviction policy that could drop tag indexes, and stays quiet when CONFIG is refused", async () => {
+    const policies: string[] = [];
+    const open = (target: string) =>
+      Effect.runPromise(
+        Effect.scoped(
+          Effect.asVoid(makeRedisCacheStore({ url: target, onUnsafeEviction: policy => policies.push(policy) }))
+        )
+      );
+    await open(url);
+    expect(policies).toEqual([]);
+    const previous = String(
+      ((await admin.send("CONFIG", ["GET", "maxmemory-policy"])) as Record<string, string>)["maxmemory-policy"]
+    );
+    const user = `cache-test-${crypto.randomUUID().slice(0, 8)}`;
+    try {
+      await admin.send("CONFIG", ["SET", "maxmemory-policy", "allkeys-lru"]);
+      await open(url);
+      expect(policies).toEqual(["allkeys-lru"]);
+      // A user that may not read the configuration: the policy is unknown, and nothing is said.
+      await admin.send("ACL", ["SETUSER", user, "on", ">secret-for-tests", "~*", "+@all", "-config"]);
+      const restricted = new URL(url);
+      restricted.username = user;
+      restricted.password = "secret-for-tests";
+      await open(restricted.href);
+      expect(policies).toEqual(["allkeys-lru"]);
+    } finally {
+      await admin.send("CONFIG", ["SET", "maxmemory-policy", previous]);
+      await admin.send("ACL", ["DELUSER", user]);
+    }
+  });
+
   test("invalidates a tag in batches", async () => {
     await Effect.runPromise(
       Effect.scoped(

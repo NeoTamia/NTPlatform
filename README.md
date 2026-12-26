@@ -187,7 +187,10 @@ connection closed when the host stops, after its plugins. A `CacheUnavailable` f
 mean nothing was written: a command that timed out may still have run. `SCAN MATCH` filters after
 reading, so each prefix invalidation reads every key of the Redis database: give the cache a
 database of its own (`redis://host:6379/2`), or a Redis of its own. It needs a standalone Redis 7+
-or Valkey; Redis Cluster is not supported. For development, `docker compose --profile redis up -d
+or Valkey; Redis Cluster is not supported. Keep its `maxmemory-policy` at `noeviction` (the
+default): under `allkeys-*` or `volatile-*`, Redis may evict a tag index while its entries live on,
+and `invalidateTag` misses them. The API logs `cache.redis.eviction_unsafe` at startup when the
+policy is another one (when Redis lets it read `CONFIG`). For development, `docker compose --profile redis up -d
 redis` starts one on `127.0.0.1:${REDIS_HOST_PORT:-56399}`.
 
 The repository's workspace installs every backend. The API's build leaves the optional ones out of

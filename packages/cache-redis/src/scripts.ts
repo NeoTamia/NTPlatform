@@ -8,6 +8,9 @@
  * - `t:<tag>` is a sorted set of the value keys tagged `tag`, scored by when each one expires, in
  *   milliseconds of the Redis clock (`+inf` without TTL).
  *
+ * The indexes rely on Redis never evicting a key on its own (`maxmemory-policy noeviction`): an
+ * evicted index loses the entries `invalidateTag` would remove.
+ *
  * Every write to a tag drops its members that expired, so the index holds about as many members as
  * there are live entries with the tag, however often they are written. The index expires with its
  * last member (`PEXPIRE AT` its highest score), or never while a member has no TTL. A member that

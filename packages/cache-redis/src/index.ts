@@ -7,6 +7,11 @@
  * and bounded by Lua scripts (see `scripts.ts`). Works with Redis 7 or later and with Valkey,
  * standalone: Redis Cluster is not supported.
  *
+ * Run Redis with `maxmemory-policy noeviction` (its default). Under `allkeys-*` or `volatile-*`,
+ * Redis may evict a tag index while its entries live on: `invalidateTag` then misses them. When the
+ * server lets it read its configuration, the backend reports another policy once connected
+ * (`onUnsafeEviction`).
+ *
  * Prefix invalidation walks the keys with `SCAN`, never `KEYS`, so it does not block the server;
  * entries written while it runs may survive it. `SCAN MATCH` filters after reading: each
  * invalidation reads every key of the Redis database, other hosts' and other applications'
@@ -47,6 +52,12 @@ export interface RedisCacheOptions {
   readonly scanCount?: number;
   /** Members of a tag one script handles while invalidating it. Defaults to 500. */
   readonly tagBatchSize?: number;
+  /**
+   * Called once connected when Redis may evict keys on its own (`maxmemory-policy` other than
+   * `noeviction`), with the policy. Not called when Redis refuses `CONFIG GET` (managed Redis,
+   * restricted ACL): the policy is then unknown.
+   */
+  readonly onUnsafeEviction?: (policy: string) => void;
 }
 
 /** Key prefix when `keyPrefix` is not given. */
@@ -79,6 +90,16 @@ const script = (source: string): Script => ({
 });
 
 const scripts = { set: script(SET), delete: script(DELETE), deleteTag: script(DELETE_TAG) };
+
+/** The policy in a `CONFIG GET maxmemory-policy` reply: a map (RESP3) or a flat array (RESP2). */
+function evictionPolicyOf(reply: unknown): string | undefined {
+  const value = Array.isArray(reply)
+    ? reply[1]
+    : typeof reply === "object" && reply !== null
+      ? (reply as Record<string, unknown>)["maxmemory-policy"]
+      : undefined;
+  return typeof value === "string" ? value : undefined;
+}
 
 /** An integer reply, which a big number makes a bigint. */
 const count = (reply: unknown): number => (typeof reply === "number" ? reply : Number(reply));
@@ -171,6 +192,13 @@ export function makeRedisCacheStore(
     };
 
     yield* command("connect", connected);
+    // An index evicted under memory pressure loses its entries for `invalidateTag`: they survive
+    // the invalidation. Only `noeviction` keeps indexes and entries together.
+    const policy = yield* command("connect", () => client.send("CONFIG", ["GET", "maxmemory-policy"])).pipe(
+      Effect.map(reply => evictionPolicyOf(reply)),
+      Effect.orElseSucceed(() => undefined)
+    );
+    if (policy !== undefined && policy !== "noeviction") options.onUnsafeEviction?.(policy);
 
     const store: CacheStoreShape = {
       get: (namespace, key) =>

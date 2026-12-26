@@ -151,6 +151,25 @@ describe("host cache", () => {
     ).rejects.toBeInstanceOf(TypeError);
   });
 
+  test("turns the Redis backend's eviction report into a fixed warning event", async () => {
+    const options: unknown[] = [];
+    const fake = {
+      KEY_PREFIX_PATTERN: /^[a-z]+$/u,
+      redisCacheStore: (given: { onUnsafeEviction?: (policy: string) => void }) => {
+        options.push(given);
+        return Layer.empty;
+      },
+    };
+    const events: string[] = [];
+    await loadCacheStore(
+      { backend: "redis", url: "redis://127.0.0.1:1", keyPrefix: "staging" },
+      // Only what loadCacheStore reads of the backend.
+      { importRedis: async () => fake as never, warn: event => events.push(event) }
+    );
+    (options[0] as { onUnsafeEviction: (policy: string) => void }).onUnsafeEviction("allkeys-lru");
+    expect(events).toEqual(["cache.redis.eviction_unsafe"]);
+  });
+
   test("loads the memory backend from the environment's choice", async () => {
     await start({
       cache: await loadCacheStore({ backend: "memory", maxEntries: 10, maxBytes: 1024 }),

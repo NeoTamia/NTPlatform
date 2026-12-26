@@ -15,7 +15,7 @@ let host: Host | undefined;
 
 try {
   // Before the migrations: a backend package that does not load fails the startup at once.
-  const cache = await loadCacheStore(env.cache);
+  const cache = await loadCacheStore(env.cache, { warn: event => log("warn", event) });
   log("info", "migrations.started");
   await runMigrations(env.databaseUrl);
   log("info", "migrations.completed");

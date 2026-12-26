@@ -47,6 +47,8 @@ type RedisBackend = typeof import("@neotamia/ntplatform-cache-redis");
 export interface LoadCacheStoreOptions {
   /** Imports the Redis backend. For tests: the default is the real `import()`. */
   readonly importRedis?: () => Promise<RedisBackend>;
+  /** Called with a fixed event when Redis may evict the cache's keys on its own. */
+  readonly warn?: (event: "cache.redis.eviction_unsafe") => void;
 }
 
 /**
@@ -68,7 +70,12 @@ export async function loadCacheStore(
     if (!KEY_PREFIX_PATTERN.test(env.keyPrefix)) {
       throw new Error("CACHE_KEY_PREFIX must be 1 to 64 letters, digits, '.', '_' or '-'");
     }
-    return redisCacheStore({ url: env.url, keyPrefix: env.keyPrefix });
+    const { warn } = options;
+    return redisCacheStore({
+      url: env.url,
+      keyPrefix: env.keyPrefix,
+      ...(warn ? { onUnsafeEviction: () => warn("cache.redis.eviction_unsafe") } : {}),
+    });
   }
   const { memoryCacheStore } = await import("@neotamia/ntplatform-cache-memory");
   return memoryCacheStore({ maxEntries: env.maxEntries, maxBytes: env.maxBytes });
