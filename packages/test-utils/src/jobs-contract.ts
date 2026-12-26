@@ -8,6 +8,9 @@
  * @module
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Plugin, type Logger } from "@neotamia/ntplatform-sdk";
 import {
   child,
@@ -18,6 +21,7 @@ import {
   type JobsBackend,
 } from "@neotamia/ntplatform-sdk/jobs";
 import { Data, Duration, Effect, Exit, Option, Schema, Scope } from "effect";
+import { CRASH_JOB } from "./jobs-contract-host";
 
 /** Settings every backend accepts, shortened for tests. */
 export interface ContractBackendOptions {
@@ -33,6 +37,22 @@ export interface JobsContractTarget {
   readonly make: (options: ContractBackendOptions) => Effect.Effect<JobsBackend, never, Scope.Scope>;
   /** Runs once after the suite, for instance to delete what the tests stored. */
   readonly cleanup?: () => Promise<void>;
+  /**
+   * Takes the running job's lease from its holder, as a host whose lease expired loses it to
+   * another one: the backend's storage then lets any worker take the job, and the holder's
+   * renewals and outcome no longer count.
+   */
+  readonly expireLease: (plugin: string, job: string, id: string) => Promise<void>;
+  /** Absolute path of a script that calls `runCrashHost` with this backend (`jobs-contract-host`). */
+  readonly crashHost: string;
+  /**
+   * Lease of the host that finishes after losing its lease. Long by default, so that it does not
+   * notice the loss before it finishes. BullMQ throttles the stall checks of every worker of a
+   * queue with the last one's interval: it needs the usual lease there, or the takeover waits.
+   */
+  readonly holderLease?: Duration.Input;
+  /** Environment the crash host needs on top of the test's (the key prefix of this run...). */
+  readonly crashHostEnv?: Readonly<Record<string, string>>;
 }
 
 /** A plugin of the test, with its jobs. */
@@ -553,6 +573,302 @@ export function jobsContract(target: JobsContractTarget): void {
       } finally {
         await other.close();
       }
+    });
+
+    test("counts an attempt its handler interrupted itself, and retries it after the backoff", async () => {
+      const plugin = await host.plugin();
+      const starts: number[] = [];
+      const quitter = defineJob({
+        name: "quitter",
+        payload: Empty,
+        attempts: 3,
+        backoff: { type: "fixed", delay: "150 millis" },
+        handler: () => Effect.sync(() => starts.push(performance.now())).pipe(Effect.andThen(Effect.interrupt)),
+      });
+      await plugin.run(plugin.jobs.work(quitter));
+      const id = await plugin.run(plugin.jobs.enqueue(quitter, {}));
+      expect(await settled(plugin, quitter, id)).toEqual({ id, state: "failed", errorType: "JobInterrupted" });
+      await Bun.sleep(500);
+      // Three attempts, each after the backoff: never given back for free.
+      expect(starts).toHaveLength(3);
+      expect((starts[1] ?? 0) - (starts[0] ?? 0)).toBeGreaterThanOrEqual(140);
+    });
+
+    test("caps an exponential backoff at maxDelay", async () => {
+      const plugin = await host.plugin();
+      const starts: number[] = [];
+      const capped = defineJob({
+        name: "capped",
+        payload: Empty,
+        attempts: 4,
+        backoff: { delay: "100 millis", maxDelay: "150 millis" },
+        handler: (_, { attempt }) =>
+          Effect.sync(() => starts.push(performance.now())).pipe(
+            Effect.andThen(attempt < 4 ? Effect.fail(new SecretFailure({ secret: SECRET })) : Effect.void)
+          ),
+      });
+      await plugin.run(plugin.jobs.work(capped));
+      const id = await plugin.run(plugin.jobs.enqueue(capped, {}));
+      expect((await settled(plugin, capped, id)).state).toBe("completed");
+      const gaps = starts.slice(1).map((at, index) => at - (starts[index] ?? 0));
+      expect(gaps).toHaveLength(3);
+      expect(gaps[1]).toBeGreaterThanOrEqual(140);
+      // Uncapped, the third wait would be 400 ms.
+      expect(gaps[2]).toBeLessThan(350);
+    });
+
+    test("cancels the siblings that have not started when a child fails its parent", async () => {
+      const plugin = await host.plugin();
+      let runs = 0;
+      const step = defineJob({
+        name: "step",
+        payload: Item,
+        attempts: 1,
+        handler: () =>
+          Effect.sync(() => ++runs).pipe(
+            Effect.flatMap(run => (run === 1 ? Effect.fail(new SecretFailure({ secret: SECRET })) : Effect.void)),
+            Effect.andThen(Effect.sleep("50 millis"))
+          ),
+      });
+      const pipeline = defineJob({ name: "pipeline", payload: Empty, handler: () => Effect.void });
+      await plugin.run(plugin.jobs.work(step, pipeline));
+      const id = await plugin.run(
+        plugin.jobs.enqueue(
+          pipeline,
+          {},
+          { key: "run-1", children: [1, 2, 3, 4, 5, 6, 7, 8].map(n => child(step, { n })) }
+        )
+      );
+      expect(await settled(plugin, pipeline, id)).toEqual({ id, state: "failed", errorType: "ChildJobFailed" });
+      await Bun.sleep(1_000);
+      // The failing child, and at most one sibling taken before the parent failed: not all eight.
+      expect(runs).toBeLessThanOrEqual(2);
+    });
+
+    test("shares a keyed rate limit between queues", async () => {
+      const plugin = await host.plugin();
+      const starts: number[] = [];
+      const quota = { limit: 3, interval: "600 millis", key: "google-places" } as const;
+      const details = defineJob({
+        name: "details",
+        payload: Item,
+        concurrency: 10,
+        rateLimit: quota,
+        handler: () => Effect.sync(() => starts.push(performance.now())),
+      });
+      const photos = defineJob({
+        name: "photos",
+        payload: Item,
+        concurrency: 10,
+        rateLimit: quota,
+        handler: () => Effect.sync(() => starts.push(performance.now())),
+      });
+      const ids = await plugin.run(
+        Effect.all([
+          Effect.forEach([1, 2, 3, 4], n => plugin.jobs.enqueue(details, { n })),
+          Effect.forEach([1, 2, 3, 4], n => plugin.jobs.enqueue(photos, { n })),
+        ])
+      );
+      await plugin.run(plugin.jobs.work(details, photos));
+      await Promise.all([
+        ...ids[0].map(id => settled(plugin, details, id)),
+        ...ids[1].map(id => settled(plugin, photos, id)),
+      ]);
+      expect(starts).toHaveLength(8);
+      expect(busiestWindow(starts, 550)).toBeLessThanOrEqual(3);
+    });
+
+    describe("several hosts", () => {
+      test("share a queue's rate limit", async () => {
+        const hosts = await Promise.all([openHost(target), openHost(target), openHost(target)]);
+        try {
+          const id = testPluginId();
+          const plugins = await Promise.all(hosts.map(each => each.plugin(id)));
+          const starts: number[] = [];
+          const limited = defineJob({
+            name: "limited",
+            payload: Item,
+            concurrency: 10,
+            rateLimit: { limit: 3, interval: "600 millis" },
+            handler: () => Effect.sync(() => starts.push(performance.now())),
+          });
+          const [first] = plugins;
+          if (!first) throw new Error("no host");
+          const ids = await first.run(
+            Effect.forEach([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], n => first.jobs.enqueue(limited, { n }))
+          );
+          // Every host starts at once: their first claims race for the same window.
+          await Promise.all(plugins.map(plugin => plugin.run(plugin.jobs.work(limited))));
+          await Promise.all(ids.map(each => settled(first, limited, each)));
+          expect(starts).toHaveLength(12);
+          expect(busiestWindow(starts, 550)).toBeLessThanOrEqual(3);
+        } finally {
+          await Promise.all(hosts.map(each => each.close()));
+        }
+      }, 30_000);
+
+      test("enqueue each occurrence of a cron schedule once", async () => {
+        const hosts = await Promise.all([openHost(target), openHost(target), openHost(target)]);
+        try {
+          const id = testPluginId();
+          const plugins = await Promise.all(hosts.map(each => each.plugin(id)));
+          const runs: number[] = [];
+          const tick = defineJob({
+            name: "tick",
+            payload: Item,
+            handler: () => Effect.sync(() => runs.push(performance.now())),
+          });
+          await Promise.all(
+            plugins.map(plugin =>
+              plugin.run(
+                plugin.jobs
+                  .work(tick)
+                  .pipe(
+                    Effect.andThen(
+                      plugin.jobs.schedule(tick, { name: "each-second", cron: "* * * * * *", payload: { n: 1 } })
+                    )
+                  )
+              )
+            )
+          );
+          const started = performance.now();
+          await Bun.sleep(3_500);
+          const [first] = plugins;
+          await first?.run(first.jobs.unschedule(tick, "each-second"));
+          const elapsed = (performance.now() - started) / 1_000;
+          expect(runs.length).toBeGreaterThanOrEqual(2);
+          expect(runs.length).toBeLessThanOrEqual(Math.ceil(elapsed) + 1);
+          // One run per second: no occurrence ran twice.
+          const sorted = runs.toSorted((a, b) => a - b);
+          expect(sorted.slice(1).every((at, index) => at - (sorted[index] ?? 0) > 500)).toBe(true);
+        } finally {
+          await Promise.all(hosts.map(each => each.close()));
+        }
+      }, 30_000);
+
+      test("interrupt a handler whose lease another host took, and keep that host's outcome", async () => {
+        const holder = await openHost(target);
+        const taker = await openHost(target);
+        try {
+          const id = testPluginId();
+          const [a, b] = await Promise.all([holder.plugin(id), taker.plugin(id)]);
+          const events: string[] = [];
+          let interruptedAt = 0;
+          const held = defineJob({
+            name: "held",
+            payload: Empty,
+            result: Schema.String,
+            handler: () =>
+              Effect.sync(() => events.push("a start")).pipe(
+                Effect.andThen(Effect.never),
+                Effect.onInterrupt(() => Effect.sync(() => (interruptedAt = performance.now())))
+              ),
+          });
+          const takenOver = defineJob({
+            name: "held",
+            payload: Empty,
+            result: Schema.String,
+            handler: () => Effect.sync(() => events.push("b start")).pipe(Effect.as("b")),
+          });
+          await a.run(a.jobs.work(held));
+          const job = await a.run(a.jobs.enqueue(held, {}));
+          await eventually(() => (events.includes("a start") ? true : undefined), { what: "the holder to start" });
+          const expiredAt = performance.now();
+          await target.expireLease(id, "held", job);
+          await b.run(b.jobs.work(takenOver));
+          expect(await settled(b, takenOver, job)).toEqual({ id: job, state: "completed", result: "b" });
+          await eventually(() => (interruptedAt > 0 ? true : undefined), { what: "the holder's interruption" });
+          // Within a renewal (a third of the 2-second lease), plus room for slow machines.
+          expect(interruptedAt - expiredAt).toBeLessThan(2_000);
+          // Noticed at a renewal the backend refused, before the holder's own lease ran out.
+          const lost = a.logs.find(line => line.message === "job lease lost");
+          expect((lost?.data as { reason?: string } | undefined)?.reason).toBe("refused");
+        } finally {
+          await Promise.all([holder.close(), taker.close()]);
+        }
+      }, 30_000);
+
+      test("drop the outcome of a holder that finishes after losing its lease", async () => {
+        // A long lease: the holder renews it rarely, and finishes before it notices the loss.
+        const holder = await openHost(target, { lease: target.holderLease ?? "30 seconds" });
+        const taker = await openHost(target);
+        try {
+          const id = testPluginId();
+          const [a, b] = await Promise.all([holder.plugin(id), taker.plugin(id)]);
+          let takerStarted = false;
+          const { promise: takerGate, resolve: release } = Promise.withResolvers<void>();
+          const late = defineJob({
+            name: "late",
+            payload: Empty,
+            result: Schema.String,
+            handler: () =>
+              Effect.promise(() => eventually(() => (takerStarted ? true : undefined), { timeout: 20_000 })).pipe(
+                Effect.as("a")
+              ),
+          });
+          const current = defineJob({
+            name: "late",
+            payload: Empty,
+            result: Schema.String,
+            handler: () =>
+              Effect.sync(() => (takerStarted = true)).pipe(
+                Effect.andThen(Effect.promise(() => takerGate)),
+                Effect.as("b")
+              ),
+          });
+          await a.run(a.jobs.work(late));
+          const job = await a.run(a.jobs.enqueue(late, {}));
+          await settled(a, late, job, ["active"]);
+          await target.expireLease(id, "late", job);
+          await b.run(b.jobs.work(current));
+          await eventually(() => (takerStarted ? true : undefined), { timeout: 15_000, what: "the taker to start" });
+          // The holder finishes now, the taker still runs: the holder's outcome must not count.
+          await Bun.sleep(300);
+          const meanwhile = Option.getOrUndefined(await b.run(b.jobs.get(current, job)));
+          expect(meanwhile?.state).toBe("active");
+          release();
+          expect(await settled(b, current, job)).toEqual({ id: job, state: "completed", result: "b" });
+        } finally {
+          await Promise.all([holder.close(), taker.close()]);
+        }
+      }, 30_000);
+
+      test("take back the job of a host killed while it ran, once its lease expired", async () => {
+        const work = await mkdtemp(join(tmpdir(), "ntplatform-jobs-crash-"));
+        try {
+          const plugin = await host.plugin();
+          const out = join(work, "crash.log");
+          let parentAttempt = 0;
+          const crash = defineJob({
+            name: CRASH_JOB,
+            payload: Empty,
+            handler: (_, { attempt }) => Effect.sync(() => (parentAttempt = attempt)),
+          });
+          const job = await plugin.run(plugin.jobs.enqueue(crash, {}));
+          const crashHost = Bun.spawn(["bun", target.crashHost], {
+            env: { ...process.env, ...target.crashHostEnv, CONTRACT_PLUGIN: plugin.id, CONTRACT_OUT: out },
+            stdout: "ignore",
+            stderr: "ignore",
+          });
+          await eventually(
+            async () => ((await readFile(out, "utf8").catch(() => "")).includes("start 1") ? true : undefined),
+            {
+              timeout: 15_000,
+              what: "the child host to start the job",
+            }
+          );
+          crashHost.kill("SIGKILL");
+          await crashHost.exited;
+          const killedAt = performance.now();
+          await plugin.run(plugin.jobs.work(crash));
+          expect((await settled(plugin, crash, job, ["completed", "failed"], 20_000)).state).toBe("completed");
+          // Not before the child's lease (2 seconds) expired, and its lost attempt was given back.
+          expect(performance.now() - killedAt).toBeGreaterThanOrEqual(1_000);
+          expect(parentAttempt).toBe(1);
+        } finally {
+          await rm(work, { recursive: true, force: true });
+        }
+      }, 40_000);
     });
 
     test("NTScout, reduced: a collect fans out rate-limited enrichments, then a scoring waits for all", async () => {

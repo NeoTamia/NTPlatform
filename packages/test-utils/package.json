@@ -6,7 +6,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./cache": "./src/cache.ts",
-    "./jobs-contract": "./src/jobs-contract.ts"
+    "./jobs-contract": "./src/jobs-contract.ts",
+    "./jobs-contract-host": "./src/jobs-contract-host.ts"
   },
   "scripts": {
     "typecheck": "bun check"

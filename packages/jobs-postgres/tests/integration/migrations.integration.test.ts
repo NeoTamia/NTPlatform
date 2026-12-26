@@ -21,7 +21,7 @@ test("hosts migrating together apply each migration once, under the backend's lo
     expect(recorded?.applied).toBe(folders.length);
     const tables = await client<{ name: string }[]>`
       select table_name as name from information_schema.tables where table_schema = ${JOBS_SCHEMA} order by 1`;
-    expect(tables.map(({ name }) => name)).toEqual(["jobs", "queues", "schedules"]);
+    expect(tables.map(({ name }) => name)).toEqual(["jobs", "rate_limits", "schedules"]);
   } finally {
     await client.end();
   }

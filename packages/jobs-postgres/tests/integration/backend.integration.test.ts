@@ -1,0 +1,122 @@
+import { afterAll, expect, test } from "bun:test";
+import { createDatabase } from "@neotamia/ntplatform-database";
+import { testDatabaseUrl } from "@neotamia/ntplatform-database/test-support";
+import { defineJob } from "@neotamia/ntplatform-sdk/jobs";
+import {
+  eventually,
+  openHost,
+  testPluginId,
+  type JobsContractTarget,
+} from "@neotamia/ntplatform-test-utils/jobs-contract";
+import { Effect, Schema } from "effect";
+import { JOBS_SCHEMA, makePostgresJobs, purgePluginJobs, runJobsMigrations } from "../../src";
+
+const databaseUrl = testDatabaseUrl();
+await runJobsMigrations(databaseUrl);
+const { client } = createDatabase(databaseUrl);
+afterAll(() => client.end());
+
+/** Hosts that poll every 10 seconds: only a notification wakes them sooner. */
+const slowPolling: JobsContractTarget = {
+  name: "postgres, slow polling",
+  make: ({ gracePeriod, lease }) =>
+    makePostgresJobs({ databaseUrl, gracePeriod, lease, pollInterval: "10 seconds" }).pipe(Effect.orDie),
+  expireLease: () => Promise.resolve(),
+  crashHost: "",
+};
+
+test("a job enqueued on one host wakes the workers of another at once", async () => {
+  const [producer, consumer] = await Promise.all([openHost(slowPolling), openHost(slowPolling)]);
+  try {
+    const id = testPluginId();
+    const [a, b] = await Promise.all([producer.plugin(id), consumer.plugin(id)]);
+    let startedAt = 0;
+    const ping = defineJob({
+      name: "ping",
+      payload: Schema.Struct({}),
+      handler: () => Effect.sync(() => (startedAt = performance.now())),
+    });
+    await b.run(b.jobs.work(ping));
+    // The consumer's first look at the queue is over: it now sleeps for its poll interval.
+    await Bun.sleep(300);
+    const enqueuedAt = performance.now();
+    await a.run(a.jobs.enqueue(ping, {}));
+    await eventually(() => (startedAt > 0 ? true : undefined), { timeout: 5_000, what: "the consumer to start" });
+    expect(startedAt - enqueuedAt).toBeLessThan(2_000);
+  } finally {
+    await Promise.all([producer.close(), consumer.close()]);
+  }
+}, 20_000);
+
+test("purgePluginJobs deletes a plugin's jobs, rate limits and schedules, and nothing else", async () => {
+  const host = await openHost(slowPolling);
+  try {
+    const [gone, kept] = await Promise.all([host.plugin(), host.plugin()]);
+    const job = defineJob({
+      name: "kept-or-gone",
+      payload: Schema.Struct({}),
+      rateLimit: { limit: 1, interval: "1 second" },
+      handler: () => Effect.void,
+    });
+    for (const plugin of [gone, kept]) {
+      // oxlint-disable-next-line no-await-in-loop -- two plugins, one after the other.
+      await plugin.run(
+        Effect.all([
+          plugin.jobs.enqueue(job, {}, { delay: "1 hour" }),
+          plugin.jobs.schedule(job, { name: "hourly", cron: "0 * * * *", payload: {} }),
+          plugin.jobs.work(job),
+        ])
+      );
+    }
+    await purgePluginJobs(databaseUrl, gone.id);
+    const counts = async (plugin: string) => {
+      const [row] = await client.unsafe<{ jobs: number; limits: number; schedules: number }[]>(
+        `select (select count(*)::int from "${JOBS_SCHEMA}".jobs where plugin = $1) as jobs,
+          (select count(*)::int from "${JOBS_SCHEMA}".rate_limits where plugin = $1) as limits,
+          (select count(*)::int from "${JOBS_SCHEMA}".schedules where plugin = $1) as schedules`,
+        [plugin]
+      );
+      return row;
+    };
+    expect(await counts(gone.id)).toEqual({ jobs: 0, limits: 0, schedules: 0 });
+    expect(await counts(kept.id)).toEqual({ jobs: 1, limits: 1, schedules: 1 });
+  } finally {
+    await host.close();
+  }
+});
+
+test("the retention deletes finished jobs by batches, all of them in one round", async () => {
+  const plugin = testPluginId();
+  await client.unsafe(
+    `insert into "${JOBS_SCHEMA}".jobs (plugin, queue, state, payload, max_attempts, backoff_type, backoff_ms,
+       max_backoff_ms, finished_at)
+     select $1, 'old', 'completed', '{}'::jsonb, 1, 'fixed', 1, 1, now() - interval '1 hour'
+     from generate_series(1, 2500)`,
+    [plugin]
+  );
+  const remaining = async () => {
+    const [row] = await client.unsafe<{ left: number }[]>(
+      `select count(*)::int as left from "${JOBS_SCHEMA}".jobs where plugin = $1`,
+      [plugin]
+    );
+    return row?.left ?? -1;
+  };
+  expect(await remaining()).toBe(2500);
+  // Two hosts start their first round together: one deletes, the other leaves it to it.
+  const hosts = await Promise.all(
+    [1, 2].map(() =>
+      openHost({
+        ...slowPolling,
+        make: options => makePostgresJobs({ databaseUrl, ...options, retention: "1 minute" }).pipe(Effect.orDie),
+      })
+    )
+  );
+  try {
+    await eventually(async () => ((await remaining()) === 0 ? true : undefined), {
+      timeout: 10_000,
+      what: "the purge",
+    });
+  } finally {
+    await Promise.all(hosts.map(each => each.close()));
+  }
+});
