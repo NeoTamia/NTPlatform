@@ -2,9 +2,14 @@
  * In-process cache backend: entries live in the host's memory, are lost when it stops and are not
  * shared between hosts. Use it for a single host, in development and in tests.
  *
- * The cache is a bounded LRU: past `maxEntries`, writing an entry evicts the least recently used
- * one, whatever its namespace. Values are the encoded strings the `Cache` service hands over, so a
- * value read is a copy, as with a remote backend. Expired entries are dropped when read or evicted.
+ * The cache is bounded twice. Each namespace (plugin) holds at most `maxEntriesPerNamespace`
+ * entries and `maxBytesPerNamespace` bytes: past either, a write evicts that namespace's own least
+ * recently used entries, so one plugin cannot flush the others. The whole cache holds at most
+ * `maxEntries` entries and `maxBytes` bytes: past either, the least recently used entries go,
+ * whatever their namespace. Bytes are those of the keys, values and tags in UTF-8, an estimate of
+ * what the cache holds, not of the process's memory. An entry larger than its namespace's budget
+ * is not stored. Values are the encoded strings the `Cache` service hands over, so a value read is
+ * a copy, as with a remote backend. Expired entries are dropped when read or evicted.
  *
  * @module
  */
@@ -14,10 +19,18 @@ import { Clock, Effect, Layer, Option } from "effect";
 export interface MemoryCacheOptions {
   /** Most entries held, across every plugin. Defaults to 10 000. */
   readonly maxEntries?: number;
+  /** Most bytes held, across every plugin. Defaults to 64 MiB. */
+  readonly maxBytes?: number;
+  /** Most entries one plugin holds. Defaults to half of `maxEntries`, rounded up. */
+  readonly maxEntriesPerNamespace?: number;
+  /** Most bytes one plugin holds. Defaults to half of `maxBytes`, rounded up. */
+  readonly maxBytesPerNamespace?: number;
 }
 
 /** Entries held when `maxEntries` is not given. */
 export const DEFAULT_MAX_ENTRIES = 10_000;
+/** Bytes held when `maxBytes` is not given. */
+export const DEFAULT_MAX_BYTES = 64 * 1024 * 1024;
 
 interface Entry {
   readonly namespace: Namespace;
@@ -25,31 +38,55 @@ interface Entry {
   readonly value: string;
   readonly expiresAt: number | undefined;
   readonly tags: readonly string[];
+  readonly bytes: number;
 }
 
 interface Namespace {
   readonly entries: Map<string, Entry>;
   readonly tags: Map<string, Set<string>>;
+  /** Least recently used first: a `Set` iterates in insertion order, and a touch re-inserts. */
+  readonly recency: Set<Entry>;
+  bytes: number;
 }
+
+function positive(name: string, value: number, max = Number.MAX_SAFE_INTEGER): number {
+  if (!Number.isSafeInteger(value) || value < 1 || value > max) {
+    throw new RangeError(
+      `${name} must be a positive integer${max < Number.MAX_SAFE_INTEGER ? ` up to ${max}` : ""}, got ${value}`
+    );
+  }
+  return value;
+}
+
+const sizeOf = (key: string, value: string, tags: readonly string[]): number =>
+  tags.reduce((total, tag) => total + Buffer.byteLength(tag), Buffer.byteLength(key) + Buffer.byteLength(value));
 
 /**
  * A memory backend. Each call makes a separate cache.
  *
- * @throws RangeError when `maxEntries` is not a positive integer.
+ * @throws RangeError when a bound is not a positive integer, or a namespace's exceeds the cache's.
  */
 export function makeMemoryCacheStore(options: MemoryCacheOptions = {}): CacheStoreShape {
-  const maxEntries = options.maxEntries ?? DEFAULT_MAX_ENTRIES;
-  if (!Number.isSafeInteger(maxEntries) || maxEntries < 1) {
-    throw new RangeError(`maxEntries must be a positive integer, got ${maxEntries}`);
-  }
+  const maxEntries = positive("maxEntries", options.maxEntries ?? DEFAULT_MAX_ENTRIES);
+  const maxBytes = positive("maxBytes", options.maxBytes ?? DEFAULT_MAX_BYTES);
+  const namespaceEntries = positive(
+    "maxEntriesPerNamespace",
+    options.maxEntriesPerNamespace ?? Math.ceil(maxEntries / 2),
+    maxEntries
+  );
+  const namespaceBytes = positive(
+    "maxBytesPerNamespace",
+    options.maxBytesPerNamespace ?? Math.ceil(maxBytes / 2),
+    maxBytes
+  );
   const namespaces = new Map<string, Namespace>();
-  // Least recently used first: a `Set` iterates in insertion order, and a touch re-inserts.
   const recency = new Set<Entry>();
+  let bytes = 0;
 
   const namespaceOf = (name: string): Namespace => {
     let namespace = namespaces.get(name);
     if (!namespace) {
-      namespace = { entries: new Map(), tags: new Map() };
+      namespace = { entries: new Map(), tags: new Map(), recency: new Set(), bytes: 0 };
       namespaces.set(name, namespace);
     }
     return namespace;
@@ -59,11 +96,21 @@ export function makeMemoryCacheStore(options: MemoryCacheOptions = {}): CacheSto
     const { namespace } = entry;
     if (namespace.entries.get(entry.key) !== entry) return;
     namespace.entries.delete(entry.key);
+    namespace.recency.delete(entry);
     recency.delete(entry);
+    namespace.bytes -= entry.bytes;
+    bytes -= entry.bytes;
     for (const tag of entry.tags) {
       const keys = namespace.tags.get(tag);
       keys?.delete(entry.key);
       if (keys?.size === 0) namespace.tags.delete(tag);
+    }
+  };
+
+  const touch = (entry: Entry): void => {
+    for (const order of [recency, entry.namespace.recency]) {
+      order.delete(entry);
+      order.add(entry);
     }
   };
 
@@ -82,8 +129,7 @@ export function makeMemoryCacheStore(options: MemoryCacheOptions = {}): CacheSto
       Effect.map(Clock.currentTimeMillis, now => {
         const entry = live(name, key, now);
         if (!entry) return Option.none();
-        recency.delete(entry);
-        recency.add(entry);
+        touch(entry);
         return Option.some(entry.value);
       }),
     set: (name, key, value, { ttlMillis, tags }) =>
@@ -91,22 +137,32 @@ export function makeMemoryCacheStore(options: MemoryCacheOptions = {}): CacheSto
         const namespace = namespaceOf(name);
         const previous = namespace.entries.get(key);
         if (previous) remove(previous);
+        const size = sizeOf(key, value, tags);
         const entry: Entry = {
           namespace,
           key,
           value,
           expiresAt: ttlMillis === undefined ? undefined : now + ttlMillis,
           tags: [...tags],
+          bytes: size,
         };
         namespace.entries.set(key, entry);
-        recency.add(entry);
+        touch(entry);
+        namespace.bytes += size;
+        bytes += size;
         for (const tag of entry.tags) {
           const keys = namespace.tags.get(tag) ?? new Set<string>();
           keys.add(key);
           namespace.tags.set(tag, keys);
         }
+        // The writer pays first, from its own entries (an entry larger than its budget evicts
+        // itself); then the whole cache, by recency alone.
+        for (const oldest of namespace.recency) {
+          if (namespace.entries.size <= namespaceEntries && namespace.bytes <= namespaceBytes) break;
+          remove(oldest);
+        }
         for (const oldest of recency) {
-          if (recency.size <= maxEntries) break;
+          if (recency.size <= maxEntries && bytes <= maxBytes) break;
           remove(oldest);
         }
       }),
