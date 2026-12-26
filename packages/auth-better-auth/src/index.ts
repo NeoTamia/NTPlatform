@@ -35,11 +35,14 @@ export { cookiesUsable, isAllowedOrigin, requestOrigin, withProblemErrors, type 
 export { AUTH_MIGRATIONS_FOLDER, AUTH_MIGRATIONS_LOCK, migrateAuth, type AuthMigrationOptions } from "./migrations";
 export {
   PLATFORM_ADMIN_ROLE,
+  isOperatorRoleId,
   isRoleId,
   pluginRoleId,
   pluginRoleProblem,
   ruleProblem,
   rulesOfRoles,
   rulesProblem,
+  type HeldRole,
+  type PluginDeclaration,
 } from "./roles";
 export { AUTH_SCHEMA } from "./schema";

@@ -4,6 +4,7 @@ import { Duration, Effect, Layer, Schedule } from "effect";
 import { notesApiV1 } from "./adapters/http";
 import { NoteStoreInMemory } from "./adapters/memory";
 import { NoteStore, Notes } from "./domain/notes";
+import { exampleRoles } from "./abilities";
 
 export interface ExamplePluginOptions {
   /** How often expired notes are deleted. Defaults to one minute. */
@@ -18,6 +19,9 @@ export const makeExamplePlugin = (options: ExamplePluginOptions = {}): PluginDef
   definePlugin({
     id: "example",
     name: "Example",
+    // `Note` is this plugin's subject (see ./abilities): no other plugin may grant it.
+    subjects: ["Note"],
+    roles: exampleRoles,
     requires: [Http],
     enable: Effect.gen(function* () {
       const { log } = yield* Plugin;

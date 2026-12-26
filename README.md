@@ -180,8 +180,10 @@ bun run auth create-admin --email admin@example.com --name "Admin"
 bun run auth grant operator@example.com example:editor
 ```
 
-A plugin offers roles for its own subjects with `definePlugin({ roles: defineRoles([...]) })`:
-the host stores each one once as `<plugin id>:<role id>`, and operators then assign or change it.
+A plugin declares the subjects it owns and the roles it offers on them with
+`definePlugin({ subjects: ["Note"], roles: defineRoles([...]) })`: no two plugins own one subject,
+and a plugin's roles only name its own subjects. The host stores them as `<plugin id>:<role id>`,
+kept in step with the plugin's code, and operators assign them.
 Build the dashboard with the same `AUTH_BACKEND`: `better-auth` adds the sign-in page and the
 session to the dashboard (its admin client then sends the cookie, never a token).
 

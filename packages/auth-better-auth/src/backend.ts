@@ -7,12 +7,11 @@
  */
 import { createDatabase, type Database } from "@neotamia/ntplatform-database";
 import { RequestAbilities, type HostRoute, type RequestCaller } from "@neotamia/ntplatform-http";
-import type { PluginRole } from "@neotamia/ntplatform-sdk";
 import { createPlatformAbility, type PlatformRule } from "@neotamia/ntplatform-sdk/abilities";
 import type { Principal } from "@neotamia/ntplatform-sdk/http";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { betterAuth } from "better-auth/minimal";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNotNull, notInArray, sql } from "drizzle-orm";
 import { Effect, Layer } from "effect";
 import {
   CLIENT_ADDRESS_HEADER,
@@ -28,7 +27,15 @@ import {
   withProblemErrors,
   type OriginMatcher,
 } from "./http";
-import { PLATFORM_ADMIN_ROLE, isRoleId, pluginRoleId, pluginRoleProblem, rulesOfRoles, rulesProblem } from "./roles";
+import {
+  PLATFORM_ADMIN_ROLE,
+  isOperatorRoleId,
+  pluginRoleId,
+  pluginRoleProblem,
+  rulesOfRoles,
+  rulesProblem,
+  type PluginDeclaration,
+} from "./roles";
 import { betterAuthTables, role, user, userRole } from "./schema";
 
 /** Where Better Auth serves its endpoints, on the API's origin. */
@@ -97,8 +104,12 @@ export interface StoredRole {
 export interface RoleSync {
   /** Roles created now, as `<plugin id>:<role id>`. */
   readonly created: readonly string[];
-  /** Roles that were not stored, and why. */
+  /** Roles stored again from the plugin's code: plugins own their roles. */
+  readonly updated: readonly string[];
+  /** Declared roles that were not stored, and why. */
   readonly refused: readonly { readonly id: string; readonly reason: string }[];
+  /** Stored plugin roles that no registered plugin declares validly: they now grant nothing. */
+  readonly retired: readonly string[];
 }
 
 /** A failure an operator can fix: the CLI prints its message. */
@@ -184,12 +195,14 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
   /** Rules of every role `userId` holds. */
   const rulesOf = async (userId: string): Promise<readonly PlatformRule[]> => {
     const held = await db
-      .select({ id: role.id, rules: role.rules })
+      .select({ id: role.id, rules: role.rules, pluginId: role.pluginId })
       .from(userRole)
       .innerJoin(role, eq(role.id, userRole.roleId))
       .where(eq(userRole.userId, userId));
     return rulesOfRoles(held);
   };
+  // Filled by a later change; cleared whenever roles change.
+  const rolesCache = new Map<string, unknown>();
 
   const callerOf = async (request: Request): Promise<RequestCaller> => {
     if (!request.headers.has("cookie") || !cookiesUsable(request, trusted)) return anonymous;
@@ -288,29 +301,62 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
      * existing role is never changed: operators own it once created. A role that would grant more
      * than its plugin's own subjects is refused.
      */
-    async syncPluginRoles(declared: ReadonlyMap<string, readonly PluginRole[]>): Promise<RoleSync> {
+    async syncPluginRoles(declarations: ReadonlyMap<string, PluginDeclaration>): Promise<RoleSync> {
       const refused: { id: string; reason: string }[] = [];
       const rows: (typeof role.$inferInsert)[] = [];
-      for (const [pluginId, roles] of declared) {
-        for (const declaredRole of roles) {
-          const id = pluginRoleId(pluginId, declaredRole.id);
-          const reason = pluginRoleProblem(pluginId, declaredRole);
+      for (const [pluginId, { subjects, roles }] of declarations) {
+        for (const declared of roles) {
+          const id = pluginRoleId(pluginId, declared.id);
+          const reason = pluginRoleProblem(pluginId, subjects, declared);
           if (reason !== undefined) refused.push({ id, reason });
           else {
-            rows.push({
-              id,
-              name: declaredRole.name,
-              description: declaredRole.description ?? null,
-              // Checked just above by `pluginRoleProblem`.
-              rules: declaredRole.rules as readonly PlatformRule[],
-              pluginId,
-            });
+            // Checked just above by `pluginRoleProblem`.
+            const rules = declared.rules as readonly PlatformRule[];
+            rows.push({ id, name: declared.name, description: declared.description ?? null, rules, pluginId });
           }
         }
       }
-      if (rows.length === 0) return { created: [], refused };
-      const created = await db.insert(role).values(rows).onConflictDoNothing().returning({ id: role.id });
-      return { created: created.map(row => row.id), refused };
+      const kept = rows.map(row => row.id);
+      return await db.transaction(async tx => {
+        const before = new Map(
+          (await tx.select({ id: role.id }).from(role).where(isNotNull(role.pluginId))).map(row => [row.id, true])
+        );
+        if (rows.length > 0) {
+          // One statement: each row's conflict takes that row's values (`excluded`).
+          await tx
+            .insert(role)
+            .values(rows)
+            .onConflictDoUpdate({
+              target: role.id,
+              set: {
+                name: sql`excluded.name`,
+                description: sql`excluded.description`,
+                rules: sql`excluded.rules`,
+                pluginId: sql`excluded.plugin_id`,
+              },
+            });
+        }
+        // A plugin's role that no plugin declares validly any more grants nothing until it does again:
+        // its plugin was removed (another one may claim its subjects), or its rules no longer pass.
+        const retired = await tx
+          .update(role)
+          .set({ rules: [] })
+          .where(
+            and(
+              isNotNull(role.pluginId),
+              kept.length ? notInArray(role.id, kept) : undefined,
+              sql`${role.rules} <> '[]'::jsonb`
+            )
+          )
+          .returning({ id: role.id });
+        rolesCache.clear();
+        return {
+          created: kept.filter(id => !before.has(id)),
+          updated: kept.filter(id => before.has(id)),
+          refused,
+          retired: retired.map(row => row.id).toSorted(),
+        };
+      });
     },
 
     /** Every stored role, by id. */
@@ -335,7 +381,9 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
       readonly description?: string;
       readonly rules: unknown;
     }): Promise<void> {
-      if (!isRoleId(input.id)) throw new AuthAdminError("INVALID_INPUT", "A role id is kebab-case (or plugin:role)");
+      if (!isOperatorRoleId(input.id)) {
+        throw new AuthAdminError("INVALID_INPUT", "A role id is kebab-case; `plugin:role` ids belong to plugins");
+      }
       if (input.id === PLATFORM_ADMIN_ROLE.id) {
         throw new AuthAdminError("INVALID_INPUT", `The role "${PLATFORM_ADMIN_ROLE.id}" belongs to the platform`);
       }
@@ -347,6 +395,7 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
         .insert(role)
         .values({ id: input.id, name: input.name, description, rules })
         .onConflictDoUpdate({ target: role.id, set: { name: input.name, description, rules } });
+      rolesCache.clear();
     },
 
     /** Gives a role to the user with this email. Giving it again changes nothing. */

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { MigrationLocked, PluginMigrator } from "@neotamia/ntplatform-core";
 import { PluginLoader } from "@neotamia/ntplatform-core/discovery";
 import { RequestAbilities } from "@neotamia/ntplatform-http";
+import type { PluginDeclaration } from "@neotamia/ntplatform-core";
 import { definePlugin, type Logger, type PluginRole } from "@neotamia/ntplatform-sdk";
 import { createPlatformAbility } from "@neotamia/ntplatform-sdk/abilities";
 import { Http } from "@neotamia/ntplatform-sdk/http";
@@ -427,11 +428,15 @@ export default definePlugin({
 });
 
 describe("authentication backend", () => {
-  const role: PluginRole = { id: "reader", name: "Reader", rules: [{ action: "read", subject: "Plugin" }] };
+  const role: PluginRole = {
+    id: "reader",
+    name: "Reader",
+    rules: [{ action: "read", subject: "Plugin", conditions: { id: "readers" } }],
+  };
   const readers = definePlugin({ id: "readers", name: "Readers", roles: [role] });
 
   test("replaces the admin token, mounts its routes and stores the plugins' roles", async () => {
-    const synced: ReadonlyMap<string, readonly PluginRole[]>[] = [];
+    const synced: ReadonlyMap<string, PluginDeclaration>[] = [];
     const request = await start({
       discovery: { allow: {}, logger: silent },
       plugins: [readers],
@@ -449,7 +454,9 @@ describe("authentication backend", () => {
     const routed = await request("/api/auth/session", { headers: { origin: "http://web.test" } });
     expect(await routed.text()).toBe("backend");
     expect(routed.headers.get("access-control-allow-credentials")).toBe("true");
-    expect(synced.map(roles => Array.from(roles))).toEqual([[["readers", [role]]]]);
+    expect(synced.map(declarations => Array.from(declarations))).toEqual([
+      [["readers", { subjects: [], roles: [role] }]],
+    ]);
   });
 
   test("a failed role sync is logged, and the host serves anyway", async () => {

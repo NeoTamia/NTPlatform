@@ -5,7 +5,7 @@
  *
  * @module
  */
-import { isPluginId, type PluginRole } from "@neotamia/ntplatform-sdk";
+import { isPluginId, pluginAuthorizationProblem, type PluginRole } from "@neotamia/ntplatform-sdk";
 import { everything, type PlatformRule } from "@neotamia/ntplatform-sdk/abilities";
 
 /** The platform's administrator role: every action on every subject. Its rules are reset at each start. */
@@ -16,11 +16,14 @@ export const PLATFORM_ADMIN_ROLE = {
   rules: everything,
 } as const;
 
-/** A role id: kebab-case, or `<plugin id>:<role id>` for a role a plugin declared. */
+/** A role id: kebab-case for the operators', `<plugin id>:<role id>` for a role a plugin declared. */
 export const isRoleId = (id: string): boolean => {
   const parts = id.split(":");
   return parts.length <= 2 && parts.every(part => isPluginId(part));
 };
+
+/** An id the operators may give a role of their own: kebab-case, outside the plugins' namespace. */
+export const isOperatorRoleId = (id: string): boolean => isPluginId(id);
 
 /** Id under which the role `role` of the plugin `pluginId` is stored. */
 export const pluginRoleId = (pluginId: string, role: string): string => `${pluginId}:${role}`;
@@ -66,28 +69,41 @@ export function rulesProblem(rules: unknown): string | undefined {
   return undefined;
 }
 
-/**
- * Why a plugin may not offer this role, or `undefined` when it may. A plugin's role grants its own
- * subjects: never every subject (`all`), and on plugins only the plugin itself (`{ id: <its id> }`),
- * so that assigning a plugin's default role never hands out the platform.
- */
-export function pluginRoleProblem(pluginId: string, role: PluginRole): string | undefined {
-  const problem = rulesProblem(role.rules);
-  if (problem !== undefined) return problem;
-  for (const [index, rule] of (role.rules as readonly Record<string, unknown>[]).entries()) {
-    const subjects = names(rule.subject) ?? [];
-    if (subjects.includes("all")) return `rule ${index + 1}: a plugin's role cannot grant every subject`;
-    if (!subjects.includes("Plugin")) continue;
-    const conditions = rule.conditions;
-    const onItself = isRecord(conditions) && Object.keys(conditions).length === 1 && conditions.id === pluginId;
-    if (!onItself) return `rule ${index + 1}: a plugin's role can only name its own plugin ({ id: "${pluginId}" })`;
-  }
-  return undefined;
+/** What a plugin declares for authorization, as the host's plugin manager lists it. */
+export interface PluginDeclaration {
+  readonly subjects: readonly string[];
+  readonly roles: readonly PluginRole[];
 }
 
 /**
- * Rules of a user who holds `roles`, in role id order: CASL lets a later rule win, so a denial in
- * one role overrides a grant of a role whose id sorts before it. Prefer grants.
+ * Why a plugin may not offer this role, or `undefined` when it may: its rules must be rules CASL
+ * reads, and name only the plugin's own subjects, and plugins only as `{ id: <its id> }` (the SDK's
+ * `pluginAuthorizationProblem`, checked again here: the code that declares it may be anything).
  */
-export const rulesOfRoles = (roles: readonly { readonly id: string; readonly rules: readonly PlatformRule[] }[]) =>
-  roles.toSorted((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)).flatMap(role => role.rules);
+export function pluginRoleProblem(pluginId: string, subjects: readonly string[], role: PluginRole): string | undefined {
+  return rulesProblem(role.rules) ?? pluginAuthorizationProblem(pluginId, subjects, [role]);
+}
+
+/** A held role, as the ability is built from it. */
+export interface HeldRole {
+  readonly id: string;
+  readonly rules: readonly PlatformRule[];
+  /** The plugin that declared it, or null for the platform's and the operators' roles. */
+  readonly pluginId: string | null;
+}
+
+const byId = (left: HeldRole, right: HeldRole) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
+
+/**
+ * Rules of a user who holds `roles`. CASL lets a later rule win, so the order decides who may deny:
+ *
+ * - `platform-admin` grants everything, whatever else the user holds: no role can restrict it;
+ * - plugins' roles come first, then the operators' (each by id): an operator's denial overrides a
+ *   plugin's grant, never the reverse.
+ */
+export function rulesOfRoles(roles: readonly HeldRole[]): readonly PlatformRule[] {
+  if (roles.some(held => held.id === PLATFORM_ADMIN_ROLE.id)) return PLATFORM_ADMIN_ROLE.rules;
+  const plugins = roles.filter(held => held.pluginId !== null).toSorted(byId);
+  const operators = roles.filter(held => held.pluginId === null).toSorted(byId);
+  return [...plugins, ...operators].flatMap(held => held.rules);
+}

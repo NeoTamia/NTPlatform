@@ -5,7 +5,13 @@
  *
  * @module
  */
-import { PluginManager, type PluginMigrator, errorType, retryFailedPlugins } from "@neotamia/ntplatform-core";
+import {
+  PluginManager,
+  type PluginDeclaration,
+  type PluginMigrator,
+  errorType,
+  retryFailedPlugins,
+} from "@neotamia/ntplatform-core";
 import { PluginLoader, type PluginLoaderOptions } from "@neotamia/ntplatform-core/discovery";
 import { bunPluginLoader } from "@neotamia/ntplatform-core/discovery/bun";
 import {
@@ -18,7 +24,7 @@ import {
   type HostRoute,
   type Log,
 } from "@neotamia/ntplatform-http";
-import type { PluginDefinition, PluginRole } from "@neotamia/ntplatform-sdk";
+import type { PluginDefinition } from "@neotamia/ntplatform-sdk";
 import { PluginDatabase, type PluginDatabaseShape } from "@neotamia/ntplatform-sdk/database";
 import { Http } from "@neotamia/ntplatform-sdk/http";
 import { Context, Duration, Effect, Exit, Layer, ManagedRuntime, Schedule, Scope } from "effect";
@@ -41,10 +47,11 @@ export interface HostAuth {
   /** It authenticates with cookies: the CORS origins may send credentialed requests. */
   readonly cookies?: boolean;
   /**
-   * Stores the roles that plugins declare: called once the plugins started, then whenever the set
-   * of declared roles changes (a plugin installed or upgraded while the host runs).
+   * Stores the subjects and roles that plugins declare: called once the plugins started, then
+   * whenever what they declare changes (a plugin installed, upgraded or removed while the host
+   * runs). It gets every registered plugin's declarations, the complete set each time.
    */
-  readonly syncPluginRoles?: (roles: ReadonlyMap<string, readonly PluginRole[]>) => Promise<void>;
+  readonly syncPluginRoles?: (declarations: ReadonlyMap<string, PluginDeclaration>) => Promise<void>;
 }
 
 export interface HostOptions {
@@ -170,10 +177,10 @@ export async function createHost(options: HostOptions) {
           // the host runs are stored within that delay. Only a changed set reaches the backend.
           let synced: string | undefined;
           const sync = Effect.gen(function* () {
-            const roles = yield* manager.roles;
-            const key = JSON.stringify([...roles].map(([id, declared]) => [id, declared]));
+            const declarations = yield* manager.declarations;
+            const key = JSON.stringify([...declarations]);
             if (key === synced) return;
-            yield* Effect.tryPromise(() => syncPluginRoles(roles)).pipe(
+            yield* Effect.tryPromise(() => syncPluginRoles(declarations)).pipe(
               Effect.tap(() => Effect.sync(() => void (synced = key))),
               Effect.catch(error =>
                 Effect.sync(() => log("error", "auth.roles.sync_failed", { errorType: errorType(error) }))
