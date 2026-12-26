@@ -1,6 +1,6 @@
 {
   "name": "@neotamia/ntplatform-core",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "NTPlatform host runtime: plugin registry, lifecycle and discovery.",
   "license": "GPL-3.0-only",
   "repository": {

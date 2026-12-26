@@ -1,6 +1,6 @@
 {
   "name": "@neotamia/ntplatform-api-client",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Typed Eden client of the NTPlatform host API (admin API, health, readiness), for the dashboard and other hosts.",
   "license": "GPL-3.0-only",
   "repository": {
