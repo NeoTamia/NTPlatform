@@ -440,7 +440,9 @@ export const makeBullmqJobs = (options: BullmqJobsOptions): Effect.Effect<JobsBa
               "expired"
             );
           }, leaseMs / 20);
-          // A child that fails its parent cancels the siblings that have not started.
+          // A child that fails its parent cancels the siblings that have not started. Not atomic:
+          // BullMQ fails the parent first, then this worker removes the siblings, without the
+          // failure waiting for it. A sibling may start in between; a crash leaves them to run.
           worker.on("failed", (stored: Job | undefined, error: Error) => {
             const parent = stored?.parent;
             if (!stored || parent?.id === undefined || !stored.opts.failParentOnFailure) return;

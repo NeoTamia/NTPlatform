@@ -344,8 +344,10 @@ export interface FlowEnqueueOptions extends CommonEnqueueOptions {
    * What a child that fails for good does to its parent: `fail` it (the default, with
    * {@link ChildJobFailed}), or `ignore` it, the parent running once the other children are done.
    * When the parent fails, its children that have not started are cancelled: the PostgreSQL
-   * backend fails them with {@link FlowFailed}, BullMQ removes them. A child already running
-   * finishes, and its result is dropped.
+   * backend fails them with {@link FlowFailed} in the same transaction as the parent. BullMQ
+   * removes them just after, from the failing child's worker, without waiting for it: a sibling
+   * may start in between, and a crash of that worker in between leaves the siblings to run. A
+   * child already running finishes, and its result is dropped.
    */
   readonly onChildFailure?: "fail" | "ignore";
   readonly delay?: undefined;

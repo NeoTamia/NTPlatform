@@ -229,9 +229,14 @@ A few limits to know:
 - A rate limit is a fixed window, as BullMQ's limiter: up to `2 x limit` jobs may start within one
   sliding `interval` that straddles two windows. Against an external quota (Google Places), keep a
   margin. Jobs that call the same API share one quota with `rateLimit: { key: "google-places" }`.
-- A job whose lease expired while it still ran (a stuck host) may run on another host meanwhile:
-  the first one interrupts it at its next renewal, within a third of the lease, and its outcome is
-  dropped. Keep the lease (30 seconds by default) above the longest pause a host may take.
+- A host that cannot renew a lease (its database or Redis does not answer) interrupts the handler
+  at half of the lease, by its own clock, before another host may take the job. A host whose lease
+  was taken anyway (its event loop was stuck past the lease) interrupts the handler at its next
+  renewal, and its outcome is dropped: until then both run. Keep the lease (30 seconds by default)
+  above the longest pause a host may take.
+- A child that fails its parent (`onChildFailure: "fail"`) cancels its siblings that have not
+  started: in the same transaction on PostgreSQL, just after on BullMQ (a sibling may still start,
+  or all of them after a crash at that moment).
 - `timeout` interrupts the handler; a promise only stops if it listens to its signal:
   `Effect.tryPromise({ try: signal => fetch(url, { signal }), catch: ... })`.
 - Exponential backoffs stop growing at `backoff.maxDelay` (1 hour by default). Delays and timeouts
