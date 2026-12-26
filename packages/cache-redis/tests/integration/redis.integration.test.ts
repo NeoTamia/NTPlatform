@@ -98,6 +98,22 @@ describe("redis cache store", () => {
     expect(await admin.exists(index)).toBe(false);
   });
 
+  test("refuses a TTL past its clock before writing anything", async () => {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const store = yield* makeRedisCacheStore({ url, keyPrefix });
+          yield* store.set("huge-ttl", "k", '"old"', { tags: ["t"] });
+          // Past what MAX_CACHE_TTL_MILLIS lets through the service: only a direct caller can.
+          const error = yield* Effect.flip(store.set("huge-ttl", "k", '"new"', { ttlMillis: 8.64e18, tags: ["u"] }));
+          expect(error).toBeInstanceOf(CacheUnavailable);
+          expect(yield* store.get("huge-ttl", "k")).toEqual(Option.some('"old"'));
+          expect(yield* store.deleteTag("huge-ttl", "t")).toBe(1);
+        })
+      )
+    );
+  });
+
   test("invalidates a tag in batches", async () => {
     await Effect.runPromise(
       Effect.scoped(

@@ -21,6 +21,11 @@ export const MAX_CACHE_KEY_LENGTH = 1024;
 export const MAX_CACHE_TAG_LENGTH = 256;
 /** Most tags one entry carries. */
 export const MAX_CACHE_TAGS = 32;
+/**
+ * Longest TTL: 365 days. Without a TTL an entry lives until removed or evicted; a TTL is for
+ * entries that go stale, and a longer one only risks overflowing a backend's clock.
+ */
+export const MAX_CACHE_TTL_MILLIS = 365 * 24 * 60 * 60 * 1000;
 /** Largest encoded value, in UTF-8 bytes of its JSON: 1 MiB. A cache holds many small values. */
 export const MAX_CACHE_VALUE_BYTES = 1024 * 1024;
 
@@ -114,6 +119,7 @@ function ttlMillis(ttl: Duration.Input | undefined): Effect.Effect<number | unde
   if (!Duration.isFinite(duration.value)) return Effect.succeed(undefined);
   const millis = Math.ceil(Duration.toMillis(duration.value));
   if (!(millis > 0)) return invalid("ttl", "must be positive");
+  if (millis > MAX_CACHE_TTL_MILLIS) return invalid("ttl", `must be at most ${MAX_CACHE_TTL_MILLIS} ms (365 days)`);
   return Effect.succeed(millis);
 }
 

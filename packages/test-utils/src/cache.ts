@@ -14,6 +14,7 @@ import {
   CacheValueInvalid,
   InvalidCacheArgument,
   MAX_CACHE_KEY_LENGTH,
+  MAX_CACHE_TTL_MILLIS,
   makeCache,
   type CacheShape,
   type CacheStoreShape,
@@ -310,6 +311,12 @@ export function cacheStoreContract(name: string, options: CacheStoreContractOpti
             argument: "key",
           });
           expect(yield* refusal(cache.set("k", Schema.String, "v", { ttl: 0 }))).toMatchObject({ argument: "ttl" });
+          // Past MAX_CACHE_TTL_MILLIS: a backend's clock could overflow.
+          expect(yield* refusal(cache.set("k", Schema.String, "v", { ttl: "100000000000 days" }))).toMatchObject({
+            argument: "ttl",
+          });
+          yield* plugin(cache.set("k", Schema.String, "v", { ttl: MAX_CACHE_TTL_MILLIS }));
+          yield* plugin(cache.delete("k"));
           expect(yield* refusal(cache.set("k", Schema.String, "v", { tags: [""] }))).toMatchObject({ argument: "tag" });
           expect(yield* refusal(cache.invalidateTag(""))).toMatchObject({ argument: "tag" });
           // A value of the wrong type, as untyped code could pass it.

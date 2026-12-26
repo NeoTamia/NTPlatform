@@ -58,6 +58,11 @@ end
 /** KEYS[1] value key. ARGV: tag key prefix, value, TTL in ms (0: none), tags as JSON. */
 export const SET = `${NOW}${REFRESH}${UNTAG}
 local key, tagPrefix, ttl = KEYS[1], ARGV[1], tonumber(ARGV[3])
+-- Checked before any write: a PEXPIRE that fails after the HSET would leave the value without its
+-- TTL, nor in its tag indexes. 2^52 ms keeps every score an exact integer, far past any clock.
+if ttl == nil or ttl < 0 or ttl ~= math.floor(ttl) or now + ttl > 4503599627370496 then
+  return redis.error_reply('ERR cache TTL out of range')
+end
 local previous = redis.call('HGET', key, 't')
 if previous then untag(key, previous, tagPrefix) end
 redis.call('DEL', key)
