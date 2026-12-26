@@ -36,6 +36,7 @@ import {
   rulesProblem,
   type PluginDeclaration,
 } from "./roles";
+import { logEventOf } from "./log-events";
 import { betterAuthTables, role, user, userRole } from "./schema";
 
 /** Where Better Auth serves its endpoints, on the API's origin. */
@@ -187,8 +188,11 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
     rateLimit: { enabled: rateLimited, storage: "database" },
     telemetry: { enabled: false },
     logger: {
-      level: "warn",
-      log: level => log(level === "debug" ? "info" : level, "auth.better_auth"),
+      level: "info",
+      log: (level, message) => {
+        const known = logEventOf(level === "debug" ? "info" : level, message);
+        if (known) log(known.level, known.event);
+      },
     },
   });
 

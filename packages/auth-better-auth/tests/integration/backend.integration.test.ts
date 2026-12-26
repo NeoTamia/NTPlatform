@@ -54,6 +54,8 @@ let runtime: ManagedRuntime.ManagedRuntime<PluginManager | never, never>;
 let request: (path: string, init?: RequestInit) => Promise<Response>;
 let signUpRequest: (path: string, init?: RequestInit) => Promise<Response>;
 let sql: postgres.Sql;
+/** What the backends logged: events only. */
+const events: string[] = [];
 
 function hostOf(instance: BetterAuthBackend) {
   const routes = makePluginRoutes();
@@ -111,7 +113,11 @@ beforeAll(async () => {
   await sql`drop table if exists ntplatform_migrations.ntplatform_auth`;
   await migrateAuth(databaseUrl);
   // Sign-ins follow each other quickly here: rate limiting has its own tests.
-  const common = { clientAddress: { trustedProxies: "none" }, rateLimit: false } as const;
+  const common = {
+    clientAddress: { trustedProxies: "none" },
+    rateLimit: false,
+    log: (_level: string, event: string) => void events.push(event),
+  } as const;
   backend = createBetterAuthBackend({ ...common, databaseUrl, secret, baseURL: api, trustedOrigins: [dashboard] });
   signUpBackend = createBetterAuthBackend({
     ...common,
@@ -326,6 +332,9 @@ describe("Better Auth backend", () => {
     const signOut = await request("/api/auth/sign-out", asUser(cookie, { method: "POST", origin: "http://evil.test" }));
     expect(signOut.status).toBe(403);
     expect(await signOut.json()).toMatchObject({ code: "INVALID_ORIGIN" });
+    // Logged as an event, without the origin it named.
+    expect(events).toContain("auth.origin_refused");
+    expect(events.some(event => event.includes("evil"))).toBe(false);
     expect((await request("/api/v1/plugins", asUser(cookie))).status).toBe(200);
   });
 
