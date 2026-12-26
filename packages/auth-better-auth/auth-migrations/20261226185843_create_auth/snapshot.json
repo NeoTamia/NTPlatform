@@ -2,7 +2,7 @@
   "type": "base",
   "version": "10",
   "dialect": "postgres",
-  "id": "52be3191-5e23-4a22-998a-6810227037d1",
+  "id": "b7c4c7e7-01d8-46fb-b9ef-a7fa19061339",
   "prevIds": [
     "00000000-0000-0000-0000-000000000000"
   ],
@@ -781,6 +781,19 @@
     {
       "schema": "ntplatform_auth",
       "table": "session",
+      "name": "credential_version",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "ntplatform_auth",
+      "table": "session",
       "name": "user_id",
       "type": "text",
       "typeSchema": null,
@@ -865,6 +878,19 @@
       "notNull": false,
       "dimensions": 0,
       "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "ntplatform_auth",
+      "table": "user",
+      "name": "credential_version",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
       "generated": null,
       "identity": null,
       "entityType": "columns"

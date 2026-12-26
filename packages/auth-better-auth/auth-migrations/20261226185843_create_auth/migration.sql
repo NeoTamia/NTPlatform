@@ -41,6 +41,7 @@ CREATE TABLE "ntplatform_auth"."session" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"ip_address" text,
 	"user_agent" text,
+	"credential_version" integer DEFAULT 0 NOT NULL,
 	"user_id" text NOT NULL
 );
 --> statement-breakpoint
@@ -51,6 +52,7 @@ CREATE TABLE "ntplatform_auth"."user" (
 	"email_verified" boolean DEFAULT false NOT NULL,
 	"image" text,
 	"disabled_at" timestamp with time zone,
+	"credential_version" integer DEFAULT 0 NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );

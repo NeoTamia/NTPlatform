@@ -31,6 +31,11 @@ export const user = authSchema.table("user", {
   image: text("image"),
   /** When an operator disabled the account: it cannot sign in, and its sessions were revoked. */
   disabledAt: timestamp("disabled_at", { withTimezone: true }),
+  /**
+   * Bumped by every change that must end the account's sessions (a new password, a revocation, a
+   * disable): a session carries the version it was created under, and is refused once it differs.
+   */
+  credentialVersion: integer("credential_version").notNull().default(0),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 });
@@ -45,6 +50,8 @@ export const session = authSchema.table(
     updatedAt: updatedAt(),
     ipAddress: text("ip_address"),
     userAgent: text("user_agent"),
+    /** The account's `credentialVersion` when the session was created. */
+    credentialVersion: integer("credential_version").notNull().default(0),
     userId: text("user_id")
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),

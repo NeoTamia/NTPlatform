@@ -90,6 +90,9 @@ function sessionCookieOf(response: Response): string {
   return [session, ...pairs.filter(pair => pair !== session)].join("; ");
 }
 
+/** The session token a session cookie carries (before its signature). */
+const tokenOf = (cookie: string) => decodeURIComponent(cookie.split(";")[0]?.split("=")[1] ?? "").split(".")[0] ?? "";
+
 async function signIn(email: string, secretPassword: string) {
   const response = await request("/api/auth/sign-in/email", {
     method: "POST",
@@ -586,6 +589,45 @@ describe("Better Auth backend", () => {
       await sql`drop trigger disable_on_insert on ntplatform_auth.session`;
       await sql`drop function ntplatform_auth.disable_on_insert()`;
     }
+  });
+
+  test("a session inserted with old credentials after they changed cannot act", async () => {
+    await backend.createUser({ email: "versions@example.test", name: "Versions", password });
+    /** Runs `change` while a sign-in checked against the old credentials inserts its session after it. */
+    const raced = async (change: () => Promise<unknown>) => {
+      const cookie = await signIn("versions@example.test", current);
+      const [row] = await sql`select * from ntplatform_auth.session where token = ${tokenOf(cookie)}`;
+      await change();
+      await sql`insert into ntplatform_auth.session ${sql(row ?? {})} on conflict (id) do nothing`;
+      return cookie;
+    };
+    let current = password;
+    const stale = async (cookie: string) =>
+      (await (await request("/api/v1/me", asUser(cookie))).json()) as Record<string, unknown>;
+
+    const afterRevoke = await raced(() => backend.revokeSessions("versions@example.test"));
+    expect(await stale(afterRevoke)).toMatchObject({ principal: null });
+    expect(await (await request("/api/auth/get-session", asUser(afterRevoke))).json()).toBeNull();
+
+    const next = "versions-second-password";
+    const afterSetPassword = await raced(() => backend.setPassword("versions@example.test", next));
+    current = next;
+    expect(await stale(afterSetPassword)).toMatchObject({ principal: null });
+
+    // A password changed by the user: the device that changed it keeps its new session.
+    const changer = await signIn("versions@example.test", current);
+    let renewed = "";
+    const afterChange = await raced(async () => {
+      const changed = await request("/api/auth/change-password", {
+        method: "POST",
+        headers: { cookie: changer, origin: dashboard, "content-type": "application/json" },
+        body: JSON.stringify({ currentPassword: current, newPassword: "versions-third-password" }),
+      });
+      expect(changed.status).toBe(200);
+      renewed = sessionCookieOf(changed);
+    });
+    expect(await stale(afterChange)).toMatchObject({ principal: null });
+    expect(await stale(renewed)).toMatchObject({ principal: { email: "versions@example.test" } });
   });
 
   test("sign-up is closed unless the host opens it", async () => {

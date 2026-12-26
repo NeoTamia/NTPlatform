@@ -12,7 +12,7 @@ import type { Principal } from "@neotamia/ntplatform-sdk/http";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { createAuthMiddleware } from "better-auth/api";
 import { betterAuth } from "better-auth/minimal";
-import { and, eq, isNotNull, notInArray, sql } from "drizzle-orm";
+import { and, eq, isNotNull, ne, notInArray, sql } from "drizzle-orm";
 import { Effect, Layer } from "effect";
 import {
   CLIENT_ADDRESS_HEADER,
@@ -143,7 +143,8 @@ const ROLES_CACHE_MAX_ENTRIES = 10_000;
 
 /** What Better Auth answers for a session, as far as `usable` reads it. */
 interface SessionAnswer {
-  readonly user: { readonly disabledAt?: Date | string | null };
+  readonly user: { readonly disabledAt?: Date | string | null; readonly credentialVersion?: number | null };
+  readonly session: { readonly credentialVersion?: number | null };
 }
 
 const isSessionAnswer = (value: unknown): value is SessionAnswer =>
@@ -151,13 +152,18 @@ const isSessionAnswer = (value: unknown): value is SessionAnswer =>
   value !== null &&
   "user" in value &&
   typeof value.user === "object" &&
-  value.user !== null;
+  value.user !== null &&
+  "session" in value &&
+  typeof value.session === "object" &&
+  value.session !== null;
 
 /**
- * Whether a session found by Better Auth may act: not when its account is disabled. Disabling an
- * account deletes its sessions, but a sign-in checked just before may insert one just after.
+ * Whether a session found by Better Auth may act: not when its account is disabled, nor when it was
+ * created under an older credential version (before a new password, a revocation or a disable).
+ * Those delete the sessions, but a sign-in checked just before may insert one just after.
  */
-const usable = (found: SessionAnswer): boolean => !found.user.disabledAt;
+const usable = (found: SessionAnswer): boolean =>
+  !found.user.disabledAt && (found.session.credentialVersion ?? 0) === (found.user.credentialVersion ?? 0);
 
 /** Better Auth's routes the backend closes (404): see `disabledPaths` below. */
 export const DISABLED_PATHS = [
@@ -228,15 +234,28 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
       // `get-session` answers null for a session the platform API would refuse (see `usable`), so
       // that the dashboard never takes a disabled account for a signed-in one.
       after: createAuthMiddleware(async context => {
+        const returned: unknown = context.context.returned;
+        if (context.path === "/change-password") {
+          // Changed: every session opened before ends, even one whose sign-in, checked against the
+          // old password, inserts it later. The session Better Auth just created stays valid.
+          const changed = returned as { readonly token?: unknown; readonly user?: { readonly id?: unknown } } | null;
+          const userId = changed?.user?.id;
+          if (typeof userId === "string") {
+            await bumpCredentials(userId, typeof changed?.token === "string" ? changed.token : undefined);
+          }
+          return undefined;
+        }
         if (context.path !== "/get-session") return undefined;
-        const found: unknown = context.context.returned;
-        if (!isSessionAnswer(found) || usable(found)) return undefined;
+        if (!isSessionAnswer(returned) || usable(returned)) return undefined;
         return context.json(null);
       }),
     },
     // Read with every session: a session is only usable while its account is (see `usable`).
     user: {
-      additionalFields: { disabledAt: { type: "date", required: false, input: false } },
+      additionalFields: {
+        disabledAt: { type: "date", required: false, input: false },
+        credentialVersion: { type: "number", required: false, input: false, defaultValue: 0 },
+      },
     },
     session: {
       expiresIn: options.sessionExpiresIn ?? 60 * 60 * 24 * 7,
@@ -244,6 +263,9 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
       // Every request reads the session from the database: a sign-out or a revoked session ends
       // access at once, not when a signed copy of it expires.
       cookieCache: { enabled: false },
+      additionalFields: {
+        credentialVersion: { type: "number", required: false, input: false, defaultValue: 0 },
+      },
     },
     // Better Auth checks `Origin` on its own state-changing endpoints against this list (and the
     // base URL). Only the request's own origin is returned, once matched against the patterns.
@@ -274,21 +296,21 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
     databaseHooks: {
       session: {
         create: {
+          // The session carries the account's credential version: a later bump refuses it.
           before: async created => {
-            const [owner] = await db
-              .select({ disabledAt: user.disabledAt })
-              .from(user)
-              .where(eq(user.id, created.userId));
-            return owner?.disabledAt ? false : undefined;
+            const owner = await accountStateOf(created.userId);
+            if (!owner || owner.disabledAt) return false;
+            return { data: { ...created, credentialVersion: owner.credentialVersion } };
           },
           // The check above and the insert are not one transaction: an operator may disable the
-          // account in between. Checked again once the session exists, which then goes.
+          // account, or its credentials change, in between. Checked again once the session exists,
+          // which then goes.
           after: async created => {
-            const [owner] = await db
-              .select({ disabledAt: user.disabledAt })
-              .from(user)
-              .where(eq(user.id, created.userId));
-            if (owner?.disabledAt) await db.delete(session).where(eq(session.id, created.id));
+            const owner = await accountStateOf(created.userId);
+            const version = (created as { readonly credentialVersion?: unknown }).credentialVersion;
+            if (!owner || owner.disabledAt || owner.credentialVersion !== version) {
+              await db.delete(session).where(eq(session.id, created.id));
+            }
           },
         },
       },
@@ -348,6 +370,43 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
     const { id, name, email } = found.user;
     const principal: Principal = { id, displayName: name.trim() || email, email };
     return { ability: createPlatformAbility(await rulesOf(id)), principal };
+  };
+
+  /** Whether the account is disabled, and its credential version; undefined when it is gone. */
+  const accountStateOf = async (userId: string) => {
+    const [owner] = await db
+      .select({ disabledAt: user.disabledAt, credentialVersion: user.credentialVersion })
+      .from(user)
+      .where(eq(user.id, userId));
+    return owner;
+  };
+
+  /**
+   * Ends every session of an account, now and in the race: the version bump refuses a session
+   * whose insert lands after the delete. `keep` names a session to carry the new version instead.
+   */
+  const bumpCredentials = async (
+    userId: string,
+    keep?: string,
+    executor: Pick<Database, "update" | "delete"> = db
+  ): Promise<number> => {
+    const [bumped] = await executor
+      .update(user)
+      .set({ credentialVersion: sql`${user.credentialVersion} + 1` })
+      .where(eq(user.id, userId))
+      .returning({ credentialVersion: user.credentialVersion });
+    const version = bumped?.credentialVersion ?? 0;
+    if (keep !== undefined) {
+      await executor
+        .update(session)
+        .set({ credentialVersion: version })
+        .where(and(eq(session.userId, userId), eq(session.token, keep)));
+    }
+    const ended = await executor
+      .delete(session)
+      .where(and(eq(session.userId, userId), keep === undefined ? undefined : ne(session.token, keep)))
+      .returning({ id: session.id });
+    return ended.length;
   };
 
   /** The role, or `UNKNOWN_ROLE`. */
@@ -550,7 +609,7 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
       const userId = await userIdOf(email);
       await db.transaction(async tx => {
         await tx.update(user).set({ disabledAt: new Date() }).where(eq(user.id, userId));
-        await tx.delete(session).where(eq(session.userId, userId));
+        await bumpCredentials(userId, undefined, tx);
       });
     },
 
@@ -563,7 +622,7 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
     /** Ends every session of an account, on every device; resolves with how many ended. */
     async revokeSessions(email: string): Promise<number> {
       const userId = await userIdOf(email);
-      return (await db.delete(session).where(eq(session.userId, userId)).returning({ id: session.id })).length;
+      return await db.transaction(tx => bumpCredentials(userId, undefined, tx));
     },
 
     /** Sets an account's password, and ends its sessions: whoever knew the old one is signed out. */
@@ -587,7 +646,7 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
           const id = context.generateId({ model: "account" }) || crypto.randomUUID();
           await tx.insert(account).values({ id, userId, providerId: "credential", accountId: userId, password: hash });
         }
-        await tx.delete(session).where(eq(session.userId, userId));
+        await bumpCredentials(userId, undefined, tx);
       });
     },
 
