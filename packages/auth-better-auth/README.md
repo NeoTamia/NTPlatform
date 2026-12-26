@@ -90,8 +90,13 @@ that is the price of stopping a guesser spread over many addresses.
 - Sign-in at `POST /api/auth/sign-in/email`; sign-up stays closed unless `allowSignUp`.
 - The session cookie is `HttpOnly` and `SameSite=Lax` by default. Over `https:` it is
   `__Host-ntplatform.session_token`: `Secure`, `Path=/` and no `Domain`, so no other subdomain can
-  set or shadow it; over `http:` (localhost only) it is `ntplatform.session_token`. Every request reads the session
-  from the database (no cookie cache): a sign-out ends access at once.
+  set or shadow it; over `http:` (localhost only) it is `ntplatform.session_token`. Every request
+  reads the session from the database (no cookie cache): a sign-out ends access at once.
+- Disabling an account, revoking its sessions and changing its password (the operator's or the
+  user's) delete its sessions and bump its credential version. A session is refused (anonymous for
+  the platform API, `null` from `/api/auth/get-session`) when its account is disabled or when it was
+  created under an older version: a sign-in checked just before the change cannot keep the session
+  it inserts just after. A session created while its account changes is deleted once inserted.
 - A request that may change something (any method but `GET`, `HEAD`, `OPTIONS`) only uses the
   cookie when its `Origin` (or `Referer`) is trusted: the base URL or one of `trustedOrigins`.
   Otherwise the caller is anonymous. Better Auth's own endpoints check the same list, and the
