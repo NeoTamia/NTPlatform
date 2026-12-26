@@ -1,0 +1,364 @@
+/**
+ * The Better Auth backend: accounts with an email and a password, cookie sessions, and roles that
+ * turn into the caller's CASL ability. The host mounts its routes (`/api/auth/*`), provides its
+ * `RequestAbilities` layer to the HTTP layer, and plugins only ever see `Http.context(request)`.
+ *
+ * @module
+ */
+import { createDatabase, type Database } from "@neotamia/ntplatform-database";
+import { RequestAbilities, type HostRoute, type RequestCaller } from "@neotamia/ntplatform-http";
+import type { PluginRole } from "@neotamia/ntplatform-sdk";
+import { createPlatformAbility, type PlatformRule } from "@neotamia/ntplatform-sdk/abilities";
+import type { Principal } from "@neotamia/ntplatform-sdk/http";
+import { drizzleAdapter } from "better-auth/adapters/drizzle";
+import { betterAuth } from "better-auth/minimal";
+import { and, eq, sql } from "drizzle-orm";
+import { Effect, Layer } from "effect";
+import { cookiesUsable, isAllowedOrigin, requestOrigin, withProblemErrors, type OriginMatcher } from "./http";
+import { PLATFORM_ADMIN_ROLE, isRoleId, pluginRoleId, pluginRoleProblem, rulesOfRoles, rulesProblem } from "./roles";
+import { betterAuthTables, role, user, userRole } from "./schema";
+
+/** Where Better Auth serves its endpoints, on the API's origin. */
+export const AUTH_BASE_PATH = "/api/auth";
+
+/** Shortest password accepted, for every account. */
+export const MIN_PASSWORD_LENGTH = 12;
+
+/** Lock that makes the creation of the first administrator happen once. */
+const FIRST_ADMIN_LOCK = 734812908;
+
+export interface BetterAuthBackendOptions {
+  readonly databaseUrl: string;
+  /**
+   * Secret that signs cookies and encrypts what Better Auth stores: at least 32 random characters,
+   * the same on every instance of the host. Changing it signs everybody out.
+   */
+  readonly secret: string;
+  /**
+   * Public URL of the API, as browsers reach it (`https://api.example.com`). Its origin is trusted,
+   * and an `https:` URL makes every cookie `Secure` (and `__Secure-` prefixed).
+   */
+  readonly baseURL: string;
+  /** Origins allowed to use the session cookie: the dashboard's, as `CORS_ORIGINS` lists them. */
+  readonly trustedOrigins: readonly OriginMatcher[];
+  /**
+   * `SameSite` of the session cookie. `lax` (the default) when the dashboard and the API share a
+   * site (`app.example.com`, `api.example.com`); `none` when they do not, which needs an `https:`
+   * `baseURL`.
+   */
+  readonly sameSite?: "lax" | "strict" | "none";
+  /** Lets anyone create an account at `/api/auth/sign-up/email`. Off by default: operators create accounts. */
+  readonly allowSignUp?: boolean;
+  /** How long a session lasts without use, in seconds. Defaults to 7 days. */
+  readonly sessionExpiresIn?: number;
+  /** How often using a session pushes its expiry back, in seconds. Defaults to a day. */
+  readonly sessionUpdateAge?: number;
+  /** Connections of the backend's pool. Defaults to 5. */
+  readonly maxConnections?: number;
+  /** Where Better Auth's own messages go: a level and an event, never their text (it may echo a request). */
+  readonly log?: (level: "info" | "warn" | "error", event: string) => void;
+}
+
+/** A role as the backend stores it. */
+export interface StoredRole {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string | null;
+  readonly rules: readonly PlatformRule[];
+  /** The plugin that declared it, or null. */
+  readonly pluginId: string | null;
+}
+
+/** Outcome of {@link BetterAuthBackend.syncPluginRoles}. */
+export interface RoleSync {
+  /** Roles created now, as `<plugin id>:<role id>`. */
+  readonly created: readonly string[];
+  /** Roles that were not stored, and why. */
+  readonly refused: readonly { readonly id: string; readonly reason: string }[];
+}
+
+/** A failure an operator can fix: the CLI prints its message. */
+export class AuthAdminError extends Error {
+  constructor(
+    readonly code: "ADMIN_EXISTS" | "USER_EXISTS" | "UNKNOWN_USER" | "UNKNOWN_ROLE" | "INVALID_INPUT",
+    message: string
+  ) {
+    super(message);
+    this.name = "AuthAdminError";
+  }
+}
+
+const anonymous: RequestCaller = { ability: createPlatformAbility(), principal: undefined };
+
+export type BetterAuthBackend = Awaited<ReturnType<typeof createBetterAuthBackend>>;
+
+/** Creates the backend. Run `migrateAuth` before, so that its tables exist. */
+export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
+  const baseURL = new URL(options.baseURL);
+  if (!["http:", "https:"].includes(baseURL.protocol) || baseURL.origin !== options.baseURL.replace(/\/+$/, "")) {
+    throw new Error("The Better Auth base URL must be an HTTP origin without a path");
+  }
+  const secure = baseURL.protocol === "https:";
+  const sameSite = options.sameSite ?? "lax";
+  if (sameSite === "none" && !secure) throw new Error("SameSite=None cookies need an https base URL");
+  if (options.secret.length < 32) throw new Error("The Better Auth secret must be at least 32 characters");
+  const log = options.log ?? (() => {});
+  const trusted: readonly OriginMatcher[] = [baseURL.origin, ...options.trustedOrigins];
+  const { client, db } = createDatabase(options.databaseUrl, { max: options.maxConnections ?? 5 });
+
+  const auth = betterAuth({
+    appName: "NTPlatform",
+    baseURL: baseURL.origin,
+    basePath: AUTH_BASE_PATH,
+    secret: options.secret,
+    database: drizzleAdapter(db, { provider: "pg", schema: betterAuthTables }),
+    emailAndPassword: {
+      enabled: true,
+      disableSignUp: !(options.allowSignUp ?? false),
+      minPasswordLength: MIN_PASSWORD_LENGTH,
+    },
+    session: {
+      expiresIn: options.sessionExpiresIn ?? 60 * 60 * 24 * 7,
+      updateAge: options.sessionUpdateAge ?? 60 * 60 * 24,
+      // Every request reads the session from the database: a sign-out or a revoked session ends
+      // access at once, not when a signed copy of it expires.
+      cookieCache: { enabled: false },
+    },
+    // Better Auth checks `Origin` on its own state-changing endpoints against this list (and the
+    // base URL). Only the request's own origin is returned, once matched against the patterns.
+    trustedOrigins: request => {
+      const origin = request && requestOrigin(request);
+      return origin !== undefined && isAllowedOrigin(origin, trusted) ? [origin] : [];
+    },
+    advanced: {
+      // Better Auth turns both checks off when NODE_ENV is `test`, which the playground host
+      // accepts: they stay on whatever the environment.
+      disableOriginCheck: false,
+      disableCSRFCheck: false,
+      cookiePrefix: "ntplatform",
+      useSecureCookies: secure,
+      defaultCookieAttributes: { httpOnly: true, sameSite, secure, path: "/" },
+    },
+    telemetry: { enabled: false },
+    logger: {
+      level: "warn",
+      log: level => log(level === "debug" ? "info" : level, "auth.better_auth"),
+    },
+  });
+
+  /** Rules of every role `userId` holds. */
+  const rulesOf = async (userId: string): Promise<readonly PlatformRule[]> => {
+    const held = await db
+      .select({ id: role.id, rules: role.rules })
+      .from(userRole)
+      .innerJoin(role, eq(role.id, userRole.roleId))
+      .where(eq(userRole.userId, userId));
+    return rulesOfRoles(held);
+  };
+
+  const callerOf = async (request: Request): Promise<RequestCaller> => {
+    if (!request.headers.has("cookie") || !cookiesUsable(request, trusted)) return anonymous;
+    // The platform API never refreshes the session: a refreshed session needs a new cookie, which
+    // only Better Auth's own answers carry (the dashboard calls `/api/auth/get-session`).
+    const found = await auth.api.getSession({
+      headers: request.headers,
+      query: { disableRefresh: true, disableCookieCache: true },
+    });
+    if (!found) return anonymous;
+    const { id, name, email } = found.user;
+    const principal: Principal = { id, displayName: name.trim() || email, email };
+    return { ability: createPlatformAbility(await rulesOf(id)), principal };
+  };
+
+  /** The role, or `UNKNOWN_ROLE`. */
+  const roleOrFail = async (id: string) => {
+    const [found] = await db.select({ id: role.id }).from(role).where(eq(role.id, id));
+    if (!found) throw new AuthAdminError("UNKNOWN_ROLE", `There is no role "${id}"`);
+    return found;
+  };
+
+  const userIdOf = async (email: string): Promise<string> => {
+    const [found] = await db.select({ id: user.id }).from(user).where(eq(user.email, email.trim().toLowerCase()));
+    if (!found) throw new AuthAdminError("UNKNOWN_USER", `There is no user with the email ${email}`);
+    return found.id;
+  };
+
+  const createAccount = async (input: { readonly email: string; readonly name: string; readonly password: string }) => {
+    const email = input.email.trim().toLowerCase();
+    const name = input.name.trim();
+    if (!/^[^\s@]+@[^\s@]+$/.test(email)) throw new AuthAdminError("INVALID_INPUT", "The email address is invalid");
+    if (name === "") throw new AuthAdminError("INVALID_INPUT", "The name is empty");
+    if (input.password.length < MIN_PASSWORD_LENGTH || input.password.length > 128) {
+      throw new AuthAdminError("INVALID_INPUT", `The password needs ${MIN_PASSWORD_LENGTH} to 128 characters`);
+    }
+    const context = await auth.$context;
+    if (await context.internalAdapter.findUserByEmail(email)) {
+      throw new AuthAdminError("USER_EXISTS", `A user with the email ${email} already exists`);
+    }
+    // What Better Auth's own sign-up does: the user, then a `credential` account with the hash.
+    const created = await context.internalAdapter.createUser(
+      { email, name, emailVerified: false },
+      { method: "email-password" }
+    );
+    await context.internalAdapter.linkAccount({
+      userId: created.id,
+      providerId: "credential",
+      accountId: created.id,
+      password: await context.password.hash(input.password),
+    });
+    return created.id;
+  };
+
+  /** Creates the platform's administrator role if it is missing, and resets its rules. */
+  const ensurePlatformRoles = async (): Promise<void> => {
+    const { id, name, description, rules } = PLATFORM_ADMIN_ROLE;
+    await db
+      .insert(role)
+      .values({ id, name, description, rules })
+      .onConflictDoUpdate({ target: role.id, set: { name, description, rules, pluginId: null } });
+  };
+
+  return {
+    /** The Better Auth instance, for what this module does not cover. */
+    auth,
+    db: db as Database,
+    /** The `RequestAbilities` the HTTP layer needs. */
+    abilities: Layer.succeed(RequestAbilities, {
+      forRequest: request => Effect.promise(() => callerOf(request)),
+    }),
+    /** The routes the host mounts: Better Auth's endpoints, errors as problem documents. */
+    routes: [
+      {
+        path: `${AUTH_BASE_PATH}/*`,
+        handle: async (request, { requestId }) => withProblemErrors(await auth.handler(request), requestId),
+      },
+    ] satisfies readonly HostRoute[],
+
+    ensurePlatformRoles,
+
+    /**
+     * Stores the roles plugins declare, as `<plugin id>:<role id>`, when they do not exist yet. An
+     * existing role is never changed: operators own it once created. A role that would grant more
+     * than its plugin's own subjects is refused.
+     */
+    async syncPluginRoles(declared: ReadonlyMap<string, readonly PluginRole[]>): Promise<RoleSync> {
+      const refused: { id: string; reason: string }[] = [];
+      const rows: (typeof role.$inferInsert)[] = [];
+      for (const [pluginId, roles] of declared) {
+        for (const declaredRole of roles) {
+          const id = pluginRoleId(pluginId, declaredRole.id);
+          const reason = pluginRoleProblem(pluginId, declaredRole);
+          if (reason !== undefined) refused.push({ id, reason });
+          else {
+            rows.push({
+              id,
+              name: declaredRole.name,
+              description: declaredRole.description ?? null,
+              // Checked just above by `pluginRoleProblem`.
+              rules: declaredRole.rules as readonly PlatformRule[],
+              pluginId,
+            });
+          }
+        }
+      }
+      if (rows.length === 0) return { created: [], refused };
+      const created = await db.insert(role).values(rows).onConflictDoNothing().returning({ id: role.id });
+      return { created: created.map(row => row.id), refused };
+    },
+
+    /** Every stored role, by id. */
+    async listRoles(): Promise<readonly StoredRole[]> {
+      const rows = await db
+        .select({
+          id: role.id,
+          name: role.name,
+          description: role.description,
+          rules: role.rules,
+          pluginId: role.pluginId,
+        })
+        .from(role)
+        .orderBy(role.id);
+      return rows;
+    },
+
+    /** Creates or replaces a role of the operators. A plugin's role keeps its plugin. */
+    async defineRole(input: {
+      readonly id: string;
+      readonly name: string;
+      readonly description?: string;
+      readonly rules: unknown;
+    }): Promise<void> {
+      if (!isRoleId(input.id)) throw new AuthAdminError("INVALID_INPUT", "A role id is kebab-case (or plugin:role)");
+      if (input.id === PLATFORM_ADMIN_ROLE.id) {
+        throw new AuthAdminError("INVALID_INPUT", `The role "${PLATFORM_ADMIN_ROLE.id}" belongs to the platform`);
+      }
+      const problem = rulesProblem(input.rules);
+      if (problem !== undefined) throw new AuthAdminError("INVALID_INPUT", problem);
+      const rules = input.rules as readonly PlatformRule[];
+      const description = input.description ?? null;
+      await db
+        .insert(role)
+        .values({ id: input.id, name: input.name, description, rules })
+        .onConflictDoUpdate({ target: role.id, set: { name: input.name, description, rules } });
+    },
+
+    /** Gives a role to the user with this email. Giving it again changes nothing. */
+    async grantRole(email: string, roleId: string): Promise<void> {
+      const userId = await userIdOf(email);
+      await roleOrFail(roleId);
+      await db.insert(userRole).values({ userId, roleId }).onConflictDoNothing();
+    },
+
+    /** Takes a role away. */
+    async revokeRole(email: string, roleId: string): Promise<void> {
+      const userId = await userIdOf(email);
+      await db.delete(userRole).where(and(eq(userRole.userId, userId), eq(userRole.roleId, roleId)));
+    },
+
+    /** The ids of the roles a user holds. */
+    async rolesOfUser(email: string): Promise<readonly string[]> {
+      const userId = await userIdOf(email);
+      const rows = await db.select({ id: userRole.roleId }).from(userRole).where(eq(userRole.userId, userId));
+      return rows.map(row => row.id).toSorted();
+    },
+
+    /** Creates an account with an email and a password. It holds no role. */
+    createUser: createAccount,
+
+    /**
+     * Creates the first administrator: an account holding the platform's administrator role. Works
+     * once: when somebody already holds the role, it fails with `ADMIN_EXISTS`, whoever runs it.
+     * There is no default account, and no default password.
+     */
+    async createFirstAdmin(input: {
+      readonly email: string;
+      readonly name: string;
+      readonly password: string;
+    }): Promise<string> {
+      await ensurePlatformRoles();
+      // One bootstrap at a time: the second one waits, then sees the first administrator.
+      return await db.transaction(async tx => {
+        await tx.execute(sql`select pg_advisory_xact_lock(${FIRST_ADMIN_LOCK})`);
+        const [existing] = await tx
+          .select({ userId: userRole.userId })
+          .from(userRole)
+          .where(eq(userRole.roleId, PLATFORM_ADMIN_ROLE.id))
+          .limit(1);
+        if (existing) throw new AuthAdminError("ADMIN_EXISTS", "An administrator already exists");
+        const userId = await createAccount(input);
+        try {
+          await tx.insert(userRole).values({ userId, roleId: PLATFORM_ADMIN_ROLE.id });
+        } catch (error) {
+          await db.delete(user).where(eq(user.id, userId));
+          throw error;
+        }
+        return userId;
+      });
+    },
+
+    /** Closes the backend's pool. */
+    async close(): Promise<void> {
+      await client.end({ timeout: 5 });
+    },
+  };
+}
