@@ -32,23 +32,43 @@ FROM workspace AS api-build
 RUN bun --filter @neotamia/ntplatform-api build
 
 # The plugins the image ships, with their production dependencies only. The bundled API does not
-# contain them: the loader imports them from PLUGINS_DIR at runtime. What only type checking reads
-# goes: declaration files, source maps, Effect's TypeScript sources, and TypeScript itself (a peer
-# of Elysia that nothing imports at runtime).
+# contain them: the loader imports them from PLUGINS_DIR at runtime. Nor does it contain the
+# optional cache backends: it imports the one CACHE_BACKEND chooses from node_modules, and only the
+# ones CACHE_BACKENDS lists are installed (`memory`, in the bundle, always works). What only type
+# checking reads goes: declaration files, source maps, Effect's TypeScript sources, and TypeScript
+# itself (a peer of Elysia that nothing imports at runtime). `shipped/packages` holds the workspace
+# packages the image keeps; their links point into node_modules from where the image puts them.
 FROM workspace AS api-plugins
-RUN rm -rf node_modules apps/*/node_modules packages/*/node_modules plugins/*/node_modules \
-    && bun install --frozen-lockfile --ignore-scripts --production --filter './plugins/*' \
-    && cd node_modules/.bun \
-    && rm -rf typescript@* @typescript+* bun-types@* @types+* effect@*/node_modules/effect/src \
-    && find . -type f \( -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' -o -name '*.map' \) -delete
+ARG CACHE_BACKENDS=memory
+RUN set -eu; \
+    filters=""; redis=false; \
+    for backend in $(echo "$CACHE_BACKENDS" | tr ',' ' '); do \
+      case "$backend" in \
+        memory) ;; \
+        redis) redis=true; filters="$filters --filter @neotamia/ntplatform-cache-redis" ;; \
+        *) echo "Unknown cache backend in CACHE_BACKENDS: $backend (memory, redis)" >&2; exit 1 ;; \
+      esac; \
+    done; \
+    rm -rf node_modules apps/*/node_modules packages/*/node_modules plugins/*/node_modules; \
+    bun install --frozen-lockfile --ignore-scripts --production --filter './plugins/*' $filters; \
+    mkdir -p shipped/packages; \
+    cp -R packages/sdk shipped/packages/; \
+    if [ "$redis" = true ]; then \
+      mkdir -p node_modules/@neotamia; \
+      ln -s ../../packages/cache-redis node_modules/@neotamia/ntplatform-cache-redis; \
+      cp -R packages/cache-redis shipped/packages/; \
+    fi; \
+    cd node_modules/.bun; \
+    rm -rf typescript@* @typescript+* bun-types@* @types+* effect@*/node_modules/effect/src; \
+    find . -type f \( -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' -o -name '*.map' \) -delete
 
 FROM runtime AS api
 COPY --from=api-build --chown=bun:bun /app/apps/api/dist ./dist
 COPY --from=api-build --chown=bun:bun /app/packages/database/migrations ./migrations
-# The workspace packages the plugins link to (the SDK) and the store their links point to. Owned by
-# root: the API reads the plugins' code and never writes it.
+# The workspace packages the plugins and the chosen cache backends link to (the SDK, cache-redis),
+# and the store their links point to. Owned by root: the API reads this code and never writes it.
 COPY --from=api-plugins /app/node_modules ./node_modules
-COPY --from=api-plugins /app/packages/sdk ./packages/sdk
+COPY --from=api-plugins /app/shipped/packages ./packages
 COPY --from=api-plugins /app/plugins ./plugins
 # The image trusts the plugins it ships by id: a directory mounted over /app/plugins is not trusted
 # as a whole, only the ids listed (see deploy/README.md). List the ids of your own plugins here.

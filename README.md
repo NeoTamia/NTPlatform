@@ -178,25 +178,30 @@ dependencies, and the API imports the one `CACHE_BACKEND` names when it starts, 
 The memory backend lives in the API process: entries are lost on restart and not shared between
 replicas. Past a plugin's half of either bound, its writes evict its own least recently used
 entries, so one plugin cannot flush the others; past the whole bound, the least recently used
-entries go. A value whose JSON exceeds 1 MiB is refused by every backend (`MAX_CACHE_VALUE_BYTES`). The Redis backend uses Bun's native client: Redis TTLs, tags as sorted sets scored by
-expiry (Lua scripts keep them exact, drop expired members on each write and expire them with their
-last entry), prefix invalidation with `SCAN` (never `KEYS`), a 2-second bound on each command, and
-the connection closed when the host stops, after its plugins. A `CacheUnavailable` from Redis does
-not mean nothing was written: a command that timed out may still have run. `SCAN MATCH` filters
-after reading, so each prefix invalidation reads every key of the Redis database: give the cache a
-database of its own (`redis://host:6379/2`), or a Redis of its own. It needs a standalone Redis 7+ or
-Valkey; Redis Cluster is not supported. For development, `docker compose --profile redis up -d
-redis` starts one on `127.0.0.1:${REDIS_HOST_PORT:-56399}`. A host built on the packages that does
-not want Redis installs only `@neotamia/ntplatform-cache-memory` and deletes the `redis` branch of
-`apps/api/src/cache.ts`: `bun check` and `bun build` resolve every `import()`, so the package cannot
-go while that branch stays. `bun run test:modularity` checks that a project built from the npm
-archives, and the API on `memory` up to serving requests, neither install nor load any Redis code.
+entries go. A value whose JSON exceeds 1 MiB is refused by every backend (`MAX_CACHE_VALUE_BYTES`).
 
-`bun build` inlines both backends in the API's bundle. A module only imported dynamically sits in
-an `__esm` initializer that the `import()` runs: before it, only hoisted declarations and constant
-strings are evaluated, so the Redis backend neither connects nor computes anything on `memory`.
-`bun tooling/modularity/bundle.ts apps/api/src/index.ts` lists what the bundle inlines, and the
-modularity check fails if an optional backend is inlined eagerly.
+The Redis backend uses Bun's native client: Redis TTLs, tags as sorted sets scored by expiry (Lua
+scripts keep them exact, drop expired members on each write and expire them with their last
+entry), prefix invalidation with `SCAN` (never `KEYS`), a 2-second bound on each command, and the
+connection closed when the host stops, after its plugins. A `CacheUnavailable` from Redis does not
+mean nothing was written: a command that timed out may still have run. `SCAN MATCH` filters after
+reading, so each prefix invalidation reads every key of the Redis database: give the cache a
+database of its own (`redis://host:6379/2`), or a Redis of its own. It needs a standalone Redis 7+
+or Valkey; Redis Cluster is not supported. For development, `docker compose --profile redis up -d
+redis` starts one on `127.0.0.1:${REDIS_HOST_PORT:-56399}`.
+
+The repository's workspace installs every backend. The API's build leaves the optional ones out of
+its bundle (`--external @neotamia/ntplatform-cache-redis`) and imports the chosen one from
+`node_modules` when it starts. The production image installs only the backends of its
+`CACHE_BACKENDS` build argument, `memory` by default: build it with
+`--build-arg CACHE_BACKENDS=memory,redis` to ship the Redis backend (see
+[Docker deployment](deploy/README.md#production)). With `CACHE_BACKEND=redis` and no Redis backend
+installed, the API stops at startup with the `cache.backend.not_installed` event. A project built on
+the packages that does not want Redis installs only `@neotamia/ntplatform-cache-memory` and deletes
+the `redis` branch of `apps/api/src/cache.ts`: `bun check` and `bun build` resolve every `import()`,
+so the package cannot go while that branch stays. `bun run test:modularity` checks that a project
+built from the npm archives, and the API on `memory` up to serving requests, neither install nor
+load any Redis code, and that the API's bundle inlines no optional backend.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

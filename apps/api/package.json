@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "bun build src/index.ts --outdir dist --target bun && mkdir -p migrations && cp -R ../../packages/database/migrations/. migrations/",
+    "build": "bun build src/index.ts --outdir dist --target bun --external @neotamia/ntplatform-cache-redis && mkdir -p migrations && cp -R ../../packages/database/migrations/. migrations/",
     "dev": "nook-run -- bun --watch src/index.ts",
     "start": "bun dist/index.js",
     "test:coverage": "bun test --coverage tests/unit tests/integration",
