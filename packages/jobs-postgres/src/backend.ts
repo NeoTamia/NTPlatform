@@ -78,8 +78,9 @@ export interface PostgresJobsOptions {
   readonly maxStalls?: number;
   /**
    * How long finished jobs (and their idempotency keys) are kept. One host at a time deletes the
-   * older ones every minute, by batches of finished root jobs: a root's flow goes with it, in the
-   * same statement (`on delete cascade`), however many descendants it has. Defaults to 1 day.
+   * older ones every minute, by batches of finished root jobs whose descendants are all terminal: a
+   * root's flow goes with it, in the same statement (`on delete cascade`), however many descendants
+   * it has. Defaults to 1 day.
    */
   readonly retention?: Duration.Input;
 }
@@ -380,9 +381,9 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
       for (const signal of signals.get(signalKey(plugin, queue)) ?? []) signal.notify();
     };
 
-    // Finished root jobs go after the retention, their children with them (`on delete cascade`), by
-    // batches, so that no statement holds many rows locked; a host that does not get the lock
-    // leaves the round to the one that has it.
+    // Finished root jobs go after the retention once all their descendants are terminal, their
+    // children with them (`on delete cascade`), by batches, so that no statement holds many rows
+    // locked; a host that does not get the lock leaves the round to the one that has it.
     const purgeBatch = () =>
       db.transaction(async tx => {
         const [locked] = await tx.execute<{ locked: boolean }>(
@@ -401,7 +402,19 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
                   and(
                     sql`${jobs.parentId} is null`,
                     inArray(jobs.state, ["completed", "failed"]),
-                    lt(jobs.finishedAt, sql`now() - ${retentionMs}::double precision * interval '1 millisecond'`)
+                    lt(jobs.finishedAt, sql`now() - ${retentionMs}::double precision * interval '1 millisecond'`),
+                    // The root's cascade must not erase a descendant still running or waiting, at any depth.
+                    sql`not exists (
+                      with recursive descendants as (
+                        select child.id, child.state from ${jobs} as child
+                        where child.parent_id = ${jobs.id}
+                        union all
+                        select child.id, child.state from ${jobs} as child
+                        join descendants on child.parent_id = descendants.id
+                      )
+                      select 1 from descendants
+                      where descendants.state in ('waiting', 'active', 'waiting-children')
+                    )`
                   )
                 )
                 .limit(RETENTION_BATCH)

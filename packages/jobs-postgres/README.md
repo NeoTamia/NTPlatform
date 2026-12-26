@@ -16,6 +16,7 @@ Workers take jobs with `FOR UPDATE SKIP LOCKED` and hold them with a renewed lea
 whose lease could not be renewed is interrupted at half of it, one whose lease another host took
 at the next renewal. `LISTEN/NOTIFY` wakes the
 workers of every host when a job becomes ready, and a poll (`pollInterval`, 1 second) covers a
-missed notification. Finished jobs go after `retention` (1 day), by batches, one host at a time.
-`purgePluginJobs(databaseUrl, pluginId)` deletes what an uninstalled plugin left. Peers: `effect`
+missed notification. Finished jobs go after `retention` (1 day), by batches, one host at a time. A
+flow stays until every descendant is terminal. `purgePluginJobs(databaseUrl, pluginId)` deletes what
+an uninstalled plugin left. Peers: `effect`
 and `drizzle-orm`.

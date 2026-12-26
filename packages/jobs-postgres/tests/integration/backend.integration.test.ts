@@ -122,6 +122,75 @@ test("the retention deletes finished jobs by batches, all of them in one round",
   }
 });
 
+test("the retention keeps a flow until every descendant is terminal, then purges it", async () => {
+  const plugin = testPluginId();
+  const insert = async (queue: string, state: string, parentId: number | null, finished: boolean) => {
+    const [row] = await client.unsafe<{ id: number }[]>(
+      `insert into "${JOBS_SCHEMA}".jobs (plugin, queue, state, payload, max_attempts, backoff_type, backoff_ms,
+         max_backoff_ms, parent_id, finished_at)
+       values ($1, $2, $3, '{}'::jsonb, 1, 'fixed', 1, 1, $4,
+         case when $5 then now() - interval '1 hour' else null end)
+       returning id::int`,
+      [plugin, queue, state, parentId, finished]
+    );
+    if (!row) throw new Error("the test job was not inserted");
+    return row.id;
+  };
+  const activeRoot = await insert("active-root", "failed", null, true);
+  const activeParent = await insert("active-parent", "failed", activeRoot, true);
+  const active = await insert("active", "active", activeParent, false);
+  const waitingRoot = await insert("waiting-root", "failed", null, true);
+  const waitingParent = await insert("waiting-parent", "completed", waitingRoot, true);
+  const waiting = await insert("waiting", "waiting", waitingParent, false);
+  const waitingChildrenRoot = await insert("waiting-children-root", "failed", null, true);
+  const waitingChildrenParent = await insert("waiting-children-parent", "completed", waitingChildrenRoot, true);
+  const waitingChildren = await insert("waiting-children", "waiting-children", waitingChildrenParent, false);
+  const unrelated = await insert("unrelated", "completed", null, true);
+  const trees = [
+    [activeRoot, activeParent, active],
+    [waitingRoot, waitingParent, waiting],
+    [waitingChildrenRoot, waitingChildrenParent, waitingChildren],
+  ].flat();
+  const remaining = async () => {
+    const rows = await client.unsafe<{ id: number }[]>(
+      `select id::int as id from "${JOBS_SCHEMA}".jobs where plugin = $1 order by id`,
+      [plugin]
+    );
+    return rows.map(row => row.id);
+  };
+  const retaining = {
+    ...slowPolling,
+    make: (options: Parameters<typeof slowPolling.make>[0]) =>
+      makePostgresJobs({ databaseUrl, ...options, retention: "1 minute" }).pipe(Effect.orDie),
+  };
+
+  const first = await openHost(retaining);
+  try {
+    await eventually(async () => ((await remaining()).includes(unrelated) ? undefined : true), {
+      timeout: 10_000,
+      what: "the unrelated purge",
+    });
+    expect(await remaining()).toEqual(trees);
+  } finally {
+    await first.close();
+  }
+
+  await client.unsafe(
+    `update "${JOBS_SCHEMA}".jobs set state = 'completed', finished_at = now() - interval '1 hour'
+     where id in (${active}, ${waiting}, ${waitingChildren})`
+  );
+  const second = await openHost(retaining);
+  try {
+    await eventually(async () => ((await remaining()).length === 0 ? true : undefined), {
+      timeout: 10_000,
+      what: "the purge after the descendants finished",
+    });
+    expect(await remaining()).toEqual([]);
+  } finally {
+    await second.close();
+  }
+}, 20_000);
+
 test("a rate limit window starts when its jobs do, not when the claim waited for it", async () => {
   const host = await openHost({
     ...slowPolling,
