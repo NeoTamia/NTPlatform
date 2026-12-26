@@ -136,7 +136,7 @@ test("the retention keeps a flow until every descendant is terminal, then purges
     if (!row) throw new Error("the test job was not inserted");
     return row.id;
   };
-  const activeRoot = await insert("active-root", "failed", null, true);
+  const activeRoot = await insert("active-root", "completed", null, true);
   const activeParent = await insert("active-parent", "failed", activeRoot, true);
   const active = await insert("active", "active", activeParent, false);
   const waitingRoot = await insert("waiting-root", "failed", null, true);
@@ -176,7 +176,7 @@ test("the retention keeps a flow until every descendant is terminal, then purges
   }
 
   await client.unsafe(
-    `update "${JOBS_SCHEMA}".jobs set state = 'completed', finished_at = now() - interval '1 hour'
+    `update "${JOBS_SCHEMA}".jobs set state = 'completed', finished_at = now()
      where id in (${active}, ${waiting}, ${waitingChildren})`
   );
   const second = await openHost(retaining);
