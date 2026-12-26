@@ -72,8 +72,9 @@ refused with `503 CLIENT_ADDRESS_UNKNOWN` instead of sharing one counter with ev
 ## Sessions and requests
 
 - Sign-in at `POST /api/auth/sign-in/email`; sign-up stays closed unless `allowSignUp`.
-- The session cookie (`ntplatform.session_token`) is `HttpOnly`, `SameSite=Lax` by default, and
-  `Secure` (with the `__Secure-` prefix) when `baseURL` is `https:`. Every request reads the session
+- The session cookie is `HttpOnly` and `SameSite=Lax` by default. Over `https:` it is
+  `__Host-ntplatform.session_token`: `Secure`, `Path=/` and no `Domain`, so no other subdomain can
+  set or shadow it; over `http:` (localhost only) it is `ntplatform.session_token`. Every request reads the session
   from the database (no cookie cache): a sign-out ends access at once.
 - A request that may change something (any method but `GET`, `HEAD`, `OPTIONS`) only uses the
   cookie when its `Origin` (or `Referer`) is trusted: the base URL or one of `trustedOrigins`.

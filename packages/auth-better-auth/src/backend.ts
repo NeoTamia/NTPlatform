@@ -57,7 +57,7 @@ export interface BetterAuthBackendOptions {
   readonly secret: string;
   /**
    * Public URL of the API, as browsers reach it (`https://api.example.com`). Its origin is trusted,
-   * and an `https:` URL makes every cookie `Secure` (and `__Secure-` prefixed).
+   * and an `https:` URL makes every cookie `Secure`, named `__Host-ntplatform.<name>`.
    */
   readonly baseURL: string;
   /** Origins allowed to use the session cookie: the dashboard's, as `CORS_ORIGINS` lists them. */
@@ -128,6 +128,14 @@ const anonymous: RequestCaller = { ability: createPlatformAbility(), principal: 
 
 export type BetterAuthBackend = Awaited<ReturnType<typeof createBetterAuthBackend>>;
 
+/** Better Auth's cookies, named `__Host-ntplatform.<name>` over HTTPS. */
+const hostOnlyCookies = Object.fromEntries(
+  ["session_token", "session_data", "account_data", "dont_remember", "oauth_state"].map(name => [
+    name,
+    { name: `__Host-ntplatform.${name}` },
+  ])
+);
+
 /** An origin with nothing after it but an optional `/`: no path, query, fragment or credentials. */
 const isBareOrigin = (url: URL): boolean =>
   url.pathname === "/" && url.search === "" && url.hash === "" && url.username === "" && url.password === "";
@@ -180,7 +188,11 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
       disableCSRFCheck: false,
       ipAddress: { ipAddressHeaders: [CLIENT_ADDRESS_HEADER] },
       cookiePrefix: "ntplatform",
-      useSecureCookies: secure,
+      // Over HTTPS, `__Host-` names: the browser keeps such a cookie only when it is Secure, has
+      // `Path=/` and no `Domain`, so no other subdomain can set or shadow the session. Better Auth
+      // would add `__Secure-` itself; the names are given whole instead.
+      useSecureCookies: false,
+      ...(secure ? { cookies: hostOnlyCookies } : {}),
       defaultCookieAttributes: { httpOnly: true, sameSite, secure, path: "/" },
     },
     // Counted per address in the database. Better Auth reads the address from a header only: the

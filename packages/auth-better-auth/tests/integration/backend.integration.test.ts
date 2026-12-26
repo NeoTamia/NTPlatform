@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { PluginManager } from "@neotamia/ntplatform-core";
 import { testDatabaseUrl } from "@neotamia/ntplatform-database/test-support";
-import { createHttpApp, makePluginRoutes } from "@neotamia/ntplatform-http";
+import { RequestAbilities, createHttpApp, makePluginRoutes } from "@neotamia/ntplatform-http";
 import { definePlugin } from "@neotamia/ntplatform-sdk";
 import { defineRoles } from "@neotamia/ntplatform-sdk/abilities";
 import { Http } from "@neotamia/ntplatform-sdk/http";
@@ -173,6 +173,43 @@ describe("Better Auth backend", () => {
     expect(response.headers.get("access-control-allow-origin")).toBe(dashboard);
     expect(response.headers.get("access-control-allow-credentials")).toBe("true");
     expect(response.headers.get("x-request-id")).toBeTruthy();
+  });
+
+  test("over HTTPS, the session cookie is `__Host-`: Secure, Path=/ and no Domain", async () => {
+    const origin = "https://web.ntplatform.test";
+    const secure = createBetterAuthBackend({
+      databaseUrl: testDatabaseUrl(),
+      secret,
+      baseURL: "https://api.ntplatform.test",
+      trustedOrigins: [origin],
+      clientAddress: { trustedProxies: "none" },
+      rateLimit: false,
+    });
+    try {
+      const [route] = secure.routes;
+      if (!route) throw new Error("the backend mounts no route");
+      const signInRequest = new Request("https://api.ntplatform.test/api/auth/sign-in/email", {
+        method: "POST",
+        headers: { origin, "content-type": "application/json" },
+        body: JSON.stringify({ email: "admin@example.test", password: adminPassword }),
+      });
+      const response = await route.handle(signInRequest, { requestId: "request", socketAddress: "127.0.0.1" });
+      expect(response.status).toBe(200);
+      const line = response.headers.getSetCookie().find(each => each.startsWith("__Host-ntplatform.session_token="));
+      expect(line).toBeDefined();
+      expect(line).toContain("Secure");
+      expect(line).toContain("Path=/");
+      expect(line?.toLowerCase()).not.toContain("domain=");
+      const cookie = line?.split(";")[0] ?? "";
+      const caller = await Effect.runPromise(
+        RequestAbilities.use(port =>
+          port.forRequest(new Request("https://api.ntplatform.test/api/v1/me", { headers: { cookie } }))
+        ).pipe(Effect.provide(secure.abilities))
+      );
+      expect(caller.principal).toMatchObject({ email: "admin@example.test" });
+    } finally {
+      await secure.close();
+    }
   });
 
   test("a wrong password is a problem document, and no cookie", async () => {
