@@ -255,6 +255,28 @@ export function jobsContract(target: JobsContractTarget): void {
       expect(third - second).toBeGreaterThanOrEqual(490);
     });
 
+    test("reports a retried job that waits for its backoff as delayed", async () => {
+      const plugin = await host.plugin();
+      let runs = 0;
+      const again = defineJob({
+        name: "again",
+        payload: Empty,
+        attempts: 2,
+        backoff: { type: "fixed", delay: "2 seconds" },
+        handler: () =>
+          Effect.sync(() => ++runs).pipe(
+            Effect.flatMap(run => (run === 1 ? Effect.fail(new SecretFailure({ secret: SECRET })) : Effect.void))
+          ),
+      });
+      await plugin.run(plugin.jobs.work(again));
+      const id = await plugin.run(plugin.jobs.enqueue(again, {}));
+      // Between the two attempts, for the 2 seconds of the backoff.
+      expect((await settled(plugin, again, id, ["delayed"], 5_000)).state).toBe("delayed");
+      expect(runs).toBe(1);
+      expect((await settled(plugin, again, id)).state).toBe("completed");
+      expect(runs).toBe(2);
+    });
+
     test("fails for good after the last attempt, keeping the error's type and never its text", async () => {
       const plugin = await host.plugin();
       let runs = 0;

@@ -122,9 +122,9 @@ export function backoffDelay(backoff: JobSettings["backoff"], failedAttempts: nu
 
 /** Where a job is. */
 export type JobState =
-  /** Ready to run, or retried and waiting for its backoff. */
+  /** Ready to run: its delay or backoff, if any, has elapsed. */
   | "waiting"
-  /** Enqueued with a delay that has not elapsed yet. */
+  /** Not before a time: enqueued with a delay, or retried and waiting for its backoff. */
   | "delayed"
   | "active"
   /** A parent waiting for its children. */
