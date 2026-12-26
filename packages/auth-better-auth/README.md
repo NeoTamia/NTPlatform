@@ -52,6 +52,11 @@ decides who may deny: plugins' roles come first, then the operators' (each by id
 operator's denial overrides a plugin's grant, never the reverse. `platform-admin` grants everything
 whatever else its holder has: no role can restrict it.
 
+A request with a session cookie costs the session lookup and, at most every `rolesCacheSeconds`
+(5 by default), one query for the user's roles: an instance forgets a user's rules as soon as it
+changes one of their roles, and a change made elsewhere (another replica, an operator command)
+shows within that delay.
+
 ## Rate limiting
 
 Better Auth limits its routes per client and path (3 sign-ins every 10 seconds, for instance),

@@ -85,6 +85,12 @@ export interface BetterAuthBackendOptions {
    * On by default. A request whose client address cannot be known is then refused.
    */
   readonly rateLimit?: boolean;
+  /**
+   * How long the rules of a user's roles are kept in memory, in seconds. This instance forgets them
+   * at once when it changes a role; a change made elsewhere (another replica, a CLI run) shows
+   * within this delay. Defaults to 5; 0 reads them on every request.
+   */
+  readonly rolesCacheSeconds?: number;
   /** Connections of the backend's pool. Defaults to 5. */
   readonly maxConnections?: number;
   /** Where Better Auth's own messages go: a level and an event, never their text (it may echo a request). */
@@ -127,6 +133,9 @@ export class AuthAdminError extends Error {
 const anonymous: RequestCaller = { ability: createPlatformAbility(), principal: undefined };
 
 export type BetterAuthBackend = Awaited<ReturnType<typeof createBetterAuthBackend>>;
+
+/** Most users whose role rules are kept in memory at once. */
+const ROLES_CACHE_MAX_ENTRIES = 10_000;
 
 /** Better Auth's routes the backend closes (404): see `disabledPaths` below. */
 export const DISABLED_PATHS = [
@@ -238,8 +247,32 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
     },
   });
 
+  /**
+   * Rules of each user's roles, kept a few seconds: a request with a cookie then costs the session
+   * lookup alone. This instance forgets them whenever it changes a role; another replica's change
+   * shows within `rolesCacheSeconds`.
+   */
+  const rolesCache = new Map<string, { readonly rules: readonly PlatformRule[]; readonly expiresAt: number }>();
+  const rolesTtlMs = Math.max(0, options.rolesCacheSeconds ?? 5) * 1000;
+
   /** Rules of every role `userId` holds. */
   const rulesOf = async (userId: string): Promise<readonly PlatformRule[]> => {
+    const now = Date.now();
+    const cached = rolesCache.get(userId);
+    if (cached && cached.expiresAt > now) return cached.rules;
+    const rules = await rulesFromDatabase(userId);
+    if (rolesTtlMs > 0) {
+      // Bounded: past the limit, the expired entries go, then everything if that was not enough.
+      if (rolesCache.size >= ROLES_CACHE_MAX_ENTRIES) {
+        for (const [key, entry] of rolesCache) if (entry.expiresAt <= now) rolesCache.delete(key);
+        if (rolesCache.size >= ROLES_CACHE_MAX_ENTRIES) rolesCache.clear();
+      }
+      rolesCache.set(userId, { rules, expiresAt: now + rolesTtlMs });
+    }
+    return rules;
+  };
+
+  const rulesFromDatabase = async (userId: string): Promise<readonly PlatformRule[]> => {
     const held = await db
       .select({ id: role.id, rules: role.rules, pluginId: role.pluginId })
       .from(userRole)
@@ -247,8 +280,6 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
       .where(eq(userRole.userId, userId));
     return rulesOfRoles(held);
   };
-  // Filled by a later change; cleared whenever roles change.
-  const rolesCache = new Map<string, unknown>();
 
   const callerOf = async (request: Request): Promise<RequestCaller> => {
     if (!request.headers.has("cookie") || !cookiesUsable(request, trusted)) return anonymous;
@@ -499,12 +530,14 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
       const userId = await userIdOf(email);
       await roleOrFail(roleId);
       await db.insert(userRole).values({ userId, roleId }).onConflictDoNothing();
+      rolesCache.delete(userId);
     },
 
     /** Takes a role away. */
     async revokeRole(email: string, roleId: string): Promise<void> {
       const userId = await userIdOf(email);
       await db.delete(userRole).where(and(eq(userRole.userId, userId), eq(userRole.roleId, roleId)));
+      rolesCache.delete(userId);
     },
 
     /** The ids of the roles a user holds. */
