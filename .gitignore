@@ -5,6 +5,7 @@ node_modules/
 dist/
 coverage/
 playwright-report/
+playwright-report-auth/
 test-results/
 .env
 .env.*
@@ -19,6 +20,7 @@ nook.local.toml
 
 # Migrations copied alongside the bundled API
 /apps/api/migrations/
+/apps/api/auth-migrations/
 
 deploy/secrets/
 deploy/production.env

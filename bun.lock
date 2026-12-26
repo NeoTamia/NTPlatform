@@ -21,6 +21,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@casl/ability": "catalog:",
+        "@neotamia/ntplatform-auth-better-auth": "workspace:*",
         "@neotamia/ntplatform-cache-memory": "workspace:*",
         "@neotamia/ntplatform-cache-redis": "workspace:*",
         "@neotamia/ntplatform-core": "workspace:*",
@@ -46,6 +47,7 @@
       "dependencies": {
         "@casl/ability": "catalog:",
         "@casl/vue": "catalog:",
+        "@neotamia/ntplatform-auth-better-auth": "workspace:*",
         "@neotamia/ntplatform-dashboard": "workspace:*",
         "effect": "catalog:",
         "nuxt": "catalog:",

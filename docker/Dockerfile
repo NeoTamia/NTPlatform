@@ -5,6 +5,7 @@ COPY package.json bun.lock bunfig.toml ./
 COPY apps/api/package.json ./apps/api/
 COPY apps/web/package.json ./apps/web/
 COPY packages/api-client/package.json ./packages/api-client/
+COPY packages/auth-better-auth/package.json ./packages/auth-better-auth/
 COPY packages/cache-memory/package.json ./packages/cache-memory/
 COPY packages/cache-redis/package.json ./packages/cache-redis/
 COPY packages/config/package.json ./packages/config/
@@ -79,6 +80,8 @@ RUN set -eu; \
 FROM runtime AS api
 COPY --from=api-build --chown=bun:bun /app/apps/api/dist ./dist
 COPY --from=api-build --chown=bun:bun /app/packages/database/migrations ./migrations
+# Read only when AUTH_BACKEND=better-auth, next to the bundle as its chunk expects them.
+COPY --from=api-build --chown=bun:bun /app/packages/auth-better-auth/auth-migrations ./auth-migrations
 # The workspace packages the plugins and the chosen backends link to, and the store their links
 # point to. Owned by root: the API reads this code and never writes it.
 COPY --from=api-plugins /app/node_modules ./node_modules
@@ -92,6 +95,9 @@ EXPOSE 8080
 CMD ["bun", "dist/index.js"]
 
 FROM workspace AS web-build
+# The API's authentication backend, which decides the dashboard's sign-in: `token` or `better-auth`.
+ARG AUTH_BACKEND=token
+ENV AUTH_BACKEND=${AUTH_BACKEND}
 # Generates the dashboard layer's .nuxt/tsconfig.json, which Vite reads for the layer's files.
 RUN bun --filter @neotamia/ntplatform-dashboard build
 WORKDIR /app/apps/web

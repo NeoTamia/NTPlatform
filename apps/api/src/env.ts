@@ -37,6 +37,23 @@ export type JobsEnv =
   /** On BullMQ: `REDIS_URL`, the keys under `JOBS_REDIS_PREFIX`. */
   | { readonly backend: "bullmq"; readonly redisUrl: string; readonly prefix: string };
 
+/**
+ * Who may call the API. `token`: the bearer of `ADMIN_TOKEN` may do anything, nobody else anything.
+ * `better-auth`: accounts, cookie sessions and roles (`@neotamia/ntplatform-auth-better-auth`),
+ * loaded only when chosen.
+ */
+export type AuthEnv =
+  | { backend: "token" }
+  | {
+      backend: "better-auth";
+      /** Signs the cookies: at least 32 characters, the same on every instance. */
+      secret: string;
+      /** Public origin of the API, as browsers reach it. */
+      url: string;
+      /** Whether anyone may create an account. */
+      allowSignUp: boolean;
+    };
+
 export interface ApiEnv {
   host: string;
   port: number;
@@ -44,6 +61,7 @@ export interface ApiEnv {
   databaseUrl: string;
   /** Bearer token that grants every permission. Without it, the admin API denies every request. */
   adminToken: string | undefined;
+  auth: AuthEnv;
   plugins: PluginsEnv;
   cache: CacheEnv;
   jobs: JobsEnv;
@@ -85,6 +103,30 @@ function flag(name: string, fallback: boolean): boolean {
   if (["true", "1", "yes"].includes(value)) return true;
   if (["false", "0", "no"].includes(value)) return false;
   throw new Error(`${name} must be true or false`);
+}
+
+/** Hosts on which a plain `http:` API is only reachable from the machine itself. */
+const isLocalHost = (hostname: string) =>
+  ["localhost", "127.0.0.1", "[::1]"].includes(hostname) || hostname.endsWith(".localhost");
+
+async function loadAuthEnv(): Promise<AuthEnv> {
+  const backend = process.env.AUTH_BACKEND?.trim() || "token";
+  if (backend === "token") return { backend };
+  if (backend !== "better-auth") throw new Error("AUTH_BACKEND must be token or better-auth");
+  const secret = await readSecret("BETTER_AUTH_SECRET");
+  if (!secret || secret.length < 32) {
+    throw new Error("BETTER_AUTH_SECRET (or BETTER_AUTH_SECRET_FILE) of at least 32 characters is required");
+  }
+  const url = process.env.BETTER_AUTH_URL?.trim() ?? "";
+  const parsed = URL.parse(url);
+  if (!parsed || !["http:", "https:"].includes(parsed.protocol) || parsed.origin !== url.replace(/\/+$/, "")) {
+    throw new Error("BETTER_AUTH_URL must be the API's public origin, without a path");
+  }
+  // Cookies of a session over plain HTTP are readable on the way: only on the machine itself.
+  if (parsed.protocol === "http:" && !isLocalHost(parsed.hostname)) {
+    throw new Error("BETTER_AUTH_URL must use https outside localhost");
+  }
+  return { backend, secret, url: parsed.origin, allowSignUp: flag("AUTH_SIGN_UP", false) };
 }
 
 /**
@@ -205,6 +247,7 @@ export async function loadApiEnv(): Promise<ApiEnv> {
     corsOrigins,
     databaseUrl,
     adminToken,
+    auth: await loadAuthEnv(),
     plugins: loadPluginsEnv(),
     cache: await loadCacheEnv(),
     jobs: await loadJobsEnv(),

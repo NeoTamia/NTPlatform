@@ -9,11 +9,12 @@
     "start": "bun --bun .output/server/index.mjs",
     "test:coverage": "vitest run --coverage",
     "test:unit": "vitest run",
-    "typecheck": "bun --bun nuxt prepare && bun check --runExternalCode"
+    "typecheck": "bun --bun nuxt prepare && bun check --runExternalCode && AUTH_BACKEND=better-auth bun --bun nuxt prepare && bun check --runExternalCode"
   },
   "dependencies": {
     "@casl/ability": "catalog:",
     "@casl/vue": "catalog:",
+    "@neotamia/ntplatform-auth-better-auth": "workspace:*",
     "@neotamia/ntplatform-dashboard": "workspace:*",
     "effect": "catalog:",
     "nuxt": "catalog:",
