@@ -42,7 +42,10 @@ bundles its code leaves the package out of the bundle (`--external`), as `apps/a
   the first one to declare it is recorded in `ntplatform_auth.plugin_subject`, and the host's
   plugin manager refuses any other plugin that claims it (`subjectOwner`), whichever loads first and
   on every replica. When two plugins claim a subject nobody recorded yet, the second is refused
-  and the subject is contested: neither plugin's roles may grant it until an operator removes one.
+  and the subject is contested: neither plugin's roles may grant it while the refused plugin's
+  package stays as it was. Once it is removed or no longer claims the subject (or the first one
+  goes), the survivor owns the subject at the next sync. A claimant refused because a record names
+  the owner changes nothing for that owner.
   Plugin packages are discovered in code point order, not the filesystem's.
 - `syncPluginRoles(manager.declarations)` stores them as `<plugin id>:<role id>`, from the plugin's
   code at every start and every change: the plugin owns its roles. A stored plugin role that no

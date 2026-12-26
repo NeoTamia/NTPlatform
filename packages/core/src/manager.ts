@@ -291,10 +291,15 @@ export interface PluginManagerShape {
    */
   readonly declarations: Effect.Effect<ReadonlyMap<string, PluginDeclaration>>;
   /**
-   * Subjects two plugins claimed with no owner on record: the second one was refused, and neither
-   * should be trusted with the subject until an operator removes one of them.
+   * Subjects a registered plugin owns with no owner on record while another plugin, refused for
+   * it, still claims them: neither should be trusted with the subject until one of them goes. A
+   * claim ends when its plugin registers, tries again without it, or is withdrawn (its package
+   * went away: see `withdrawClaims`); a subject also stops being contested once a record names its
+   * owner, or once no registered plugin owns it.
    */
   readonly contestedSubjects: Effect.Effect<ReadonlySet<string>>;
+  /** Forgets what a plugin that could not register claimed: its package was removed or fixed. */
+  readonly withdrawClaims: (id: string) => Effect.Effect<void>;
   /**
    * The plugin's status. Its `failure` is the manager's own object, returned as is until the
    * plugin changes state, and each failure is a new one: a caller tells one failure from the next
@@ -464,8 +469,11 @@ export const makePluginManager = <HostServices = never>(
     const entries = new Map<string, Entry>();
     /** Tells the host that what plugins declare may have changed (see `onRegistryChange`). */
     const registryChanged = Effect.sync(() => options.onRegistryChange?.());
-    /** Subjects a second plugin claimed while no record named an owner (see `contestedSubjects`). */
-    const contested = new Set<string>();
+    /** What each plugin refused for a subject claimed, by plugin id (see `contestedSubjects`). */
+    const claims = new Map<string, Set<string>>();
+    /** Whether a registered plugin owns `subject`. */
+    const ownedByRegistered = (subject: string) =>
+      [...entries.values()].some(entry => entry.definition.subjects?.includes(subject));
     const cleanups = new Set<Cleanup>();
     const lock = yield* Semaphore.make(1);
     const enableTimeout = Duration.fromInputUnsafe(options.enableTimeout ?? "10 seconds");
@@ -1044,7 +1052,9 @@ export const makePluginManager = <HostServices = never>(
         const authorization = pluginAuthorizationProblem(id, definition.subjects, definition.roles);
         if (authorization !== undefined) return yield* invalid(authorization);
         // A subject has one owner: otherwise one plugin's roles would grant the other's data. The
-        // host's records decide first, so that the order plugins register in never does.
+        // host's records decide first, so that the order plugins register in never does. Each
+        // attempt states its claims anew: an earlier refusal of this plugin no longer counts.
+        claims.delete(id);
         for (const subject of definition.subjects ?? []) {
           const recorded = options.subjectOwner?.(subject);
           if (recorded !== undefined && recorded !== id) {
@@ -1055,7 +1065,7 @@ export const makePluginManager = <HostServices = never>(
             entry => entry !== replacing && entry.definition.id !== id && entry.definition.subjects?.includes(subject)
           );
           if (owner) {
-            if (recorded === undefined) contested.add(subject);
+            if (recorded === undefined) claims.set(id, new Set([subject]));
             logger(id).warn("plugin refused: its subject belongs to another plugin", {
               subject,
               owner: owner.definition.id,
@@ -1098,7 +1108,17 @@ export const makePluginManager = <HostServices = never>(
 
     return {
       list: Effect.sync(() => [...entries.values()].map(toStatus)),
-      contestedSubjects: Effect.sync(() => new Set(contested)),
+      contestedSubjects: Effect.sync(() => {
+        const subjects = [...claims]
+          .filter(([claimant]) => !entries.has(claimant))
+          .flatMap(([, claimed]) => Array.from(claimed))
+          .filter(subject => ownedByRegistered(subject) && options.subjectOwner?.(subject) === undefined);
+        return new Set(subjects);
+      }),
+      withdrawClaims: id =>
+        Effect.sync(() => {
+          if (claims.delete(id)) options.onRegistryChange?.();
+        }),
       declarations: Effect.sync(
         () =>
           new Map(

@@ -1167,12 +1167,28 @@ describe("authorization declarations", () => {
     expect(changes).toBe(3);
   });
 
-  test("a subject two plugins claim with no record is contested", async () => {
-    const { run } = await managerWith([definePlugin({ id: "notes", name: "Notes", subjects: ["Note"] })]);
-    await run(manager =>
-      Effect.flip(manager.register(definePlugin({ id: "thief", name: "Thief", subjects: ["Note"] })))
-    );
-    expect([...(await run(manager => manager.contestedSubjects))]).toEqual(["Note"]);
+  test("a subject two plugins claim with no record is contested until one of them goes", async () => {
+    const notes = definePlugin({ id: "notes", name: "Notes", subjects: ["Note"] });
+    const thief = definePlugin({ id: "thief", name: "Thief", subjects: ["Note"] });
+    const { run } = await managerWith([notes]);
+    const contested = () => run(manager => manager.contestedSubjects).then(set => [...set]);
+    await run(manager => Effect.flip(manager.register(thief)));
+    expect(await contested()).toEqual(["Note"]);
+    // The claimant tries again without the subject: its old claim is over.
+    await run(manager => manager.register(definePlugin({ id: "thief", name: "Thief" })));
+    expect(await contested()).toEqual([]);
+    await run(manager => manager.unregister("thief"));
+    // Refused again, then withdrawn (its package went away).
+    await run(manager => Effect.flip(manager.register(thief)));
+    expect(await contested()).toEqual(["Note"]);
+    await run(manager => manager.withdrawClaims("thief"));
+    expect(await contested()).toEqual([]);
+    // Refused again, then the owner goes: nobody owns the subject, nothing is contested.
+    await run(manager => Effect.flip(manager.register(thief)));
+    await run(manager => manager.unregister("notes"));
+    expect(await contested()).toEqual([]);
+    // The survivor registers now.
+    expect((await run(manager => manager.register(thief))).state).toBe("registered");
   });
 
   test("let a new version of a plugin keep its own subjects", async () => {

@@ -497,7 +497,10 @@ describe("authentication backend", () => {
     );
     expect((await request("/api/v1/plugins", { headers: admin })).status).toBe(200);
     await eventually(async () => synced.some(set => set.has("Draft")));
-    expect(synced.map(set => Array.from(set))).toEqual([[], ["Draft"]]);
+    // The claimant's package went away: the subject is the owner's alone again.
+    await host?.runtime.runPromise(PluginManager.use(manager => manager.withdrawClaims("copy")));
+    await eventually(async () => synced.at(-1)?.size === 0);
+    expect(synced.map(set => Array.from(set))).toEqual([[], ["Draft"], []]);
   });
 
   test("stores the roles of a plugin registered while the host runs, at once", async () => {

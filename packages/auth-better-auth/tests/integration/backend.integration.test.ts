@@ -315,9 +315,19 @@ describe("Better Auth backend", () => {
       subjects: ["Note"],
       roles: [{ id: "steal", name: "Steal", rules: [{ action: "manage", subject: "Note" }] }],
     };
-    const stolen = await backend.syncPluginRoles(new Map([...declared, ["thief", thief]]));
+    // A holder of `notes:reader`, to check that the refused claimant changes nothing for them.
+    await backend.createUser({ email: "holder@example.test", name: "Holder", password });
+    await backend.grantRole("holder@example.test", "notes:reader");
+    const holder = await signIn("holder@example.test", password);
+    const rulesBefore = await (await request("/api/v1/me", asUser(holder))).json();
+    // Refused, even reported as contested: the record names `notes`, whose role and rights stay.
+    const stolen = await backend.syncPluginRoles(new Map([...declared, ["thief", thief]]), new Set(["Note"]));
     expect(stolen.refused).toContainEqual({ id: "thief:steal", reason: '"Note" belongs to "notes"' });
     expect(stolen.created).not.toContain("thief:steal");
+    expect(stolen.updated).toEqual([]);
+    expect(stolen.retired).toEqual([]);
+    expect(await (await request("/api/v1/me", asUser(holder))).json()).toEqual(rulesBefore);
+    expect(rulesBefore).toMatchObject({ rules: [{ action: "read", subject: "Note" }] });
     // Two plugins claimed `Draft` and nothing records an owner: neither may grant it.
     const drafts = {
       subjects: ["Draft"],
@@ -326,6 +336,10 @@ describe("Better Auth backend", () => {
     const contested = await backend.syncPluginRoles(new Map([...declared, ["drafts", drafts]]), new Set(["Draft"]));
     expect(contested.refused).toContainEqual({ id: "drafts:writer", reason: '"Draft" is claimed by several plugins' });
     expect(backend.subjectOwnerOf("Draft")).toBeUndefined();
+    // The other claimant gone, the survivor owns `Draft` and its role is stored.
+    const survivor = await backend.syncPluginRoles(new Map([...declared, ["drafts", drafts]]), new Set());
+    expect(survivor.created).toContain("drafts:writer");
+    expect(backend.subjectOwnerOf("Draft")).toBe("drafts");
     await backend.syncPluginRoles(declared);
   });
 
