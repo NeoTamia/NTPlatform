@@ -4,5 +4,7 @@ export default defineAppConfig({
   },
   ntplatform: {
     title: "NTPlatform",
+    // The playground's admin token; an authentication layer switches it to `session`.
+    auth: "token",
   },
 });
