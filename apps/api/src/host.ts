@@ -21,6 +21,7 @@ import type { PluginDefinition } from "@neotamia/ntplatform-sdk";
 import { Cache, CacheStore, makeCache } from "@neotamia/ntplatform-sdk/cache";
 import { PluginDatabase, type PluginDatabaseShape } from "@neotamia/ntplatform-sdk/database";
 import { Http } from "@neotamia/ntplatform-sdk/http";
+import { Jobs, type JobsBackend } from "@neotamia/ntplatform-sdk/jobs";
 import { Context, Duration, Effect, Exit, Layer, ManagedRuntime, Option, Scope } from "effect";
 
 /** Where plugin packages are discovered at boot (see `PluginLoaderOptions`), and whether to watch. */
@@ -47,6 +48,12 @@ export interface HostOptions {
    * start and released after they stop. Without it, a plugin that requires `Cache` waits.
    */
   readonly cache?: Layer.Layer<CacheStore, unknown>;
+  /**
+   * Opens the jobs backend plugins may require (`Jobs`), see `loadJobsBackend`. It opens before
+   * the plugins start and closes after they all stopped. Without it, a plugin that requires `Jobs`
+   * waits for it.
+   */
+  readonly jobs?: Effect.Effect<JobsBackend, never, Scope.Scope>;
   /**
    * How often the plugins whose failure may pass (`locked`, `pending`, `interrupted`) are retried,
    * and how old such a failure must be. Defaults to 30 seconds.
@@ -109,7 +116,13 @@ export async function createHost(options: HostOptions) {
   };
   const routes = makePluginRoutes(options.drainTimeout === undefined ? {} : { drainTimeout: options.drainTimeout });
   const http = Context.make(Http, routes.http);
-  const services = options.database ? Context.add(http, PluginDatabase, options.database) : http;
+  const withDatabase = options.database ? Context.add(http, PluginDatabase, options.database) : http;
+  // The jobs backend outlives the plugins: their workers give their jobs back through it when they
+  // stop.
+  const jobsScope = Effect.runSync(Scope.make());
+  const closeJobs = () => Effect.runPromise(Scope.close(jobsScope, Exit.void));
+  const jobs = options.jobs ? await Effect.runPromise(Scope.provide(options.jobs, jobsScope)) : undefined;
+  const services = jobs ? Context.add(withDatabase, Jobs, jobs.jobs) : withDatabase;
   // The backend is provided below the manager: it is built first and released last, once every
   // plugin stopped. A backend that cannot start (Redis unreachable) fails the host's startup.
   const managerLayer = Layer.unwrap(
@@ -163,6 +176,7 @@ export async function createHost(options: HostOptions) {
     )
     .catch(async (error: unknown) => {
       await runtime.dispose();
+      await closeJobs();
       throw error;
     });
   const loader = await runtime.runPromise(PluginLoader);
@@ -190,19 +204,24 @@ export async function createHost(options: HostOptions) {
     /**
      * Stops the host within `shutdownTimeout`, plus a second for the listener. First the manager
      * halts: the operation that runs stops waiting (an admin's enable answers), the migrations
-     * that run are cancelled and rolled back, and no plugin starts any more. Then the watcher and
+     * that run are cancelled and rolled back, and no plugin starts any more; the jobs backend
+     * halts too, its workers taking no new job (stopping a plugin gives its running jobs a grace
+     * period, then gives them back to their queue). Then the watcher and
      * the retries stop (waiting at most `stopTimeout` for an operation of the loader that runs),
      * then the listener and every plugin together, then the runtime. The listener waits for open
      * connections, and only stopping the plugins ends their requests and cuts their streams: one
      * after the other, an open SSE stream would hold the listener until the shutdown deadline.
      * Connections still open a second after the plugins stopped are cut. The runtime goes last:
      * disposing it interrupts the request fibers, which would answer 500. It closes the loader
-     * (which unregisters its plugins and releases their modules), then the manager. A release
+     * (which unregisters its plugins and releases their modules), then the manager, and the jobs
+     * backend closes last. A release
      * still running past the budget is a detached fiber that the dispose does not wait for: the
      * process exit that follows `stop` cuts it.
      */
     async stop(): Promise<void> {
       await runtime.runPromise(PluginManager.use(manager => manager.halt));
+      // Workers take no new job from now on; the running ones go on until their plugin stops.
+      if (jobs) await Effect.runPromise(jobs.halt);
       const stopped = await Promise.race([
         Effect.runPromise(Scope.close(background, Exit.void)).then(() => true),
         Bun.sleep(Duration.toMillis(stopTimeout)).then(() => false),
@@ -216,6 +235,7 @@ export async function createHost(options: HostOptions) {
         await app.stop(true);
       }
       await runtime.dispose();
+      await closeJobs();
     },
   };
 }
