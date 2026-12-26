@@ -107,6 +107,17 @@ export const rateLimit = authSchema.table("rate_limit", {
 });
 
 /**
+ * Attempts per account (an email's sign-ins, a user's password changes) in a fixed window, next to
+ * Better Auth's counters per address. A table of its own: Better Auth prunes its rows after its
+ * longest window (a minute), shorter than these.
+ */
+export const accountLimit = authSchema.table("account_limit", {
+  key: text("key").primaryKey(),
+  count: integer("count").notNull(),
+  windowStart: timestamp("window_start", { withTimezone: true }).notNull(),
+});
+
+/**
  * A role: rules that grant (or deny) actions on the platform's subjects. A role a plugin declares
  * is stored as `<plugin id>:<role id>`, with `pluginId` set, and its plugin's code owns it: each
  * sync writes its name, description and rules again, and empties the rules of one no plugin

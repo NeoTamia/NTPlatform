@@ -2,7 +2,7 @@
   "type": "base",
   "version": "10",
   "dialect": "postgres",
-  "id": "07cc25db-0d66-4aad-b4f5-145ba3425f78",
+  "id": "6dd187e9-70d8-4801-be3c-40fc5ceb7134",
   "prevIds": [
     "00000000-0000-0000-0000-000000000000"
   ],
@@ -33,6 +33,25 @@
         "n|rel|ntplatform_auth.account",
         "n|type|ntplatform_auth.account",
         "n|rel|ntplatform_auth.account_pkey"
+      ],
+      "reads": [
+        "n|sch|ntplatform_auth"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "ntplatform_auth",
+        "account_limit"
+      ],
+      "writes": [
+        "s|tbl|ntplatform_auth.account_limit",
+        "n|tbl|ntplatform_auth.account_limit",
+        "e|tbl|ntplatform_auth.account_limit",
+        "n|rel|ntplatform_auth.account_limit",
+        "n|type|ntplatform_auth.account_limit",
+        "n|rel|ntplatform_auth.account_limit_pkey"
       ],
       "reads": [
         "n|sch|ntplatform_auth"
@@ -360,6 +379,12 @@
     },
     {
       "schema": "ntplatform_auth",
+      "name": "account_limit",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "ntplatform_auth",
       "name": "plugin_subject",
       "isRlsEnabled": false,
       "entityType": "tables"
@@ -565,6 +590,45 @@
       "notNull": true,
       "dimensions": 0,
       "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "ntplatform_auth",
+      "table": "account_limit",
+      "name": "key",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "ntplatform_auth",
+      "table": "account_limit",
+      "name": "count",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "ntplatform_auth",
+      "table": "account_limit",
+      "name": "window_start",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
       "generated": null,
       "identity": null,
       "entityType": "columns"
@@ -1267,6 +1331,16 @@
       "name": "account_pkey",
       "columns": [
         "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "ntplatform_auth",
+      "table": "account_limit",
+      "name": "account_limit_pkey",
+      "columns": [
+        "key"
       ],
       "nameExplicit": false,
       "entityType": "pks"

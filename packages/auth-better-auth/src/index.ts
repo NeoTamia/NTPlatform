@@ -25,6 +25,7 @@ export {
   type RoleSync,
   type StoredRole,
 } from "./backend";
+export { PASSWORD_CHANGE_PER_ACCOUNT, SIGN_IN_PER_ACCOUNT, accountLimiter, type AccountRule } from "./account-limit";
 export {
   CLIENT_ADDRESS_HEADER,
   resolveClientAddress,

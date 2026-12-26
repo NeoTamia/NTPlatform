@@ -79,6 +79,12 @@ request:
 A request whose address cannot be known (no listener, or a chain that is not made of addresses) is
 refused with `503 CLIENT_ADDRESS_UNKNOWN` instead of sharing one counter with everybody.
 
+On top of the limits per address, each account has its own (`ntplatform_auth.account_limit`): 10
+sign-ins with one email and 5 password changes of one user every 15 minutes, whatever addresses
+they come from (`429 TOO_MANY_REQUESTS`, logged `auth.rate_limit.account`). A success clears the
+account's count. A stranger can therefore lock an account out for 15 minutes by failing on purpose:
+that is the price of stopping a guesser spread over many addresses.
+
 ## Sessions and requests
 
 - Sign-in at `POST /api/auth/sign-in/email`; sign-up stays closed unless `allowSignUp`.

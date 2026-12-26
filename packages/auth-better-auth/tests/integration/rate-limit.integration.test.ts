@@ -124,6 +124,54 @@ describe.skipIf(!production)("rate limiting, under NODE_ENV=production", () => {
     expect(statuses).toEqual([400, 400, 400, 429]);
   });
 
+  test("sign-ins spread over many addresses are still limited per account, and a success clears the count", async () => {
+    await direct.createUser({ email: "spread@example.test", name: "Spread", password: admin.password });
+    const signInAs = (socketAddress: string, password: string) =>
+      direct.routes[0]!.handle(
+        new Request(`${api}/api/auth/sign-in/email`, {
+          method: "POST",
+          headers: { origin: api, "content-type": "application/json" },
+          body: JSON.stringify({ email: "Spread@Example.test", password }),
+        }),
+        { requestId: "request", socketAddress }
+      );
+    // Nine failures from nine addresses, then a success: the count starts again.
+    const failures = await attempts(9, index => signInAs(`192.0.2.${index + 10}`, "not-the-password"));
+    expect(failures).toEqual(Array.from({ length: 9 }, () => 401));
+    expect((await signInAs("192.0.2.30", admin.password)).status).toBe(200);
+    // Ten more failures pass the account's limit only on the eleventh attempt.
+    const again = await attempts(11, index => signInAs(`192.0.2.${index + 40}`, "not-the-password"));
+    expect(again).toEqual([...Array.from({ length: 10 }, () => 401), 429]);
+    // Locked for the window, even with the right password from yet another address.
+    expect((await signInAs("192.0.2.99", admin.password)).status).toBe(429);
+  });
+
+  test("password changes are limited per user too, whatever the address", async () => {
+    await direct.createUser({ email: "changer@example.test", name: "Changer", password: admin.password });
+    const [route] = direct.routes;
+    if (!route) throw new Error("the backend mounts no route");
+    const signedIn = await route.handle(
+      new Request(`${api}/api/auth/sign-in/email`, {
+        method: "POST",
+        headers: { origin: api, "content-type": "application/json" },
+        body: JSON.stringify({ email: "changer@example.test", password: admin.password }),
+      }),
+      { requestId: "request", socketAddress: "198.51.100.120" }
+    );
+    const cookie = (signedIn.headers.getSetCookie()[0] ?? "").split(";")[0] ?? "";
+    const statuses = await attempts(6, index =>
+      route.handle(
+        new Request(`${api}/api/auth/change-password`, {
+          method: "POST",
+          headers: { cookie, origin: api, "content-type": "application/json" },
+          body: JSON.stringify({ currentPassword: "not-the-password", newPassword: "another-long-password" }),
+        }),
+        { requestId: "request", socketAddress: `198.51.100.${130 + index}` }
+      )
+    );
+    expect(statuses).toEqual([400, 400, 400, 400, 400, 429]);
+  });
+
   test("a request whose client address cannot be known is refused, never counted with others", async () => {
     const unknown = await signIn(direct, undefined, admin.password);
     expect(unknown).toEqual({

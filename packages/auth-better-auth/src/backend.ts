@@ -37,6 +37,7 @@ import {
   rulesProblem,
   type PluginDeclaration,
 } from "./roles";
+import { PASSWORD_CHANGE_PER_ACCOUNT, SIGN_IN_PER_ACCOUNT, accountLimiter, type AccountRule } from "./account-limit";
 import { logEventOf } from "./log-events";
 import { account, betterAuthTables, pluginSubject, role, session, user, userRole } from "./schema";
 
@@ -332,6 +333,32 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
   const rolesCache = new Map<string, { readonly rules: readonly PlatformRule[]; readonly expiresAt: number }>();
   const rolesTtlMs = Math.max(0, options.rolesCacheSeconds ?? 5) * 1000;
 
+  const limiter = accountLimiter(db);
+
+  /** Which account a request tries, and its limit: an email's sign-in, a user's password change. */
+  const accountKeyOf = async (request: Request): Promise<{ key: string; rule: AccountRule } | undefined> => {
+    if (request.method !== "POST") return undefined;
+    const path = new URL(request.url).pathname;
+    if (path === `${AUTH_BASE_PATH}/sign-in/email`) {
+      const body: unknown = await request
+        .clone()
+        .json()
+        .catch(() => undefined);
+      const email = typeof body === "object" && body !== null ? (body as { email?: unknown }).email : undefined;
+      return typeof email === "string" && email.trim() !== ""
+        ? { key: `sign-in:${email.trim().toLowerCase()}`, rule: SIGN_IN_PER_ACCOUNT }
+        : undefined;
+    }
+    if (path === `${AUTH_BASE_PATH}/change-password`) {
+      const found = await auth.api.getSession({
+        headers: request.headers,
+        query: { disableRefresh: true, disableCookieCache: true },
+      });
+      return found ? { key: `change-password:${found.user.id}`, rule: PASSWORD_CHANGE_PER_ACCOUNT } : undefined;
+    }
+    return undefined;
+  };
+
   /** Rules of every role `userId` holds. */
   const rulesOf = async (userId: string): Promise<readonly PlatformRule[]> => {
     const now = Date.now();
@@ -500,7 +527,16 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
           const headers = new Headers(request.headers);
           headers.delete(CLIENT_ADDRESS_HEADER);
           if (address !== undefined) headers.set(CLIENT_ADDRESS_HEADER, address);
-          return withProblemErrors(await auth.handler(new Request(request, { headers })), requestId);
+          const forwarded = new Request(request, { headers });
+          // Per account too, when limits apply: a success clears the account's count.
+          const attempt = rateLimited ? await accountKeyOf(forwarded) : undefined;
+          if (attempt && !(await limiter.consume(attempt.key, attempt.rule))) {
+            log("warn", "auth.rate_limit.account");
+            return problemResponse(429, "TOO_MANY_REQUESTS", requestId);
+          }
+          const response = await auth.handler(forwarded);
+          if (attempt && response.ok) await limiter.reset(attempt.key);
+          return withProblemErrors(response, requestId);
         },
       },
     ] satisfies readonly HostRoute[],

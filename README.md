@@ -324,8 +324,8 @@ once with the event `auth.backend.not_installed`. `bun run test:modularity` chec
 its sources and its bundle) and an npm project built from the archives without the package neither
 install nor load Better Auth, and that the bundle inlines none of it. It needs `BETTER_AUTH_SECRET` (at least 32 characters, or
 `BETTER_AUTH_SECRET_FILE`) and `BETTER_AUTH_URL`, the API's public origin (`https:` outside
-`localhost`). Sign-ins are rate limited per client address (`AUTH_RATE_LIMIT`, on in production),
-counted in the database so replicas share the counters. Production requires `AUTH_TRUSTED_PROXIES`:
+`localhost`). Sign-ins are rate limited per client address and per account (`AUTH_RATE_LIMIT`, on in
+production), counted in the database so replicas share the counters. Production requires `AUTH_TRUSTED_PROXIES`:
 `none` when clients reach the API directly, else the addresses or CIDR ranges of the reverse
 proxies in front of it (their `AUTH_CLIENT_IP_HEADER`, `x-forwarded-for` by default, is read from
 the right); a request whose client address cannot be known is refused. Its tables live in the
