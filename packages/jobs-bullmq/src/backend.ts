@@ -177,11 +177,8 @@ export const makeBullmqJobs = (options: BullmqJobsOptions): Effect.Effect<JobsBa
         Effect.gen(function* () {
           if (enqueueOptions.children !== undefined) {
             const flow = yield* encodeFlow(job, payload, enqueueOptions);
-            if (flow.key !== undefined) {
-              // A flow enqueued again adds nothing: its parent, found by its key, keeps its children.
-              const existing = yield* query("enqueue", () => Job.fromId(queueOf(job.name), keyId(flow.key ?? "")));
-              if (existing?.id !== undefined) return existing.id;
-            }
+            // A flow enqueued again adds nothing: BullMQ keeps the parent and the children it finds by
+            // their ids, which the parent's key and its derived keys make.
             const added = yield* query("enqueue", () => flowProducer().add(flowJob(flow, undefined)));
             return added.job.id ?? "";
           }

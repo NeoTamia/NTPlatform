@@ -413,15 +413,23 @@ export function jobsContract(target: JobsContractTarget): void {
     test("adds a flow once per idempotency key on its parent", async () => {
       const plugin = await host.plugin();
       let leaves = 0;
+      const seenByRoot: number[] = [];
       const leaf = defineJob({ name: "leaf", payload: Item, handler: () => Effect.sync(() => leaves++) });
-      const root = defineJob({ name: "root", payload: Empty, handler: () => Effect.void });
+      const root = defineJob({
+        name: "root",
+        payload: Empty,
+        handler: () => Effect.sync(() => seenByRoot.push(leaves)),
+      });
       const flow = { key: "batch-1", children: [child(leaf, { n: 1 }), child(leaf, { n: 2 })] };
       const first = await plugin.run(plugin.jobs.enqueue(root, {}, flow));
       const second = await plugin.run(plugin.jobs.enqueue(root, {}, flow));
       expect(second).toBe(first);
       await plugin.run(plugin.jobs.work(leaf, root));
       await settled(plugin, root, first);
+      await Bun.sleep(200);
+      // The second enqueue touched neither the children nor the parent's wait for them.
       expect(leaves).toBe(2);
+      expect(seenByRoot).toEqual([2]);
     });
 
     test("fails a flow's parent when a child fails for good, unless told to ignore it", async () => {
