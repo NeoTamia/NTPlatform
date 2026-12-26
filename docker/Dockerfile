@@ -5,6 +5,7 @@ COPY package.json bun.lock bunfig.toml ./
 COPY apps/api/package.json ./apps/api/
 COPY apps/web/package.json ./apps/web/
 COPY packages/api-client/package.json ./packages/api-client/
+COPY packages/auth-better-auth/package.json ./packages/auth-better-auth/
 COPY packages/config/package.json ./packages/config/
 COPY packages/core/package.json ./packages/core/
 COPY packages/dashboard/package.json ./packages/dashboard/
@@ -30,12 +31,30 @@ FROM workspace AS api-build
 RUN bun --filter @neotamia/ntplatform-api build
 
 # The plugins the image ships, with their production dependencies only. The bundled API does not
-# contain them: the loader imports them from PLUGINS_DIR at runtime. What only type checking reads
-# goes: declaration files, source maps, Effect's TypeScript sources, and TypeScript itself (a peer
-# of Elysia that nothing imports at runtime).
+# contain them: the loader imports them from PLUGINS_DIR at runtime. Nor does it contain the
+# optional authentication backends: AUTH_BACKENDS lists the ones the image installs (`token` alone
+# by default, which needs nothing), and the API imports the one AUTH_BACKEND chooses from
+# node_modules, where the link below puts it; it finds its migrations next to its own code. A
+# backend the image was built without makes the API stop at start (`auth.backend.missing`). What
+# only type checking reads goes: declaration files, source maps, Effect's TypeScript sources, and
+# TypeScript itself (a peer of Elysia that nothing imports at runtime).
 FROM workspace AS api-plugins
-RUN rm -rf node_modules apps/*/node_modules packages/*/node_modules plugins/*/node_modules \
+ARG AUTH_BACKENDS=token
+RUN case ",${AUTH_BACKENDS}," in \
+      *,better-auth,*) backends="@neotamia/ntplatform-auth-better-auth" ;; \
+      *) backends="" ;; \
+    esac \
+    && rm -rf node_modules apps/*/node_modules packages/*/node_modules plugins/*/node_modules \
     && bun install --frozen-lockfile --ignore-scripts --production --filter './plugins/*' \
+        ${backends:+--filter "$backends"} \
+    && mkdir -p /app/selected/packages \
+    && if [ -n "$backends" ]; then \
+        mkdir -p node_modules/@neotamia \
+        && ln -s ../../packages/auth-better-auth node_modules/@neotamia/ntplatform-auth-better-auth \
+        && cp -R packages/auth-better-auth packages/http packages/database packages/core packages/contracts \
+            /app/selected/packages/ \
+        && rm -rf /app/selected/packages/*/tests; \
+    fi \
     && cd node_modules/.bun \
     && rm -rf typescript@* @typescript+* bun-types@* @types+* effect@*/node_modules/effect/src \
     && find . -type f \( -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' -o -name '*.map' \) -delete
@@ -43,10 +62,12 @@ RUN rm -rf node_modules apps/*/node_modules packages/*/node_modules plugins/*/no
 FROM runtime AS api
 COPY --from=api-build --chown=bun:bun /app/apps/api/dist ./dist
 COPY --from=api-build --chown=bun:bun /app/packages/database/migrations ./migrations
-# The workspace packages the plugins link to (the SDK) and the store their links point to. Owned by
-# root: the API reads the plugins' code and never writes it.
+# The workspace packages the plugins link to (the SDK) and the store their links point to, then the
+# packages of the backends AUTH_BACKENDS installed (none by default). Owned by root: the API reads
+# this code and never writes it.
 COPY --from=api-plugins /app/node_modules ./node_modules
 COPY --from=api-plugins /app/packages/sdk ./packages/sdk
+COPY --from=api-plugins /app/selected/ ./
 COPY --from=api-plugins /app/plugins ./plugins
 # The image trusts the plugins it ships by id: a directory mounted over /app/plugins is not trusted
 # as a whole, only the ids listed (see deploy/README.md). List the ids of your own plugins here.
@@ -56,6 +77,9 @@ EXPOSE 8080
 CMD ["bun", "dist/index.js"]
 
 FROM workspace AS web-build
+# The API's authentication backend, which decides the dashboard's sign-in: `token` or `better-auth`.
+ARG AUTH_BACKEND=token
+ENV AUTH_BACKEND=${AUTH_BACKEND}
 # Generates the dashboard layer's .nuxt/tsconfig.json, which Vite reads for the layer's files.
 RUN bun --filter @neotamia/ntplatform-dashboard build
 WORKDIR /app/apps/web

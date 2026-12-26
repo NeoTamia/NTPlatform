@@ -2,6 +2,7 @@
   "apps/api": "0.0.0",
   "apps/web": "0.0.0",
   "packages/api-client": "0.0.0",
+  "packages/auth-better-auth": "0.0.0",
   "packages/contracts": "0.0.0",
   "packages/core": "0.0.0",
   "packages/dashboard": "0.0.0",

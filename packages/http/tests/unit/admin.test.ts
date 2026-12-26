@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createPlatformAbility } from "@neotamia/ntplatform-sdk/abilities";
 import { MigrationFailed } from "@neotamia/ntplatform-core";
 import { definePlugin } from "@neotamia/ntplatform-sdk";
-import { Effect, Layer } from "effect";
+import { Effect } from "effect";
 import { Http } from "@neotamia/ntplatform-sdk/http";
 import { RequestAbilities } from "@/abilities";
 import { admin, makeHost, problemOf } from "./support";
@@ -143,16 +143,13 @@ describe("admin API", () => {
   });
 
   test("applies rule conditions to each plugin", async () => {
-    const abilities = Layer.succeed(RequestAbilities, {
-      forRequest: () =>
-        Effect.succeed(
-          createPlatformAbility([
-            { action: "read", subject: "Plugin" },
-            { action: "read", subject: "Plugin", conditions: { id: "other" }, inverted: true },
-            { action: "enable", subject: "Plugin", conditions: { id: "example" } },
-          ])
-        ),
-    });
+    const abilities = RequestAbilities.fixed(
+      createPlatformAbility([
+        { action: "read", subject: "Plugin" },
+        { action: "read", subject: "Plugin", conditions: { id: "other" }, inverted: true },
+        { action: "enable", subject: "Plugin", conditions: { id: "example" } },
+      ])
+    );
     const host = makeHost({ abilities });
     await host.manager(manager => Effect.forEach([example, other], plugin => manager.register(plugin)));
     const list = await host.request("/api/v1/plugins");
@@ -176,9 +173,7 @@ describe("admin API", () => {
   });
 
   test("an unknown id is a 404 for a caller who may act on every plugin", async () => {
-    const abilities = Layer.succeed(RequestAbilities, {
-      forRequest: () => Effect.succeed(createPlatformAbility([{ action: "read", subject: "Plugin" }])),
-    });
+    const abilities = RequestAbilities.fixed(createPlatformAbility([{ action: "read", subject: "Plugin" }]));
     const host = makeHost({ abilities });
     expect((await host.request("/api/v1/plugins/nope")).status).toBe(404);
   });

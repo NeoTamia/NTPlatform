@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { loadApiEnv } from "@/env";
+import { authMethods, loadApiEnv } from "@/env";
 
 const keys = [
   "DATABASE_URL",
@@ -16,6 +16,14 @@ const keys = [
   "PLUGINS_ALLOW_PATHS",
   "PLUGINS_WATCH",
   "PLUGINS_RETRY_SECONDS",
+  "AUTH_BACKEND",
+  "BETTER_AUTH_SECRET",
+  "BETTER_AUTH_SECRET_FILE",
+  "BETTER_AUTH_URL",
+  "AUTH_SIGN_UP",
+  "AUTH_TRUSTED_PROXIES",
+  "AUTH_CLIENT_IP_HEADER",
+  "AUTH_RATE_LIMIT",
 ] as const;
 const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]));
 
@@ -30,6 +38,107 @@ afterEach(() => {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }
+});
+
+describe("authentication backend", () => {
+  const secret = "a-better-auth-secret-of-32-chars!";
+
+  test("is the admin token unless Better Auth is chosen", async () => {
+    setEnv({});
+    expect((await loadApiEnv()).auth).toEqual({ backend: "token" });
+    setEnv({ AUTH_BACKEND: "ntauth" });
+    await expect(loadApiEnv()).rejects.toThrow("AUTH_BACKEND must be token or better-auth");
+  });
+
+  test("Better Auth needs a long secret and the API's public origin", async () => {
+    setEnv({ AUTH_BACKEND: "better-auth", BETTER_AUTH_SECRET: secret, BETTER_AUTH_URL: "https://api.example.com/" });
+    expect((await loadApiEnv()).auth).toEqual({
+      backend: "better-auth",
+      secret,
+      url: "https://api.example.com",
+      allowSignUp: false,
+      trustedProxies: "none",
+      clientAddressHeader: "x-forwarded-for",
+      rateLimit: false,
+    });
+    setEnv({ AUTH_BACKEND: "better-auth", BETTER_AUTH_SECRET: "short", BETTER_AUTH_URL: "https://api.example.com" });
+    await expect(loadApiEnv()).rejects.toThrow("BETTER_AUTH_SECRET");
+    // A long run of slashes: checked in linear time (no backtracking pattern on the value).
+    const slashes = `https://api.example.com${"/".repeat(200_000)}x`;
+    for (const url of [
+      "https://api.example.com/v1",
+      "https://api.example.com/?a=1",
+      "https://user@api.example.com",
+      slashes,
+    ]) {
+      setEnv({ AUTH_BACKEND: "better-auth", BETTER_AUTH_SECRET: secret, BETTER_AUTH_URL: url });
+      // One case at a time: each one sets the process environment.
+      // oxlint-disable-next-line no-await-in-loop
+      await expect(loadApiEnv()).rejects.toThrow("BETTER_AUTH_URL must be the API's public origin");
+    }
+  });
+
+  test("Better Auth over plain HTTP only on the machine itself", async () => {
+    for (const url of ["http://localhost:8080", "http://127.0.0.1:3111", "http://api.ntplatform.localhost"]) {
+      setEnv({ AUTH_BACKEND: "better-auth", BETTER_AUTH_SECRET: secret, BETTER_AUTH_URL: url, AUTH_SIGN_UP: "true" });
+      // One case at a time: each one sets the process environment.
+      // oxlint-disable-next-line no-await-in-loop
+      expect((await loadApiEnv()).auth).toMatchObject({ url, allowSignUp: true });
+    }
+    setEnv({ AUTH_BACKEND: "better-auth", BETTER_AUTH_SECRET: secret, BETTER_AUTH_URL: "http://api.example.com" });
+    await expect(loadApiEnv()).rejects.toThrow("BETTER_AUTH_URL must use https outside localhost");
+  });
+
+  test("in production, rate limits by client address and needs to know the proxies", async () => {
+    const base = {
+      AUTH_BACKEND: "better-auth",
+      BETTER_AUTH_SECRET: secret,
+      BETTER_AUTH_URL: "https://api.example.com",
+    };
+    setEnv({ ...base, NODE_ENV: "production" });
+    await expect(loadApiEnv()).rejects.toThrow("AUTH_TRUSTED_PROXIES is required in production");
+    setEnv({ ...base, NODE_ENV: "production", AUTH_TRUSTED_PROXIES: "none" });
+    expect((await loadApiEnv()).auth).toMatchObject({ trustedProxies: "none", rateLimit: true });
+    setEnv({
+      ...base,
+      NODE_ENV: "production",
+      AUTH_TRUSTED_PROXIES: "10.0.0.0/8, 172.16.0.1",
+      AUTH_CLIENT_IP_HEADER: "X-Real-IP",
+    });
+    expect((await loadApiEnv()).auth).toMatchObject({
+      trustedProxies: ["10.0.0.0/8", "172.16.0.1"],
+      clientAddressHeader: "x-real-ip",
+      rateLimit: true,
+    });
+    setEnv({ ...base, AUTH_CLIENT_IP_HEADER: "x forwarded" });
+    await expect(loadApiEnv()).rejects.toThrow("AUTH_CLIENT_IP_HEADER must be a header name");
+  });
+
+  test("reads the secret from BETTER_AUTH_SECRET_FILE", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "ntplatform-env-"));
+    try {
+      const file = join(directory, "secret");
+      await writeFile(file, `${secret}\n`);
+      setEnv({ AUTH_BACKEND: "better-auth", BETTER_AUTH_SECRET_FILE: file, BETTER_AUTH_URL: "http://localhost:8080" });
+      expect((await loadApiEnv()).auth).toMatchObject({ secret });
+    } finally {
+      await rm(directory, { recursive: true });
+    }
+  });
+});
+
+describe("authentication methods", () => {
+  test("name what the start-up log says callers may use", async () => {
+    setEnv({});
+    expect(authMethods(await loadApiEnv())).toBe("none");
+    setEnv({ ADMIN_TOKEN: "a-direct-admin-token" });
+    expect(authMethods(await loadApiEnv())).toBe("token");
+    const auth = { AUTH_BACKEND: "better-auth", BETTER_AUTH_SECRET: "a-better-auth-secret-of-32-chars!" };
+    setEnv({ ...auth, BETTER_AUTH_URL: "http://localhost:8080" });
+    expect(authMethods(await loadApiEnv())).toBe("session");
+    setEnv({ ...auth, BETTER_AUTH_URL: "http://localhost:8080", ADMIN_TOKEN: "a-direct-admin-token" });
+    expect(authMethods(await loadApiEnv())).toBe("session,token");
+  });
 });
 
 describe("API environment", () => {

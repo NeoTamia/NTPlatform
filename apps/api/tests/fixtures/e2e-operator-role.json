@@ -1,0 +1,4 @@
+[
+  { "action": "read", "subject": "Plugin" },
+  { "action": ["enable", "disable"], "subject": "Plugin", "conditions": { "id": "alpha" } }
+]

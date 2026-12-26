@@ -5,6 +5,7 @@ node_modules/
 dist/
 coverage/
 playwright-report/
+playwright-report-auth/
 test-results/
 .env
 .env.*

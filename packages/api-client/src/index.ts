@@ -25,6 +25,11 @@ export interface HostClientOptions {
   readonly headers?: Readonly<Record<string, string>>;
   /** A request that gets no answer within this delay is aborted. */
   readonly timeoutMs?: number;
+  /**
+   * Whether the browser sends cookies: `include` for a host with cookie sessions on another
+   * origin. Defaults to the browser's `same-origin`.
+   */
+  readonly credentials?: RequestCredentials;
 }
 
 /** Statuses whose response has no body: building one with even an empty body throws in browsers. */
@@ -38,12 +43,16 @@ const jsonTypes: ReadonlySet<string> = new Set(["application/json", "application
  * labelled JSON, an empty 200) handed to Eden as text: Eden would otherwise reject the call as if
  * no response had arrived, and the caller would lose the real status.
  */
-const hostFetch = (timeoutMs: number | undefined) =>
+const hostFetch = (timeoutMs: number | undefined, credentials: RequestCredentials | undefined) =>
   async function fetchHost(input: string | Request | URL, init?: RequestInit): Promise<Response> {
     // A signal per request: one created with the client would expire for every later request.
     const timeout = timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs);
     const signal = timeout && init?.signal ? AbortSignal.any([init.signal, timeout]) : (timeout ?? init?.signal);
-    const response = await fetch(input, { ...init, ...(signal ? { signal } : {}) });
+    const response = await fetch(input, {
+      ...init,
+      ...(signal ? { signal } : {}),
+      ...(credentials ? { credentials } : {}),
+    });
     const type = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
     if (type === undefined || !jsonTypes.has(type)) return response;
     // A copy is read, so that a valid answer reaches Eden untouched (`url`, `redirected`, `type`).
@@ -71,12 +80,12 @@ function isJson(text: string): boolean {
  * that got no response (network error, timeout) with an error whose `response` is undefined.
  */
 export function createHostClient(baseURL: string, options: HostClientOptions = {}): HostClient {
-  const { headers, timeoutMs } = options;
+  const { headers, timeoutMs, credentials } = options;
   return treaty<HttpApp>(baseURL, {
     // The contracts carry dates as ISO 8601 strings: Eden must not turn them into `Date`s.
     parseDate: false,
     ...(headers ? { headers: { ...headers } } : {}),
     // Eden declares Bun's `typeof fetch`, whose `preconnect` it never calls.
-    fetcher: Object.assign(hostFetch(timeoutMs), { preconnect: fetch.preconnect }),
+    fetcher: Object.assign(hostFetch(timeoutMs, credentials), { preconnect: fetch.preconnect }),
   });
 }

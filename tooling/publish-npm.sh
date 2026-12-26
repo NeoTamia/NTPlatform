@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Release Please can cut several tags on a single commit. Validate the entire batch before
 # publishing any of it, then publish dependencies before their consumers.
-order=(sdk core contracts database http api-client dashboard)
+order=(sdk core contracts database http auth-better-auth api-client dashboard)
 paths=$(jq -r 'map(select(startswith("packages/"))) | unique | .[]' <<< "$RELEASED_PATHS")
 declare -A pending=()
 for path in $paths; do

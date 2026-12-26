@@ -13,13 +13,37 @@ export interface PluginsEnv {
   retrySeconds: number;
 }
 
+/**
+ * Who may call the API. `token`: the bearer of `ADMIN_TOKEN` may do anything, nobody else anything.
+ * `better-auth`: accounts, cookie sessions and roles (`@neotamia/ntplatform-auth-better-auth`),
+ * loaded only when chosen.
+ */
+export type AuthEnv =
+  | { backend: "token" }
+  | {
+      backend: "better-auth";
+      /** Signs the cookies: at least 32 characters, the same on every instance. */
+      secret: string;
+      /** Public origin of the API, as browsers reach it. */
+      url: string;
+      /** Whether anyone may create an account. */
+      allowSignUp: boolean;
+      /** `none` (clients reach the API directly) or the reverse proxies' addresses and ranges. */
+      trustedProxies: "none" | string[];
+      /** Header the trusted proxies set. */
+      clientAddressHeader: string;
+      /** Whether sign-ins and Better Auth's other routes are rate limited per client address. */
+      rateLimit: boolean;
+    };
+
 export interface ApiEnv {
   host: string;
   port: number;
   corsOrigins: (string | RegExp)[];
   databaseUrl: string;
-  /** Bearer token that grants every permission. Without it, the admin API denies every request. */
+  /** Bearer token that grants every permission, with either backend (machine clients). Without it and without accounts, the admin API denies every request. */
   adminToken: string | undefined;
+  auth: AuthEnv;
   plugins: PluginsEnv;
 }
 
@@ -59,6 +83,71 @@ function flag(name: string, fallback: boolean): boolean {
   if (["true", "1", "yes"].includes(value)) return true;
   if (["false", "0", "no"].includes(value)) return false;
   throw new Error(`${name} must be true or false`);
+}
+
+/** Hosts on which a plain `http:` API is only reachable from the machine itself. */
+const isLocalHost = (hostname: string) =>
+  ["localhost", "127.0.0.1", "[::1]"].includes(hostname) || hostname.endsWith(".localhost");
+
+/** How callers may authenticate with this configuration, for the start-up log: `session,token`. */
+export function authMethods(env: Pick<ApiEnv, "auth" | "adminToken">): string {
+  const methods = [...(env.auth.backend === "better-auth" ? ["session"] : []), ...(env.adminToken ? ["token"] : [])];
+  return methods.length ? methods.join(",") : "none";
+}
+
+async function loadAuthEnv(): Promise<AuthEnv> {
+  const backend = process.env.AUTH_BACKEND?.trim() || "token";
+  if (backend === "token") return { backend };
+  if (backend !== "better-auth") throw new Error("AUTH_BACKEND must be token or better-auth");
+  const secret = await readSecret("BETTER_AUTH_SECRET");
+  if (!secret || secret.length < 32) {
+    throw new Error("BETTER_AUTH_SECRET (or BETTER_AUTH_SECRET_FILE) of at least 32 characters is required");
+  }
+  const url = process.env.BETTER_AUTH_URL?.trim() ?? "";
+  const parsed = URL.parse(url);
+  // Compared on the parsed URL: nothing after the origin but an optional `/`.
+  const bare =
+    parsed?.pathname === "/" &&
+    !parsed.search &&
+    !parsed.hash &&
+    !parsed.username &&
+    !parsed.password &&
+    !url.endsWith("#") &&
+    !url.endsWith("?");
+  if (!parsed || !["http:", "https:"].includes(parsed.protocol) || !bare) {
+    throw new Error("BETTER_AUTH_URL must be the API's public origin, without a path");
+  }
+  // Cookies of a session over plain HTTP are readable on the way: only on the machine itself.
+  if (parsed.protocol === "http:" && !isLocalHost(parsed.hostname)) {
+    throw new Error("BETTER_AUTH_URL must use https outside localhost");
+  }
+  // The rate limiter counts per client address: behind a proxy it must know which hops to trust,
+  // or every client would share the proxy's counter. Production says so explicitly.
+  const production = process.env.NODE_ENV === "production";
+  const proxies = process.env.AUTH_TRUSTED_PROXIES?.trim();
+  if (!proxies && production) {
+    throw new Error(
+      "AUTH_TRUSTED_PROXIES is required in production: `none` when clients reach the API directly, else the proxies' addresses"
+    );
+  }
+  const trustedProxies =
+    !proxies || proxies === "none"
+      ? ("none" as const)
+      : proxies
+          .split(",")
+          .map(entry => entry.trim())
+          .filter(Boolean);
+  const clientAddressHeader = process.env.AUTH_CLIENT_IP_HEADER?.trim().toLowerCase() || "x-forwarded-for";
+  if (!/^[a-z0-9-]+$/.test(clientAddressHeader)) throw new Error("AUTH_CLIENT_IP_HEADER must be a header name");
+  return {
+    backend,
+    secret,
+    url: parsed.origin,
+    allowSignUp: flag("AUTH_SIGN_UP", false),
+    trustedProxies,
+    clientAddressHeader,
+    rateLimit: flag("AUTH_RATE_LIMIT", production),
+  };
 }
 
 /**
@@ -118,6 +207,7 @@ export async function loadApiEnv(): Promise<ApiEnv> {
     corsOrigins,
     databaseUrl,
     adminToken,
+    auth: await loadAuthEnv(),
     plugins: loadPluginsEnv(),
   };
 }

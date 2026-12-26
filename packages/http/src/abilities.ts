@@ -1,8 +1,12 @@
 /**
- * Authorization port of the HTTP layer: what the caller of a request may do, as a CASL ability.
+ * Authentication and authorization port of the HTTP layer: who sends a request (its principal, or
+ * nobody) and what they may do (a CASL ability).
  *
- * The host injects the implementation (a session, an identity provider, ...). A denial is the
- * `Forbidden` failure, which the admin API answers with a 403 `FORBIDDEN`.
+ * The host injects one implementation: the admin token ({@link RequestAbilities.bearerToken}),
+ * cookie sessions (`@neotamia/ntplatform-auth-better-auth`), or tomorrow the access tokens of an
+ * OpenID Connect provider. Plugins never see the port: they read the result through
+ * `Http.context(request)`, which stays the same whichever implementation the host chose. A denial
+ * is the `Forbidden` failure, which the admin API answers with a 403 `FORBIDDEN`.
  *
  * @module
  */
@@ -14,13 +18,26 @@ import {
   type PlatformAbility,
   type SubjectInstance,
 } from "@neotamia/ntplatform-sdk/abilities";
+import type { Principal } from "@neotamia/ntplatform-sdk/http";
 import { Context, Data, Effect, Layer } from "effect";
 
 export class Forbidden extends Data.TaggedError("Forbidden")<{}> {}
 
+/** The caller of a request, as the port identified and authorized them. */
+export interface RequestCaller {
+  /** What the caller may do. Anonymous callers get an ability too, usually one that grants nothing. */
+  readonly ability: PlatformAbility;
+  /** Who the caller is; `undefined` when nobody is identified (anonymous, or the admin token). */
+  readonly principal: Principal | undefined;
+}
+
 export interface RequestAbilitiesShape {
-  /** Builds the ability of the caller of this request. */
-  readonly forRequest: (request: Request) => Effect.Effect<PlatformAbility>;
+  /**
+   * Identifies and authorizes the caller of this request, once per request. A credential that is
+   * missing, invalid or expired is not a failure: the caller is anonymous. A backend that cannot
+   * answer (its database is down) dies, which the host answers with a 500.
+   */
+  readonly forRequest: (request: Request) => Effect.Effect<RequestCaller>;
 }
 
 export class RequestAbilities extends Context.Service<RequestAbilities, RequestAbilitiesShape>()(
@@ -31,16 +48,33 @@ export class RequestAbilities extends Context.Service<RequestAbilities, RequestA
    * empty one), every request is denied. Meant for a playground or a single-operator host.
    */
   static bearerToken(token: string | undefined): Layer.Layer<RequestAbilities> {
-    const expected = token ? digest(token) : undefined;
-    const admin = createPlatformAbility(everything);
-    const nobody = createPlatformAbility();
+    const bearer = bearerCaller(token);
+    return Layer.succeed(RequestAbilities, { forRequest: request => Effect.sync(() => bearer(request)) });
+  }
+
+  /**
+   * The admin token for the requests that carry an `Authorization` header (a machine client, an
+   * operator's script), and `other` for every other request (a browser's session cookie). A request
+   * with a wrong token is anonymous: it never falls back to `other`. Without a token, `other` alone.
+   */
+  static bearerTokenOr(token: string | undefined, other: Layer.Layer<RequestAbilities>): Layer.Layer<RequestAbilities> {
+    if (!token) return other;
+    const bearer = bearerCaller(token);
+    return Layer.effect(
+      RequestAbilities,
+      Effect.map(RequestAbilities, fallback =>
+        RequestAbilities.of({
+          forRequest: request =>
+            request.headers.has("authorization") ? Effect.sync(() => bearer(request)) : fallback.forRequest(request),
+        })
+      )
+    ).pipe(Layer.provide(other));
+  }
+
+  /** A port that grants `ability` to every request, anonymously: for tests and examples. */
+  static fixed(ability: PlatformAbility): Layer.Layer<RequestAbilities> {
     return Layer.succeed(RequestAbilities, {
-      forRequest: request =>
-        Effect.sync(() => {
-          const presented = /^Bearer (.+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
-          // Comparing digests keeps the comparison constant-time whatever the presented length.
-          return expected && presented && timingSafeEqual(digest(presented), expected) ? admin : nobody;
-        }),
+      forRequest: () => Effect.succeed({ ability, principal: undefined }),
     });
   }
 }
@@ -63,6 +97,19 @@ export const mayActOnAnyPlugin = (ability: PlatformAbility, action: ActionOf<"Pl
   const strongest = rules[0];
   return strongest !== undefined && !strongest.inverted && rules.every(rule => rule.conditions === undefined);
 };
+
+/** Whoever presents `token` may do anything, as nobody in particular; anyone else nothing. */
+function bearerCaller(token: string | undefined): (request: Request) => RequestCaller {
+  const expected = token ? digest(token) : undefined;
+  // The token names nobody: its bearer has every right and no identity.
+  const admin: RequestCaller = { ability: createPlatformAbility(everything), principal: undefined };
+  const nobody: RequestCaller = { ability: createPlatformAbility(), principal: undefined };
+  return request => {
+    const presented = /^Bearer (.+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
+    // Comparing digests keeps the comparison constant-time whatever the presented length.
+    return expected && presented && timingSafeEqual(digest(presented), expected) ? admin : nobody;
+  };
+}
 
 function digest(value: string): Buffer {
   return createHash("sha256").update(value).digest();

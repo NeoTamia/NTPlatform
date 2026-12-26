@@ -4,7 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MigrationLocked, PluginMigrator } from "@neotamia/ntplatform-core";
 import { PluginLoader } from "@neotamia/ntplatform-core/discovery";
-import { definePlugin, type Logger } from "@neotamia/ntplatform-sdk";
+import { RequestAbilities } from "@neotamia/ntplatform-http";
+import type { PluginDeclaration } from "@neotamia/ntplatform-core";
+import { definePlugin, type Logger, type PluginRole } from "@neotamia/ntplatform-sdk";
+import { createPlatformAbility } from "@neotamia/ntplatform-sdk/abilities";
 import { Http } from "@neotamia/ntplatform-sdk/http";
 import { Duration, Effect, Layer } from "effect";
 import { createHost, type Host, type HostOptions } from "@/host";
@@ -421,5 +424,53 @@ export default definePlugin({
     const [response] = await Promise.all([pending, stopping.stop()]);
     expect(response.status).toBe(503);
     expect(await response.json()).toMatchObject({ code: "PLUGIN_STOPPING" });
+  });
+});
+
+describe("authentication backend", () => {
+  const role: PluginRole = {
+    id: "reader",
+    name: "Reader",
+    rules: [{ action: "read", subject: "Plugin", conditions: { id: "readers" } }],
+  };
+  const readers = definePlugin({ id: "readers", name: "Readers", roles: [role] });
+
+  test("replaces the admin token, mounts its routes and stores the plugins' roles", async () => {
+    const synced: ReadonlyMap<string, PluginDeclaration>[] = [];
+    const request = await start({
+      discovery: { allow: {}, logger: silent },
+      plugins: [readers],
+      auth: {
+        abilities: RequestAbilities.fixed(createPlatformAbility([{ action: "read", subject: "Plugin" }])),
+        routes: [{ path: "/api/auth/*", handle: () => new Response("backend") }],
+        cookies: true,
+        syncPluginRoles: async roles => void synced.push(roles),
+      },
+      corsOrigins: ["http://web.test"],
+    });
+    // The backend decides: no token needed to read, and the token grants nothing more.
+    expect((await request("/api/v1/plugins")).status).toBe(200);
+    expect((await request("/api/v1/plugins/readers/disable", { method: "POST", headers: admin })).status).toBe(403);
+    const routed = await request("/api/auth/session", { headers: { origin: "http://web.test" } });
+    expect(await routed.text()).toBe("backend");
+    expect(routed.headers.get("access-control-allow-credentials")).toBe("true");
+    expect(synced.map(declarations => Array.from(declarations))).toEqual([
+      [["readers", { subjects: [], roles: [role] }]],
+    ]);
+  });
+
+  test("a failed role sync is logged, and the host serves anyway", async () => {
+    const events: string[] = [];
+    const request = await start({
+      discovery: { allow: {}, logger: silent },
+      plugins: [readers],
+      log: (_level, event) => void events.push(event),
+      auth: {
+        abilities: RequestAbilities.bearerToken(adminToken),
+        syncPluginRoles: () => Promise.reject(new Error("database down")),
+      },
+    });
+    expect((await request("/api/v1/plugins", { headers: admin })).status).toBe(200);
+    expect(events).toContain("auth.roles.sync_failed");
   });
 });

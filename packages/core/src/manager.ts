@@ -28,7 +28,21 @@
  * @module
  */
 import { isAbsolute } from "node:path";
-import { Plugin, isPluginId, pluginSchemaName, type Logger, type PluginDefinition } from "@neotamia/ntplatform-sdk";
+import {
+  Plugin,
+  isPluginId,
+  pluginAuthorizationProblem,
+  pluginSchemaName,
+  type Logger,
+  type PluginDefinition,
+  type PluginRole,
+} from "@neotamia/ntplatform-sdk";
+
+/** What a plugin declares for authorization: the subjects it owns and the roles it offers on them. */
+export interface PluginDeclaration {
+  readonly subjects: readonly string[];
+  readonly roles: readonly PluginRole[];
+}
 import {
   Cause,
   Clock,
@@ -258,6 +272,11 @@ export interface RetryFailedOptions {
 
 export interface PluginManagerShape {
   readonly list: Effect.Effect<readonly PluginStatus[]>;
+  /**
+   * What registered plugins declare for authorization (`definePlugin({ subjects, roles })`), by
+   * plugin id, for the host's authentication backend. A plugin that declares neither is left out.
+   */
+  readonly declarations: Effect.Effect<ReadonlyMap<string, PluginDeclaration>>;
   /**
    * The plugin's status. Its `failure` is the manager's own object, returned as is until the
    * plugin changes state, and each failure is a new one: a caller tells one failure from the next
@@ -1000,6 +1019,15 @@ export const makePluginManager = <HostServices = never>(
           }
         }
         if (!Effect.isEffect(definition.enable)) return yield* invalid("enable must be an Effect");
+        const authorization = pluginAuthorizationProblem(id, definition.subjects, definition.roles);
+        if (authorization !== undefined) return yield* invalid(authorization);
+        // A subject has one owner: otherwise one plugin's roles would grant the other's data.
+        for (const subject of definition.subjects ?? []) {
+          const owner = [...entries.values()].find(
+            entry => entry !== replacing && entry.definition.id !== id && entry.definition.subjects?.includes(subject)
+          );
+          if (owner) return yield* invalid(`the subject "${subject}" belongs to "${owner.definition.id}"`);
+        }
         const { migrations } = definition;
         if (migrations !== undefined && (typeof migrations !== "string" || !isAbsolute(migrations))) {
           return yield* invalid("migrations must be an absolute path");
@@ -1035,6 +1063,14 @@ export const makePluginManager = <HostServices = never>(
 
     return {
       list: Effect.sync(() => [...entries.values()].map(toStatus)),
+      declarations: Effect.sync(
+        () =>
+          new Map(
+            [...entries.values()].flatMap(({ definition: { id, subjects = [], roles = [] } }) =>
+              subjects.length || roles.length ? [[id, { subjects, roles }] as const] : []
+            )
+          )
+      ),
       status: id => find(id).pipe(Effect.map(toStatus)),
       register: definition =>
         serialized(() =>

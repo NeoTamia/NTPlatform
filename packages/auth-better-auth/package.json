@@ -1,0 +1,77 @@
+{
+  "name": "@neotamia/ntplatform-auth-better-auth",
+  "version": "0.0.0",
+  "description": "Better Auth backend of NTPlatform: accounts, cookie sessions and roles turned into CASL abilities.",
+  "license": "GPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/NeoTamia/NTPlatform.git",
+    "directory": "packages/auth-better-auth"
+  },
+  "publishConfig": {
+    "access": "public",
+    "peerDependencies": {
+      "@neotamia/ntplatform-dashboard": "workspace:^",
+      "@nuxt/ui": "catalog:",
+      "nuxt": "catalog:",
+      "vue": "catalog:"
+    },
+    "peerDependenciesMeta": {
+      "@neotamia/ntplatform-dashboard": {
+        "optional": true
+      },
+      "@nuxt/ui": {
+        "optional": true
+      },
+      "nuxt": {
+        "optional": true
+      },
+      "vue": {
+        "optional": true
+      }
+    }
+  },
+  "files": [
+    "src",
+    "auth-migrations",
+    "dashboard"
+  ],
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./cli": "./src/cli.ts",
+    "./schema": "./src/schema.ts",
+    "./dashboard": "./dashboard/nuxt.config.ts"
+  },
+  "scripts": {
+    "db:generate": "drizzle-kit generate",
+    "test:coverage": "bun test --coverage tests/unit",
+    "test:integration": "bun test tests/integration && NODE_ENV=production bun test tests/integration/rate-limit.integration.test.ts",
+    "test:unit": "bun test tests/unit",
+    "typecheck": "bun check"
+  },
+  "dependencies": {
+    "@neotamia/ntplatform-database": "workspace:*",
+    "@neotamia/ntplatform-http": "workspace:*",
+    "@neotamia/ntplatform-sdk": "workspace:*",
+    "better-auth": "catalog:"
+  },
+  "peerDependencies": {
+    "@casl/ability": "catalog:",
+    "drizzle-orm": "catalog:",
+    "effect": "catalog:",
+    "elysia": "catalog:"
+  },
+  "devDependencies": {
+    "@casl/ability": "catalog:",
+    "@neotamia/ntplatform-config": "workspace:*",
+    "@neotamia/ntplatform-core": "workspace:*",
+    "@types/bun": "catalog:",
+    "drizzle-kit": "catalog:",
+    "drizzle-orm": "catalog:",
+    "effect": "catalog:",
+    "elysia": "catalog:",
+    "postgres": "catalog:",
+    "typescript": "catalog:"
+  }
+}
