@@ -41,7 +41,7 @@ export interface ApiEnv {
   port: number;
   corsOrigins: (string | RegExp)[];
   databaseUrl: string;
-  /** Bearer token that grants every permission. Without it, the admin API denies every request. */
+  /** Bearer token that grants every permission, with either backend (machine clients). Without it and without accounts, the admin API denies every request. */
   adminToken: string | undefined;
   auth: AuthEnv;
   plugins: PluginsEnv;
@@ -88,6 +88,12 @@ function flag(name: string, fallback: boolean): boolean {
 /** Hosts on which a plain `http:` API is only reachable from the machine itself. */
 const isLocalHost = (hostname: string) =>
   ["localhost", "127.0.0.1", "[::1]"].includes(hostname) || hostname.endsWith(".localhost");
+
+/** How callers may authenticate with this configuration, for the start-up log: `session,token`. */
+export function authMethods(env: Pick<ApiEnv, "auth" | "adminToken">): string {
+  const methods = [...(env.auth.backend === "better-auth" ? ["session"] : []), ...(env.adminToken ? ["token"] : [])];
+  return methods.length ? methods.join(",") : "none";
+}
 
 async function loadAuthEnv(): Promise<AuthEnv> {
   const backend = process.env.AUTH_BACKEND?.trim() || "token";

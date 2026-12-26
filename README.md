@@ -158,10 +158,10 @@ a CASL ability. Plugins never see the port, only its answer: `Http.context(reque
 `Authorization` from the requests it forwards. `GET /api/v1/me` answers
 `{ principal, rules }` for the dashboard. The API picks the backend with `AUTH_BACKEND`:
 
-| Value             | Who may do what                                                                                                                          |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `token` (default) | The bearer of `ADMIN_TOKEN` may do anything, as nobody in particular; anyone else nothing. The dashboard sends the token in development. |
-| `better-auth`     | [`@neotamia/ntplatform-auth-better-auth`](packages/auth-better-auth/README.md): accounts, cookie sessions, roles as CASL rules.          |
+| Value             | Who may do what                                                                                                                                                                                                                                                           |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `token` (default) | The bearer of `ADMIN_TOKEN` may do anything, as nobody in particular; anyone else nothing. The dashboard sends the token in development.                                                                                                                                  |
+| `better-auth`     | [`@neotamia/ntplatform-auth-better-auth`](packages/auth-better-auth/README.md): accounts, cookie sessions, roles as CASL rules. A request with an `Authorization` header is still checked against `ADMIN_TOKEN` when set (machine clients), any other one by its session. |
 
 Better Auth is imported dynamically, only when chosen: a token host never loads it, and the API
 bundle keeps it in a chunk of its own. It needs `BETTER_AUTH_SECRET` (at least 32 characters, or

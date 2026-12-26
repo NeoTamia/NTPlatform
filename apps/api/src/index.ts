@@ -3,7 +3,7 @@ import { errorType } from "@neotamia/ntplatform-core";
 import { log } from "@neotamia/ntplatform-http";
 import { sql } from "drizzle-orm";
 import { Duration } from "effect";
-import { loadApiEnv } from "./env";
+import { authMethods, loadApiEnv } from "./env";
 import { createHost, type Host, type HostAuth } from "./host";
 
 const env = await loadApiEnv();
@@ -25,9 +25,9 @@ try {
   if (betterAuth && env.auth.backend === "better-auth") {
     const backend = await betterAuth.openBetterAuth(env, env.auth, log);
     closeAuth = () => backend.close();
-    auth = betterAuth.hostAuthOf(backend, log);
+    auth = betterAuth.hostAuthOf(backend, log, env.adminToken);
   }
-  log("info", "auth.backend", { backend: env.auth.backend });
+  log("info", "auth.backend", { backend: env.auth.backend, methods: authMethods(env) });
   host = await createHost({
     corsOrigins: env.corsOrigins,
     adminToken: env.adminToken,

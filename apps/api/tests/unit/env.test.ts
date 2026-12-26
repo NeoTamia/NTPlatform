@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { loadApiEnv } from "@/env";
+import { authMethods, loadApiEnv } from "@/env";
 
 const keys = [
   "DATABASE_URL",
@@ -124,6 +124,20 @@ describe("authentication backend", () => {
     } finally {
       await rm(directory, { recursive: true });
     }
+  });
+});
+
+describe("authentication methods", () => {
+  test("name what the start-up log says callers may use", async () => {
+    setEnv({});
+    expect(authMethods(await loadApiEnv())).toBe("none");
+    setEnv({ ADMIN_TOKEN: "a-direct-admin-token" });
+    expect(authMethods(await loadApiEnv())).toBe("token");
+    const auth = { AUTH_BACKEND: "better-auth", BETTER_AUTH_SECRET: "a-better-auth-secret-of-32-chars!" };
+    setEnv({ ...auth, BETTER_AUTH_URL: "http://localhost:8080" });
+    expect(authMethods(await loadApiEnv())).toBe("session");
+    setEnv({ ...auth, BETTER_AUTH_URL: "http://localhost:8080", ADMIN_TOKEN: "a-direct-admin-token" });
+    expect(authMethods(await loadApiEnv())).toBe("session,token");
   });
 });
 

@@ -56,7 +56,7 @@ export interface HostAuth {
 
 export interface HostOptions {
   readonly corsOrigins: readonly (string | RegExp)[];
-  /** Bearer token of the admin API; see `RequestAbilities.bearerToken`. Ignored with `auth`. */
+  /** Bearer token of the admin API; see `RequestAbilities.bearerToken`. With `auth`, the backend composes it itself (`RequestAbilities.bearerTokenOr`). */
   readonly adminToken: string | undefined;
   /** The authentication backend. Without it, only the bearer of `adminToken` may do anything. */
   readonly auth?: HostAuth;

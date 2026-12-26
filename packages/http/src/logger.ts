@@ -13,6 +13,8 @@ export interface LogFields {
   backend?: string;
   /** A role id, as the authentication backend stores it. */
   role?: string;
+  /** How callers may authenticate, comma-separated (`session,token`), or `none`. */
+  methods?: string;
 }
 
 export type Log = (level: "info" | "warn" | "error", event: string, fields?: LogFields) => void;
