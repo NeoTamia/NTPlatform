@@ -22,6 +22,8 @@ const keys = [
   "CACHE_KEY_PREFIX",
   "REDIS_URL",
   "REDIS_URL_FILE",
+  "JOBS_BACKEND",
+  "JOBS_REDIS_PREFIX",
 ] as const;
 const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]));
 
@@ -172,5 +174,29 @@ describe("API environment", () => {
       // oxlint-disable-next-line no-await-in-loop -- one environment at a time.
       await expect(loadApiEnv()).rejects.toThrow("CACHE_MAX_BYTES must be an integer of at least 4194304");
     }
+  });
+
+  test("runs jobs on PostgreSQL by default, or on none", async () => {
+    setEnv({});
+    expect((await loadApiEnv()).jobs).toEqual({ backend: "postgres" });
+    setEnv({ JOBS_BACKEND: "none" });
+    expect((await loadApiEnv()).jobs).toEqual({ backend: "none" });
+    setEnv({ JOBS_BACKEND: "kafka" });
+    await expect(loadApiEnv()).rejects.toThrow("JOBS_BACKEND must be none, postgres or bullmq");
+  });
+
+  test("runs jobs on BullMQ only with a Redis URL and a prefix BullMQ accepts", async () => {
+    setEnv({ JOBS_BACKEND: "bullmq" });
+    await expect(loadApiEnv()).rejects.toThrow("JOBS_BACKEND=bullmq requires REDIS_URL or REDIS_URL_FILE");
+    setEnv({ JOBS_BACKEND: "bullmq", REDIS_URL: "http://localhost:6379" });
+    await expect(loadApiEnv()).rejects.toThrow("REDIS_URL must be a redis://, rediss:// or valkey:// URL");
+    setEnv({ JOBS_BACKEND: "bullmq", REDIS_URL: "redis://localhost:6379", JOBS_REDIS_PREFIX: "a:b" });
+    await expect(loadApiEnv()).rejects.toThrow("JOBS_REDIS_PREFIX may only hold");
+    setEnv({ JOBS_BACKEND: "bullmq", REDIS_URL: "rediss://cache.internal:6380/2" });
+    expect((await loadApiEnv()).jobs).toEqual({
+      backend: "bullmq",
+      redisUrl: "rediss://cache.internal:6380/2",
+      prefix: "ntplatform",
+    });
   });
 });

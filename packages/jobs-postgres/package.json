@@ -1,0 +1,47 @@
+{
+  "name": "@neotamia/ntplatform-jobs-postgres",
+  "version": "0.0.0",
+  "description": "PostgreSQL backend of the NTPlatform jobs port: queues, retries, rate limits, flows and cron, without Redis.",
+  "license": "GPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/NeoTamia/NTPlatform.git",
+    "directory": "packages/jobs-postgres"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "src",
+    "migrations"
+  ],
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "db:generate": "drizzle-kit generate",
+    "test:coverage": "bun test --coverage tests/integration",
+    "test:integration": "bun test tests/integration",
+    "typecheck": "bun check"
+  },
+  "dependencies": {
+    "@neotamia/ntplatform-core": "workspace:*",
+    "@neotamia/ntplatform-database": "workspace:*",
+    "@neotamia/ntplatform-sdk": "workspace:*",
+    "postgres": "catalog:"
+  },
+  "peerDependencies": {
+    "drizzle-orm": "catalog:",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@neotamia/ntplatform-config": "workspace:*",
+    "@neotamia/ntplatform-test-utils": "workspace:*",
+    "@types/bun": "catalog:",
+    "drizzle-kit": "catalog:",
+    "drizzle-orm": "catalog:",
+    "effect": "catalog:",
+    "typescript": "catalog:"
+  }
+}

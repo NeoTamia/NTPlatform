@@ -211,6 +211,95 @@ package cannot go while that branch stays. `bun run test:modularity` checks that
 built from the npm archives, and the API on `memory` up to serving requests, neither install nor
 load any Redis code, and that the API's bundle inlines no optional backend.
 
+#### Background jobs
+
+A plugin that lists `Jobs` in `requires` declares its jobs with `defineJob` from
+`@neotamia/ntplatform-sdk/jobs` (payload and result schemas, attempts, exponential or fixed backoff,
+timeout, concurrency per host, rate limit per queue), opens its client with `connectJobs` and
+starts their workers with `work`. It enqueues jobs now, later (`delay`) or once per idempotency
+`key`, flows (a parent that runs once its children are done and reads their results with
+`context.children`) and cron schedules. A plugin only sees its own queues. Disabling the plugin, or
+stopping the host, stops its workers: a running job gets a grace period (5 seconds), is
+interrupted and goes back to its queue without counting as an attempt, and runs again after the
+restart. Delivery is at least once, so handlers must be idempotent. As for `enable`, a handler's
+failure is stored and logged by its type only.
+
+A few limits to know:
+
+- A rate limit is a fixed window, as BullMQ's limiter: up to `2 x limit` jobs may start within one
+  sliding `interval` that straddles two windows. Against an external quota (Google Places), keep a
+  margin. Jobs that call the same API share one quota with `rateLimit: { key: "google-places" }`.
+- A host that cannot renew a lease (its database or Redis does not answer) interrupts the handler
+  at half of the lease, by its own clock, before another host may take the job. A host whose lease
+  was taken anyway (its event loop was stuck past the lease) interrupts the handler at its next
+  renewal, and its outcome is dropped: until then both run. Keep the lease (30 seconds by default)
+  above the longest pause a host may take.
+- A child that fails its parent (`onChildFailure: "fail"`) cancels its siblings that have not
+  started: in the same transaction on PostgreSQL, just after on BullMQ (a sibling may still start,
+  or all of them after a crash at that moment).
+- `timeout` interrupts the handler; a promise only stops if it listens to its signal:
+  `Effect.tryPromise({ try: signal => fetch(url, { signal }), catch: ... })`.
+- Exponential backoffs stop growing at `backoff.maxDelay` (1 hour by default). Delays and timeouts
+  are at most 2^31 - 1 ms (about 24.8 days).
+- While no host enqueues a cron schedule, its due occurrence waits; the later ones are skipped.
+- A plugin uninstalled for good leaves its waiting jobs and schedules behind: delete them with the
+  backend's `purgePluginJobs`.
+
+```ts
+const enrich = defineJob({
+  name: "enrich",
+  payload: Schema.Struct({ placeId: Schema.String }),
+  result: Schema.Struct({ rating: Schema.Number }),
+  rateLimit: { limit: 10, interval: "1 second" },
+  handler: ({ placeId }) => places.details(placeId),
+});
+const score = defineJob({
+  name: "score",
+  payload: Schema.Struct({ area: Schema.String }),
+  handler: (_, context) => context.children(enrich).pipe(Effect.flatMap(saveScores)),
+});
+
+// In `enable`:
+Effect.gen(function* () {
+  const jobs = yield* connectJobs;
+  yield* jobs.work(enrich, score);
+  yield* jobs.enqueue(score, { area }, { key: area, children: ids.map(placeId => child(enrich, { placeId })) });
+  yield* jobs.schedule(score, { name: "nightly", cron: "0 3 * * *", payload: { area } });
+});
+```
+
+The API reads:
+
+| Variable            | Default                     | Meaning                                                                                                    |
+| ------------------- | --------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `JOBS_BACKEND`      | `postgres`                  | `postgres` (on `DATABASE_URL`), `bullmq` (on `REDIS_URL`) or `none` (no `Jobs` service: such plugins wait) |
+| `REDIS_URL`         | none, required for `bullmq` | The cache's Redis URL (above); `REDIS_URL_FILE` reads it from a file                                       |
+| `JOBS_REDIS_PREFIX` | `ntplatform`                | First part of every BullMQ key (`<prefix>:<plugin id>:<job>`): one per host group sharing a Redis          |
+
+`postgres` is the default because the API needs PostgreSQL anyway: plugins get their jobs without
+another service. The API imports the chosen backend only, with a dynamic import: under `postgres`
+or `none`, nothing of BullMQ is loaded. A host whose chosen backend is not installed stops at
+startup with the `jobs.backend.not_installed` event.
+
+Install only the backend you use. In a host of your own, `bun add @neotamia/ntplatform-jobs-postgres`,
+or `bun add @neotamia/ntplatform-jobs-bullmq` for BullMQ (with Effect as their peer). This
+repository's workspace installs both, as the workshop of the packages; the API image installs only
+those of its `JOBS_BACKENDS` build argument (`postgres` by default, see
+[Docker deployment](deploy/README.md#images)).
+
+- `@neotamia/ntplatform-jobs-postgres` keeps its tables in the `ntplatform_jobs` schema, migrated
+  under an advisory lock with `runJobsMigrations` before the host serves traffic. Workers wake at
+  once on any host through `LISTEN/NOTIFY` when a job becomes ready, and also poll every second
+  (`pollInterval`) in case a notification was missed: at rest, two short indexed queries per
+  queue and per poll.
+- `@neotamia/ntplatform-jobs-bullmq` runs BullMQ on Bun's built-in Redis client, so neither
+  `ioredis` nor another Redis driver is installed.
+
+`bun run test:modularity` covers the jobs backends too: the API on `postgres` (from its sources
+and from its bundle) and on `none` resolves no BullMQ code, an npm project on
+`@neotamia/ntplatform-jobs-postgres` installs none, and the controls on `bullmq` show BullMQ
+without any Redis driver.
+
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 ### Uses
@@ -241,8 +330,9 @@ packages/contracts  framework-independent Effect schemas of the admin API
 packages/api-client typed Eden client of the host routes (health, readiness, admin API)
 packages/dashboard  Nuxt layer: dashboard shell, plugin admin pages, plugin layer discovery
 packages/database   Drizzle schema, migrations and repositories
+packages/jobs-*     backends of the SDK's `/jobs` port: `jobs-postgres` (no Redis), `jobs-bullmq`
 packages/config     shared TypeScript configuration
-packages/test-utils reusable test helpers
+packages/test-utils reusable test helpers, and the contract suite every jobs backend passes
 plugins/example     example plugin: a small hexagonal domain, v1 routes and a periodic task
 ```
 
@@ -283,8 +373,9 @@ bun add @neotamia/ntplatform-sdk 'effect@^4.2.2'
 ```
 
 An API can compose `@neotamia/ntplatform-core`, `@neotamia/ntplatform-http` and
-`@neotamia/ntplatform-database`, plus the cache backend it chose: `@neotamia/ntplatform-cache-memory`
-or `@neotamia/ntplatform-cache-redis`. For a Nuxt application, extend
+`@neotamia/ntplatform-database`, plus the cache backend it chose (`@neotamia/ntplatform-cache-memory`
+or `@neotamia/ntplatform-cache-redis`) and the jobs backend it chose (`@neotamia/ntplatform-jobs-postgres`
+or `@neotamia/ntplatform-jobs-bullmq`). For a Nuxt application, extend
 [`@neotamia/ntplatform-dashboard`](packages/dashboard/README.md). The host client and shared
 schemas are available as `@neotamia/ntplatform-api-client` and `@neotamia/ntplatform-contracts`.
 
