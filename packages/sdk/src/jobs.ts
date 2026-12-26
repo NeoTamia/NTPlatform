@@ -240,6 +240,7 @@ interface CommonEnqueueOptions {
   /**
    * Idempotency key: while a job of the queue with this key is kept (pending, running, or finished
    * within the backend's retention), enqueueing it again adds nothing and returns that job's id.
+   * Keys starting with `schedule:` are the backends' own, for the occurrences of cron schedules.
    */
   readonly key?: string;
 }
