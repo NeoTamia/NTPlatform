@@ -544,6 +544,50 @@ describe("Better Auth backend", () => {
     expect(reset.status).toBe(404);
   });
 
+  test("a session inserted after its account was disabled cannot act", async () => {
+    await backend.createUser({ email: "racer@example.test", name: "Racer", password });
+    const cookie = await signIn("racer@example.test", password);
+    const token = decodeURIComponent(cookie.split(";")[0]?.split("=")[1] ?? "").split(".")[0] ?? "";
+    // A sign-in checked the account just before the operator disabled it, and inserts its
+    // session just after the sessions were deleted: simulated by putting the row back.
+    const [row] = await sql`select * from ntplatform_auth.session where token = ${token}`;
+    await backend.disableUser("racer@example.test");
+    await sql`insert into ntplatform_auth.session ${sql(row ?? {})}`;
+    expect(await (await request("/api/v1/me", asUser(cookie))).json()).toMatchObject({ principal: null });
+    expect((await request("/api/v1/plugins", asUser(cookie))).status).toBe(403);
+    // Nor does the dashboard take it for a signed-in user.
+    const answer = await request("/api/auth/get-session", asUser(cookie));
+    expect(await answer.json()).toBeNull();
+    await backend.enableUser("racer@example.test");
+  });
+
+  test("a session whose account is disabled while it is created is deleted", async () => {
+    await backend.createUser({ email: "late@example.test", name: "Late", password });
+    // The operator disables the account between the hook's check and the insert: a trigger does
+    // it while the row goes in.
+    await sql`create function ntplatform_auth.disable_on_insert() returns trigger language plpgsql as $$
+      begin update ntplatform_auth.user set disabled_at = now() where id = new.user_id; return new; end $$`;
+    await sql`create trigger disable_on_insert before insert on ntplatform_auth.session
+      for each row execute function ntplatform_auth.disable_on_insert()`;
+    try {
+      const response = await request("/api/auth/sign-in/email", {
+        method: "POST",
+        headers: { origin: dashboard, "content-type": "application/json" },
+        body: JSON.stringify({ email: "late@example.test", password }),
+      });
+      const sessions = await sql`select s.id from ntplatform_auth.session s join ntplatform_auth.user u
+        on u.id = s.user_id where u.email = 'late@example.test'`;
+      expect(sessions).toHaveLength(0);
+      if (response.status === 200) {
+        const me = await request("/api/v1/me", asUser(sessionCookieOf(response)));
+        expect(await me.json()).toMatchObject({ principal: null });
+      }
+    } finally {
+      await sql`drop trigger disable_on_insert on ntplatform_auth.session`;
+      await sql`drop function ntplatform_auth.disable_on_insert()`;
+    }
+  });
+
   test("sign-up is closed unless the host opens it", async () => {
     const body = JSON.stringify({ email: "new@example.test", password, name: "New" });
     const init = { method: "POST", headers: { origin: dashboard, "content-type": "application/json" }, body };

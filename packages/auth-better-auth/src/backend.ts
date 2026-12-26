@@ -141,6 +141,24 @@ export type BetterAuthBackend = Awaited<ReturnType<typeof createBetterAuthBacken
 /** Most users whose role rules are kept in memory at once. */
 const ROLES_CACHE_MAX_ENTRIES = 10_000;
 
+/** What Better Auth answers for a session, as far as `usable` reads it. */
+interface SessionAnswer {
+  readonly user: { readonly disabledAt?: Date | string | null };
+}
+
+const isSessionAnswer = (value: unknown): value is SessionAnswer =>
+  typeof value === "object" &&
+  value !== null &&
+  "user" in value &&
+  typeof value.user === "object" &&
+  value.user !== null;
+
+/**
+ * Whether a session found by Better Auth may act: not when its account is disabled. Disabling an
+ * account deletes its sessions, but a sign-in checked just before may insert one just after.
+ */
+const usable = (found: SessionAnswer): boolean => !found.user.disabledAt;
+
 /** Better Auth's routes the backend closes (404): see `disabledPaths` below. */
 export const DISABLED_PATHS = [
   "/update-user",
@@ -207,6 +225,18 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
         if (context.path !== "/change-password") return undefined;
         return { context: { body: { ...context.body, revokeOtherSessions: true } } };
       }),
+      // `get-session` answers null for a session the platform API would refuse (see `usable`), so
+      // that the dashboard never takes a disabled account for a signed-in one.
+      after: createAuthMiddleware(async context => {
+        if (context.path !== "/get-session") return undefined;
+        const found: unknown = context.context.returned;
+        if (!isSessionAnswer(found) || usable(found)) return undefined;
+        return context.json(null);
+      }),
+    },
+    // Read with every session: a session is only usable while its account is (see `usable`).
+    user: {
+      additionalFields: { disabledAt: { type: "date", required: false, input: false } },
     },
     session: {
       expiresIn: options.sessionExpiresIn ?? 60 * 60 * 24 * 7,
@@ -250,6 +280,15 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
               .from(user)
               .where(eq(user.id, created.userId));
             return owner?.disabledAt ? false : undefined;
+          },
+          // The check above and the insert are not one transaction: an operator may disable the
+          // account in between. Checked again once the session exists, which then goes.
+          after: async created => {
+            const [owner] = await db
+              .select({ disabledAt: user.disabledAt })
+              .from(user)
+              .where(eq(user.id, created.userId));
+            if (owner?.disabledAt) await db.delete(session).where(eq(session.id, created.id));
           },
         },
       },
@@ -305,7 +344,7 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
       headers: request.headers,
       query: { disableRefresh: true, disableCookieCache: true },
     });
-    if (!found) return anonymous;
+    if (!found || !usable(found)) return anonymous;
     const { id, name, email } = found.user;
     const principal: Principal = { id, displayName: name.trim() || email, email };
     return { ability: createPlatformAbility(await rulesOf(id)), principal };
