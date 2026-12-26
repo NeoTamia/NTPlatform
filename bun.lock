@@ -24,6 +24,8 @@
         "@neotamia/ntplatform-core": "workspace:*",
         "@neotamia/ntplatform-database": "workspace:*",
         "@neotamia/ntplatform-http": "workspace:*",
+        "@neotamia/ntplatform-jobs-bullmq": "workspace:*",
+        "@neotamia/ntplatform-jobs-postgres": "workspace:*",
         "@neotamia/ntplatform-sdk": "workspace:*",
         "drizzle-orm": "catalog:",
         "effect": "catalog:",
