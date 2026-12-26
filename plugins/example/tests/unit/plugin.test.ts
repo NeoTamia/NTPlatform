@@ -42,7 +42,10 @@ const abilities = Layer.effect(
       forRequest: request => {
         const text = request.headers.get("x-reader");
         if (text === null) return bearer.forRequest(request);
-        return Effect.succeed(createPlatformAbility([{ action: "read", subject: "Note", conditions: { text } }]));
+        return Effect.succeed({
+          ability: createPlatformAbility([{ action: "read", subject: "Note", conditions: { text } }]),
+          principal: undefined,
+        });
       },
     })
   )

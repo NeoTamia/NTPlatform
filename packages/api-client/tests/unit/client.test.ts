@@ -108,4 +108,15 @@ describe("host client", () => {
       timeout.mockRestore();
     }
   });
+
+  test("sends cookies only when asked to", async () => {
+    const calls = spyOn(globalThis, "fetch");
+    try {
+      await createHostClient(baseURL, { credentials: "include" }).api.v1.plugins.get();
+      await createHostClient(baseURL).api.v1.plugins.get();
+      expect(calls.mock.calls.map(([, init]) => init?.credentials)).toEqual(["include", undefined]);
+    } finally {
+      calls.mockRestore();
+    }
+  });
 });

@@ -1,8 +1,12 @@
 /**
- * Authorization port of the HTTP layer: what the caller of a request may do, as a CASL ability.
+ * Authentication and authorization port of the HTTP layer: who sends a request (its principal, or
+ * nobody) and what they may do (a CASL ability).
  *
- * The host injects the implementation (a session, an identity provider, ...). A denial is the
- * `Forbidden` failure, which the admin API answers with a 403 `FORBIDDEN`.
+ * The host injects one implementation: the admin token ({@link RequestAbilities.bearerToken}),
+ * cookie sessions (`@neotamia/ntplatform-auth-better-auth`), or tomorrow the access tokens of an
+ * OpenID Connect provider. Plugins never see the port: they read the result through
+ * `Http.context(request)`, which stays the same whichever implementation the host chose. A denial
+ * is the `Forbidden` failure, which the admin API answers with a 403 `FORBIDDEN`.
  *
  * @module
  */
@@ -14,13 +18,26 @@ import {
   type PlatformAbility,
   type SubjectInstance,
 } from "@neotamia/ntplatform-sdk/abilities";
+import type { Principal } from "@neotamia/ntplatform-sdk/http";
 import { Context, Data, Effect, Layer } from "effect";
 
 export class Forbidden extends Data.TaggedError("Forbidden")<{}> {}
 
+/** The caller of a request, as the port identified and authorized them. */
+export interface RequestCaller {
+  /** What the caller may do. Anonymous callers get an ability too, usually one that grants nothing. */
+  readonly ability: PlatformAbility;
+  /** Who the caller is; `undefined` when nobody is identified (anonymous, or the admin token). */
+  readonly principal: Principal | undefined;
+}
+
 export interface RequestAbilitiesShape {
-  /** Builds the ability of the caller of this request. */
-  readonly forRequest: (request: Request) => Effect.Effect<PlatformAbility>;
+  /**
+   * Identifies and authorizes the caller of this request, once per request. A credential that is
+   * missing, invalid or expired is not a failure: the caller is anonymous. A backend that cannot
+   * answer (its database is down) dies, which the host answers with a 500.
+   */
+  readonly forRequest: (request: Request) => Effect.Effect<RequestCaller>;
 }
 
 export class RequestAbilities extends Context.Service<RequestAbilities, RequestAbilitiesShape>()(
@@ -32,8 +49,9 @@ export class RequestAbilities extends Context.Service<RequestAbilities, RequestA
    */
   static bearerToken(token: string | undefined): Layer.Layer<RequestAbilities> {
     const expected = token ? digest(token) : undefined;
-    const admin = createPlatformAbility(everything);
-    const nobody = createPlatformAbility();
+    // The token names nobody: its bearer has every right and no identity.
+    const admin: RequestCaller = { ability: createPlatformAbility(everything), principal: undefined };
+    const nobody: RequestCaller = { ability: createPlatformAbility(), principal: undefined };
     return Layer.succeed(RequestAbilities, {
       forRequest: request =>
         Effect.sync(() => {
@@ -41,6 +59,13 @@ export class RequestAbilities extends Context.Service<RequestAbilities, RequestA
           // Comparing digests keeps the comparison constant-time whatever the presented length.
           return expected && presented && timingSafeEqual(digest(presented), expected) ? admin : nobody;
         }),
+    });
+  }
+
+  /** A port that grants `ability` to every request, anonymously: for tests and examples. */
+  static fixed(ability: PlatformAbility): Layer.Layer<RequestAbilities> {
+    return Layer.succeed(RequestAbilities, {
+      forRequest: () => Effect.succeed({ ability, principal: undefined }),
     });
   }
 }

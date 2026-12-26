@@ -9,6 +9,10 @@ export interface LogFields {
   port?: number;
   plugin?: string;
   errorType?: string;
+  /** The authentication backend the host runs (`token`, `better-auth`). */
+  backend?: string;
+  /** A role id, as the authentication backend stores it. */
+  role?: string;
 }
 
 export type Log = (level: "info" | "warn" | "error", event: string, fields?: LogFields) => void;
