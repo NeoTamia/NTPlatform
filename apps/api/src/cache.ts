@@ -15,5 +15,5 @@ export async function loadCacheStore(env: CacheEnv): Promise<Layer.Layer<CacheSt
     return redisCacheStore({ url: env.url, keyPrefix: env.keyPrefix });
   }
   const { memoryCacheStore } = await import("@neotamia/ntplatform-cache-memory");
-  return memoryCacheStore({ maxEntries: env.maxEntries });
+  return memoryCacheStore({ maxEntries: env.maxEntries, maxBytes: env.maxBytes });
 }

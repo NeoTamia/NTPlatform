@@ -18,6 +18,7 @@ const keys = [
   "PLUGINS_RETRY_SECONDS",
   "CACHE_BACKEND",
   "CACHE_MAX_ENTRIES",
+  "CACHE_MAX_BYTES",
   "CACHE_KEY_PREFIX",
   "REDIS_URL",
   "REDIS_URL_FILE",
@@ -136,9 +137,9 @@ describe("API environment", () => {
 
   test("uses the memory cache unless CACHE_BACKEND chooses redis", async () => {
     setEnv({});
-    expect((await loadApiEnv()).cache).toEqual({ backend: "memory", maxEntries: 10_000 });
-    setEnv({ CACHE_MAX_ENTRIES: "50" });
-    expect((await loadApiEnv()).cache).toEqual({ backend: "memory", maxEntries: 50 });
+    expect((await loadApiEnv()).cache).toEqual({ backend: "memory", maxEntries: 10_000, maxBytes: 67_108_864 });
+    setEnv({ CACHE_MAX_ENTRIES: "50", CACHE_MAX_BYTES: "4096" });
+    expect((await loadApiEnv()).cache).toEqual({ backend: "memory", maxEntries: 50, maxBytes: 4096 });
     setEnv({ CACHE_BACKEND: "redis", REDIS_URL: "redis://cache:6379/2", CACHE_KEY_PREFIX: "staging" });
     expect((await loadApiEnv()).cache).toEqual({ backend: "redis", url: "redis://cache:6379/2", keyPrefix: "staging" });
 
@@ -168,5 +169,7 @@ describe("API environment", () => {
     await expect(loadApiEnv()).rejects.toThrow("CACHE_KEY_PREFIX must be");
     setEnv({ CACHE_MAX_ENTRIES: "0" });
     await expect(loadApiEnv()).rejects.toThrow("CACHE_MAX_ENTRIES must be a positive integer");
+    setEnv({ CACHE_MAX_BYTES: "1.5" });
+    await expect(loadApiEnv()).rejects.toThrow("CACHE_MAX_BYTES must be a positive integer");
   });
 });

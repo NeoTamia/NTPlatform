@@ -170,12 +170,15 @@ dependencies, and the API imports the one `CACHE_BACKEND` names when it starts, 
 | Variable                       | Default      | Meaning                                                                                        |
 | ------------------------------ | ------------ | ---------------------------------------------------------------------------------------------- |
 | `CACHE_BACKEND`                | `memory`     | `memory` (`@neotamia/ntplatform-cache-memory`) or `redis` (`@neotamia/ntplatform-cache-redis`) |
-| `CACHE_MAX_ENTRIES`            | `10000`      | `memory`: most entries held across every plugin; past it, the least recently used goes         |
+| `CACHE_MAX_ENTRIES`            | `10000`      | `memory`: most entries held, across every plugin; each plugin holds half at most               |
+| `CACHE_MAX_BYTES`              | `67108864`   | `memory`: most bytes of keys, values and tags (64 MiB), with the same half per plugin          |
 | `REDIS_URL` / `REDIS_URL_FILE` | none         | `redis`: required, a `redis://`, `rediss://` or `valkey://` URL with credentials and database  |
 | `CACHE_KEY_PREFIX`             | `ntplatform` | `redis`: first segment of every key (`<prefix>:<plugin id>:...`), one per host or environment  |
 
 The memory backend lives in the API process: entries are lost on restart and not shared between
-replicas. The Redis backend uses Bun's native client: Redis TTLs, tags as sorted sets scored by
+replicas. Past a plugin's half of either bound, its writes evict its own least recently used
+entries, so one plugin cannot flush the others; past the whole bound, the least recently used
+entries go. A value whose JSON exceeds 1 MiB is refused by every backend (`MAX_CACHE_VALUE_BYTES`). The Redis backend uses Bun's native client: Redis TTLs, tags as sorted sets scored by
 expiry (Lua scripts keep them exact, drop expired members on each write and expire them with their
 last entry), prefix invalidation with `SCAN` (never `KEYS`), a 2-second bound on each command, and
 the connection closed when the host stops, after its plugins. It needs a standalone Redis 7+ or

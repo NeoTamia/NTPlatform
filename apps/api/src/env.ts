@@ -15,7 +15,13 @@ export interface PluginsEnv {
 
 /** The cache backend behind the plugins' `Cache` service. */
 export type CacheEnv =
-  | { backend: "memory"; /** Most entries held, across every plugin. */ maxEntries: number }
+  | {
+      backend: "memory";
+      /** Most entries held, across every plugin; each one holds half at most. */
+      maxEntries: number;
+      /** Most bytes held, across every plugin; each one holds half at most. */
+      maxBytes: number;
+    }
   | {
       backend: "redis";
       url: string;
@@ -116,7 +122,9 @@ export async function loadCacheEnv(): Promise<CacheEnv> {
     if (!Number.isSafeInteger(maxEntries) || maxEntries < 1) {
       throw new Error("CACHE_MAX_ENTRIES must be a positive integer");
     }
-    return { backend, maxEntries };
+    const maxBytes = Number(process.env.CACHE_MAX_BYTES?.trim() || String(64 * 1024 * 1024));
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error("CACHE_MAX_BYTES must be a positive integer");
+    return { backend, maxEntries, maxBytes };
   }
   if (backend !== "redis") throw new Error("CACHE_BACKEND must be memory or redis");
   const url = await readSecret("REDIS_URL");

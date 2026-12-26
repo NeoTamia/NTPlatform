@@ -119,7 +119,10 @@ describe("host cache", () => {
   });
 
   test("loads the memory backend from the environment's choice", async () => {
-    await start({ cache: await loadCacheStore({ backend: "memory", maxEntries: 10 }), plugins: [writer] });
+    await start({
+      cache: await loadCacheStore({ backend: "memory", maxEntries: 10, maxBytes: 1024 }),
+      plugins: [writer],
+    });
     expect((await status("writer")).state).toBe("enabled");
   });
 });
