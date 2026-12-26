@@ -446,6 +446,25 @@ describe("Better Auth backend", () => {
     await expect(backend.setPassword("leaver@example.test", "short")).rejects.toMatchObject({ code: "INVALID_INPUT" });
   });
 
+  test("closes the routes the backend does not offer", async () => {
+    const cookie = await signIn("operator@example.test", password);
+    const update = await request("/api/auth/update-user", {
+      method: "POST",
+      headers: { cookie, origin: dashboard, "content-type": "application/json" },
+      body: JSON.stringify({ name: "Renamed" }),
+    });
+    expect(update.status).toBe(404);
+    expect(await update.json()).toMatchObject({ code: "NOT_FOUND" });
+    // Nothing creates a reset token any more (above), so the reset link itself has nothing to check.
+    expect((await request("/api/auth/verify-email?token=x")).status).toBe(404);
+    const reset = await request("/api/auth/request-password-reset", {
+      method: "POST",
+      headers: { origin: dashboard, "content-type": "application/json" },
+      body: JSON.stringify({ email: "operator@example.test" }),
+    });
+    expect(reset.status).toBe(404);
+  });
+
   test("sign-up is closed unless the host opens it", async () => {
     const body = JSON.stringify({ email: "new@example.test", password, name: "New" });
     const init = { method: "POST", headers: { origin: dashboard, "content-type": "application/json" }, body };

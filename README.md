@@ -187,6 +187,11 @@ kept in step with the plugin's code, and operators assign them.
 Build the dashboard with the same `AUTH_BACKEND`: `better-auth` adds the sign-in page and the
 session to the dashboard (its admin client then sends the cookie, never a token).
 
+For plugin authors, with cookie sessions: a `GET` (or `HEAD`, `OPTIONS`) request passes no origin
+check, and `SameSite=Lax` still sends the session cookie when another site links the user to a
+page with a top-level `GET`. A `GET` route must therefore never change anything; only the other
+methods are refused from an untrusted origin.
+
 A project derived from this template that keeps the admin token removes Better Auth altogether:
 
 - `apps/api`: the `@neotamia/ntplatform-auth-better-auth` dependency, `src/auth/` and

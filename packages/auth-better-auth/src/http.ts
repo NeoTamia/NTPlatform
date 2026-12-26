@@ -70,7 +70,9 @@ export async function withProblemErrors(response: Response, requestId: string | 
         ? given
         : response.status === 429
           ? "TOO_MANY_REQUESTS"
-          : "HTTP_ERROR";
+          : response.status === 404
+            ? "NOT_FOUND"
+            : "HTTP_ERROR";
   const headers = new Headers(response.headers);
   for (const name of ["content-length", "content-encoding", "transfer-encoding"]) headers.delete(name);
   return problemResponse(response.status, code, requestId, headers);
