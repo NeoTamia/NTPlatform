@@ -15,8 +15,10 @@
     "@casl/ability": "catalog:",
     "@casl/vue": "catalog:",
     "@neotamia/ntplatform-dashboard": "workspace:*",
+    "@nuxt/ui": "catalog:",
     "effect": "catalog:",
     "nuxt": "catalog:",
+    "tailwindcss": "catalog:",
     "vue": "catalog:",
     "vue-router": "catalog:"
   },
