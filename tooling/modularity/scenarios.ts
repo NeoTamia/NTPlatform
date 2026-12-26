@@ -10,7 +10,10 @@
  * @module
  */
 
-/** Packages of optional backends. No host loads them unless it chose them. */
+/**
+ * Packages of optional backends. No host loads them unless it chose them. Each optional backend
+ * package of NTPlatform (`-redis`, `-bullmq`, an auth provider...) must match one of these.
+ */
 export const OPTIONAL_BACKENDS: readonly RegExp[] = [
   /^(bullmq|ioredis|redis)$/u,
   /^@redis\//u,
@@ -22,8 +25,11 @@ export type Project =
   | { readonly kind: "workspace"; /** Working directory, relative to the repository. */ readonly cwd: string }
   | {
       readonly kind: "packed";
-      /** Components of `dist/npm/<component>.tgz` the project depends on. */
-      readonly packages: readonly string[];
+      /**
+       * The project depends on every archive of `dist/npm` but those whose package matches one of
+       * these: a package of the core that declares an optional backend brings it in, and fails.
+       */
+      readonly except: readonly RegExp[];
       /** Its other dependencies; `catalog:` takes the root catalog's version. */
       readonly dependencies: Readonly<Record<string, string>>;
     };
@@ -92,12 +98,8 @@ export const scenarios: readonly Scenario[] = [
     required: ["@neotamia/ntplatform-cache-redis"],
   },
   {
-    name: "an npm project on the core and the memory cache installs and loads no Redis code",
-    project: {
-      kind: "packed",
-      packages: ["sdk", "core", "cache-memory"],
-      dependencies: { effect: "catalog:" },
-    },
+    name: "an npm project on every package but the optional backends installs and loads none of them",
+    project: { kind: "packed", except: OPTIONAL_BACKENDS, dependencies: { effect: "catalog:" } },
     entry: "host.ts",
     mustSucceed: true,
     forbidden: OPTIONAL_BACKENDS,

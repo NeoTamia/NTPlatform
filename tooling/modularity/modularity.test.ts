@@ -71,10 +71,9 @@ async function packedProject(project: Extract<Scenario["project"], { kind: "pack
   const directory = await mkdtemp(join(tmpdir(), "ntplatform-modularity-"));
   temporary.push(directory);
   const all = [...new Bun.Glob("*.tgz").scanSync({ cwd: archives })].map(file => file.replace(/\.tgz$/u, ""));
+  if (all.length === 0) throw new Error("dist/npm holds no archive: run bun run pack:npm");
   const archive = (component: string) => `file:${join(archives, `${component}.tgz`)}`;
-  for (const component of project.packages) {
-    if (!all.includes(component)) throw new Error(`dist/npm/${component}.tgz is missing: run bun run pack:npm`);
-  }
+  const chosen = all.filter(component => !project.except.some(pattern => pattern.test(packageName(component))));
   await writeFile(
     join(directory, "package.json"),
     JSON.stringify({
@@ -82,7 +81,7 @@ async function packedProject(project: Extract<Scenario["project"], { kind: "pack
       private: true,
       type: "module",
       dependencies: {
-        ...Object.fromEntries(project.packages.map(component => [packageName(component), archive(component)])),
+        ...Object.fromEntries(chosen.map(component => [packageName(component), archive(component)])),
         ...Object.fromEntries(Object.entries(project.dependencies).map(([dep, spec]) => [dep, version(spec, dep)])),
       },
       // A package that depends on another one of the release gets the archive, never the registry.
