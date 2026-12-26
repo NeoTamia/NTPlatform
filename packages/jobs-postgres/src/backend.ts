@@ -783,9 +783,9 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
                   .returning({ parentId: jobs.parentId });
                 if (done !== undefined && done.parentId !== null)
                   await childrenDone(tx, plugin, done.parentId, 1, ready);
-                return ready;
+                return { ready, recorded: done !== undefined };
               })
-            ).pipe(Effect.tap(ready => Effect.sync(() => wakeAll(ready))));
+            ).pipe(Effect.tap(({ ready }) => Effect.sync(() => wakeAll(ready))));
 
           const failAttempt = (row: Claimed, type: string, retry: boolean) =>
             record(() =>
@@ -800,7 +800,7 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
                     },
                     row.attempts
                   );
-                  await tx
+                  const retried = await tx
                     .update(jobs)
                     .set({
                       state: "waiting",
@@ -809,11 +809,12 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
                       lockToken: null,
                       lockedUntil: null,
                     })
-                    .where(fenced(row));
-                  return { ready, final: false };
+                    .where(fenced(row))
+                    .returning({ id: jobs.id });
+                  return { ready, final: false, recorded: retried.length > 0 };
                 }
-                await failForGood(tx, plugin, row.id, type, row.lockToken, ready);
-                return { ready, final: true };
+                const failed = await failForGood(tx, plugin, row.id, type, row.lockToken, ready);
+                return { ready, final: true, recorded: failed };
               })
             ).pipe(Effect.tap(({ ready }) => Effect.sync(() => wakeAll(ready))));
 
@@ -834,7 +835,15 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
                       log.warn("job lease lost", { ...fields, id: String(row.id), reason: lost })
                     );
                   }
-                  if (Exit.isSuccess(exit)) return complete(row, exit.value);
+                  // The outcome touched no row: another host took the job meanwhile, unnoticed.
+                  const leaseLost = Effect.sync(() =>
+                    log.warn("job lease lost", { ...fields, id: String(row.id), reason: "refused" })
+                  );
+                  if (Exit.isSuccess(exit)) {
+                    return complete(row, exit.value).pipe(
+                      Effect.flatMap(({ recorded }) => (recorded ? Effect.void : leaseLost))
+                    );
+                  }
                   const interrupted = Cause.hasInterruptsOnly(exit.cause);
                   if (interrupted && closing) return release(row);
                   const failure = Cause.findError(exit.cause);
@@ -842,16 +851,18 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
                   const type = interrupted ? INTERRUPTED : errorType(error);
                   const retry = interrupted || !Result.isSuccess(failure) || job.isRetryable(error);
                   return failAttempt(row, type, retry).pipe(
-                    Effect.tap(({ final }) =>
-                      Effect.sync(() =>
-                        log.warn("job attempt failed", {
-                          ...fields,
-                          id: String(row.id),
-                          attempt: row.attempts,
-                          errorType: type,
-                          final,
-                        })
-                      )
+                    Effect.flatMap(({ final, recorded }) =>
+                      recorded
+                        ? Effect.sync(() =>
+                            log.warn("job attempt failed", {
+                              ...fields,
+                              id: String(row.id),
+                              attempt: row.attempts,
+                              errorType: type,
+                              final,
+                            })
+                          )
+                        : leaseLost
                     )
                   );
                 }),

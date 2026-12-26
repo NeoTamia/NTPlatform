@@ -887,50 +887,75 @@ export function jobsContract(target: JobsContractTarget): void {
         }
       }, 30_000);
 
-      test("drop the outcome of a holder that finishes after losing its lease", async () => {
-        // A long lease: the holder renews it rarely, and finishes before it notices the loss.
-        const holder = await openHost(target, { lease: target.holderLease ?? "30 seconds" });
-        const taker = await openHost(target);
-        try {
-          const id = testPluginId();
-          const [a, b] = await Promise.all([holder.plugin(id), taker.plugin(id)]);
-          let takerStarted = false;
-          const { promise: takerGate, resolve: release } = Promise.withResolvers<void>();
-          const late = defineJob({
-            name: "late",
-            payload: Empty,
-            result: Schema.String,
-            handler: () =>
-              Effect.promise(() => eventually(() => (takerStarted ? true : undefined), { timeout: 20_000 })).pipe(
-                Effect.as("a")
-              ),
-          });
-          const current = defineJob({
-            name: "late",
-            payload: Empty,
-            result: Schema.String,
-            handler: () =>
-              Effect.sync(() => (takerStarted = true)).pipe(
-                Effect.andThen(Effect.promise(() => takerGate)),
-                Effect.as("b")
-              ),
-          });
-          await a.run(a.jobs.work(late));
-          const job = await a.run(a.jobs.enqueue(late, {}));
-          await settled(a, late, job, ["active"]);
-          await target.expireLease(id, "late", job);
-          await b.run(b.jobs.work(current));
-          await eventually(() => (takerStarted ? true : undefined), { timeout: 15_000, what: "the taker to start" });
-          // The holder finishes now, the taker still runs: the holder's outcome must not count.
-          await Bun.sleep(300);
-          const meanwhile = Option.getOrUndefined(await b.run(b.jobs.get(current, job)));
-          expect(meanwhile?.state).toBe("active");
-          release();
-          expect(await settled(b, current, job)).toEqual({ id: job, state: "completed", result: "b" });
-        } finally {
-          await Promise.all([holder.close(), taker.close()]);
-        }
-      }, 30_000);
+      test.each(["finishes", "fails"] as const)(
+        "drop the outcome of a holder that %s after losing its lease",
+        async outcome => {
+          // A long lease: the holder renews it rarely, and finishes before it notices the loss.
+          const holder = await openHost(target, { lease: target.holderLease ?? "30 seconds" });
+          const taker = await openHost(target);
+          try {
+            const id = testPluginId();
+            const [a, b] = await Promise.all([holder.plugin(id), taker.plugin(id)]);
+            let takerStarted = false;
+            const { promise: takerGate, resolve: release } = Promise.withResolvers<void>();
+            const { promise: holderGate, resolve: releaseHolder } = Promise.withResolvers<void>();
+            let holderRuns = 0;
+            const late = defineJob({
+              name: "late",
+              payload: Empty,
+              result: Schema.String,
+              attempts: 1,
+              handler: () =>
+                Effect.promise(() => holderGate).pipe(
+                  // Taken back by the holder's own worker before it closes: held until the close.
+                  Effect.andThen(() => (++holderRuns > 1 ? Effect.never : Effect.void)),
+                  Effect.andThen(
+                    outcome === "fails" ? Effect.fail(new SecretFailure({ secret: SECRET })) : Effect.succeed("a")
+                  )
+                ),
+            });
+            const current = defineJob({
+              name: "late",
+              payload: Empty,
+              result: Schema.String,
+              handler: () =>
+                Effect.sync(() => (takerStarted = true)).pipe(
+                  Effect.andThen(Effect.promise(() => takerGate)),
+                  Effect.as("b")
+                ),
+            });
+            await a.run(a.jobs.work(late));
+            const job = await a.run(a.jobs.enqueue(late, {}));
+            await settled(a, late, job, ["active"]);
+            await target.expireLease(id, "late", job);
+            if (outcome === "fails") {
+              // Failing at once, before its next renewal tells it: only the outcome shows the loss.
+              releaseHolder();
+              await eventually(() => (a.logs.some(line => line.message === "job lease lost") ? true : undefined), {
+                what: "the holder to see the loss",
+              });
+              // Its worker, free again, takes the job back: closing it gives the job to the taker.
+              await a.close();
+            }
+            await b.run(b.jobs.work(current));
+            await eventually(() => (takerStarted ? true : undefined), { timeout: 15_000, what: "the taker to start" });
+            // The holder finishes now, the taker still runs: the holder's outcome must not count.
+            releaseHolder();
+            await Bun.sleep(300);
+            const meanwhile = Option.getOrUndefined(await b.run(b.jobs.get(current, job)));
+            expect(meanwhile?.state).toBe("active");
+            release();
+            expect(await settled(b, current, job)).toEqual({ id: job, state: "completed", result: "b" });
+            // The holder says it lost the job, never that its attempt failed (for good, or at all).
+            const lost = a.logs.find(line => line.message === "job lease lost");
+            expect((lost?.data as { reason?: string } | undefined)?.reason).toBe("refused");
+            expect(a.logs.some(line => line.message === "job attempt failed")).toBe(false);
+          } finally {
+            await Promise.all([holder.close(), taker.close()]);
+          }
+        },
+        30_000
+      );
 
       test("take back the job of a host killed while it ran, once its lease expired", async () => {
         const work = await mkdtemp(join(tmpdir(), "ntplatform-jobs-crash-"));

@@ -367,9 +367,15 @@ export const makeBullmqJobs = (options: BullmqJobsOptions): Effect.Effect<JobsBa
             };
             running.set(id, entry);
             const exit = await Effect.runPromise(Fiber.await(fiber)).finally(() => running.delete(id));
-            // Another worker has the job: nothing of this attempt is recorded.
-            if (entry.lost !== undefined) {
-              log.warn("job lease lost", { job: job.name, id, reason: entry.lost });
+            // Another worker took the job, noticed or not (its lock is no longer this attempt's):
+            // nothing of this attempt is recorded, and BullMQ would refuse it anyway.
+            const lost =
+              entry.lost ??
+              (closing || (await raw.send("GET", [`${prefix}:${job.name}:${id}:lock`])) === token
+                ? undefined
+                : "refused");
+            if (lost !== undefined) {
+              log.warn("job lease lost", { job: job.name, id, reason: lost });
               throw new WaitingError();
             }
             if (Exit.isSuccess(exit)) return exit.value;
