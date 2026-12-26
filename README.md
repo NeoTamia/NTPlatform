@@ -184,8 +184,16 @@ last entry), prefix invalidation with `SCAN` (never `KEYS`), a 2-second bound on
 the connection closed when the host stops, after its plugins. It needs a standalone Redis 7+ or
 Valkey; Redis Cluster is not supported. For development, `docker compose --profile redis up -d
 redis` starts one on `127.0.0.1:${REDIS_HOST_PORT:-56399}`. A host built on the packages that does
-not want Redis installs only `@neotamia/ntplatform-cache-memory`; `bun run test:modularity` checks
-that such a project, and the API on `memory`, neither install nor load any Redis code.
+not want Redis installs only `@neotamia/ntplatform-cache-memory` and deletes the `redis` branch of
+`apps/api/src/cache.ts`: `bun check` and `bun build` resolve every `import()`, so the package cannot
+go while that branch stays. `bun run test:modularity` checks that a project built from the npm
+archives, and the API on `memory` up to serving requests, neither install nor load any Redis code.
+
+`bun build` inlines both backends in the API's bundle. A module only imported dynamically sits in
+an `__esm` initializer that the `import()` runs: before it, only hoisted declarations and constant
+strings are evaluated, so the Redis backend neither connects nor computes anything on `memory`.
+`bun tooling/modularity/bundle.ts apps/api/src/index.ts` lists what the bundle inlines, and the
+modularity check fails if an optional backend is inlined eagerly.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
