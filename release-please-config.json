@@ -63,6 +63,10 @@
       "component": "api-client",
       "release-type": "node"
     },
+    "packages/auth-better-auth": {
+      "component": "auth-better-auth",
+      "release-type": "node"
+    },
     "packages/contracts": {
       "component": "contracts",
       "release-type": "node"

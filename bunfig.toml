@@ -17,6 +17,7 @@ ignorePatterns = [
   "**/renovate.json5",
   # drizzle-kit owns the generated migrations and their snapshots.
   "packages/database/migrations/**",
+  "packages/auth-better-auth/auth-migrations/**",
   "packages/database/tests/fixtures/*/migrations/**",
 ]
 

@@ -1,0 +1,80 @@
+# @neotamia/ntplatform-auth-better-auth
+
+Better Auth backend of NTPlatform: accounts with an email and a password, cookie sessions, and
+roles whose rules become the caller's CASL ability. It implements the HTTP layer's
+`RequestAbilities` port, so plugins keep reading `Http.context(request)` (`ability`, `principal`)
+and never depend on Better Auth.
+
+A host that does not choose it neither installs nor loads it. A host that does imports it
+dynamically, so that the choice stays a configuration:
+
+```ts
+if (process.env.AUTH_BACKEND === "better-auth") {
+  const { createBetterAuthBackend, migrateAuth } = await import("@neotamia/ntplatform-auth-better-auth");
+  await migrateAuth(databaseUrl);
+  const backend = createBetterAuthBackend({ databaseUrl, secret, baseURL, trustedOrigins });
+  await backend.ensurePlatformRoles();
+  // backend.abilities: the RequestAbilities layer; backend.routes: Better Auth's /api/auth/*
+  // (createHttpApp's `hostRoutes`, with `corsCredentials: true`).
+}
+```
+
+`apps/api` in the NTPlatform repository is the reference host (`src/auth/better-auth.ts`).
+
+## Storage
+
+The tables live in the host's own schema, `ntplatform_auth`: Better Auth's `user`, `session`,
+`account` and `verification` (through its Drizzle adapter), then `role` (an id, a name and a list
+of `PlatformRule`s) and `user_role`. `migrateAuth` applies the migrations under a session advisory
+lock of their own and records them in `ntplatform_migrations.ntplatform_auth`. Bundled hosts copy
+`auth-migrations/` next to their bundle (`AUTH_MIGRATIONS_FOLDER` resolves it relative to the code).
+
+## Roles
+
+- `platform-admin` grants every action on every subject. The backend creates it, and resets its
+  rules, at each start.
+- A plugin offers roles for its own subjects with `definePlugin({ roles: defineRoles([...]) })`.
+  `syncPluginRoles(manager.roles)` stores each one once as `<plugin id>:<role id>`; later starts
+  never overwrite it, so operators own it. A plugin's role may neither grant every subject (`all`)
+  nor name another plugin: its rules on `Plugin` must carry `conditions: { id: "<its id>" }`.
+- Operators define their own roles (`defineRole`) and assign roles (`grantRole`, `revokeRole`).
+
+A user's ability is the union of the rules of their roles, in role id order: CASL lets a later
+rule win, so a denial in one role overrides a grant of a role sorted before it. Prefer grants.
+
+## Sessions and requests
+
+- Sign-in at `POST /api/auth/sign-in/email`; sign-up stays closed unless `allowSignUp`.
+- The session cookie (`ntplatform.session_token`) is `HttpOnly`, `SameSite=Lax` by default, and
+  `Secure` (with the `__Secure-` prefix) when `baseURL` is `https:`. Every request reads the session
+  from the database (no cookie cache): a sign-out ends access at once.
+- A request that may change something (any method but `GET`, `HEAD`, `OPTIONS`) only uses the
+  cookie when its `Origin` (or `Referer`) is trusted: the base URL or one of `trustedOrigins`.
+  Otherwise the caller is anonymous. Better Auth's own endpoints check the same list, and the
+  backend keeps that check on even when `NODE_ENV` is `test`, where Better Auth turns it off.
+- Better Auth's errors become RFC 9457 problem documents: its error code as `code` (its slug as
+  `type`), a title per code, the host's `requestId`. Its messages stay out.
+
+## Operator commands
+
+`runAuthCli` (`./cli`) runs them against a backend; `apps/api` exposes them as `bun run auth`.
+Passwords are never arguments: they are read from the standard input, hidden in a terminal.
+
+```text
+create-admin --email <email> --name <name>   the first administrator, once
+create-user --email <email> --name <name>    an account without any role
+roles                                        the roles and their rules
+define-role <id> --name <name> --rules <file.json> [--description <text>]
+grant <email> <role> / revoke <email> <role> / user-roles <email>
+```
+
+## Dashboard
+
+`@neotamia/ntplatform-auth-better-auth/dashboard` is a Nuxt layer: the sign-in page, the account
+and its sign-out in the sidebar, and the signed-in user's rules (from `GET /api/v1/me`) as the
+dashboard's ability. Extend it before `@neotamia/ntplatform-dashboard`, only when the API runs this
+backend. It loads no Better Auth code in the browser. With it, the admin client sends the session
+cookie (`credentials: "include"`) and never a token.
+
+Under an isolated linker (Bun's, pnpm's), this server package has no Vue of its own: map `vue` to
+the host's in the host's `typescript.tsConfig` to type check the layer (see `apps/web`).

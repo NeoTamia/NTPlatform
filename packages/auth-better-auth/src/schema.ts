@@ -1,0 +1,123 @@
+/**
+ * Tables of the Better Auth backend, in the host's own schema `ntplatform_auth`: Better Auth's
+ * core tables (users, sessions, accounts, verifications), then the platform's roles and who holds
+ * them. Plugins own `plugin_<id>` schemas and never see these tables.
+ *
+ * The property names are Better Auth's field names: its Drizzle adapter maps them onto columns.
+ *
+ * @module
+ */
+import { sql } from "drizzle-orm";
+import { boolean, index, jsonb, pgSchema, primaryKey, text, timestamp } from "drizzle-orm/pg-core";
+import type { PlatformRule } from "@neotamia/ntplatform-sdk/abilities";
+
+/** Postgres schema of the authentication tables. */
+export const AUTH_SCHEMA = "ntplatform_auth";
+
+export const authSchema = pgSchema(AUTH_SCHEMA);
+
+const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
+const updatedAt = () =>
+  timestamp("updated_at", { withTimezone: true })
+    .notNull()
+    .defaultNow()
+    .$onUpdate(() => new Date());
+
+export const user = authSchema.table("user", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  email: text("email").notNull().unique(),
+  emailVerified: boolean("email_verified").notNull().default(false),
+  image: text("image"),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+});
+
+export const session = authSchema.table(
+  "session",
+  {
+    id: text("id").primaryKey(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    token: text("token").notNull().unique(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    ipAddress: text("ip_address"),
+    userAgent: text("user_agent"),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+  },
+  table => [index("session_user_id_idx").on(table.userId)]
+);
+
+export const account = authSchema.table(
+  "account",
+  {
+    id: text("id").primaryKey(),
+    accountId: text("account_id").notNull(),
+    providerId: text("provider_id").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    accessToken: text("access_token"),
+    refreshToken: text("refresh_token"),
+    idToken: text("id_token"),
+    accessTokenExpiresAt: timestamp("access_token_expires_at", { withTimezone: true }),
+    refreshTokenExpiresAt: timestamp("refresh_token_expires_at", { withTimezone: true }),
+    scope: text("scope"),
+    password: text("password"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  table => [index("account_user_id_idx").on(table.userId)]
+);
+
+export const verification = authSchema.table(
+  "verification",
+  {
+    id: text("id").primaryKey(),
+    identifier: text("identifier").notNull(),
+    value: text("value").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  table => [index("verification_identifier_idx").on(table.identifier)]
+);
+
+/**
+ * A role: rules that grant (or deny) actions on the platform's subjects. Roles that plugins
+ * declare are created once under `<plugin id>:<role id>`, with `pluginId` set; operators may
+ * change their rules afterwards, which a later start never overwrites.
+ */
+export const role = authSchema.table("role", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  description: text("description"),
+  rules: jsonb("rules")
+    .$type<readonly PlatformRule[]>()
+    .notNull()
+    .default(sql`'[]'::jsonb`),
+  /** The plugin that declared the role, or null for a role of the platform or of its operators. */
+  pluginId: text("plugin_id"),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+});
+
+/** Which user holds which role. */
+export const userRole = authSchema.table(
+  "user_role",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    roleId: text("role_id")
+      .notNull()
+      .references(() => role.id, { onDelete: "cascade" }),
+    createdAt: createdAt(),
+  },
+  table => [primaryKey({ columns: [table.userId, table.roleId] }), index("user_role_role_id_idx").on(table.roleId)]
+);
+
+/** The tables Better Auth's Drizzle adapter reads and writes. */
+export const betterAuthTables = { user, session, account, verification };

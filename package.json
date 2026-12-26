@@ -24,6 +24,7 @@
       "@typescript/native": "npm:typescript@7.1.2",
       "@vue/content-mapper": "4.0.0-alpha.17",
       "@vue/test-utils": "2.6.0",
+      "better-auth": "1.7.32",
       "drizzle-kit": "1.0.0-rc.6",
       "drizzle-orm": "1.0.0-rc.6",
       "effect": "4.2.2",
@@ -63,11 +64,12 @@
     "prepare": "lefthook install",
     "test": "bun run test:unit && bun run test:integration",
     "test:coverage": "turbo run test:coverage --env-mode=loose",
-    "test:e2e": "bun --env-file=.env playwright test",
+    "test:e2e": "bun --env-file=.env playwright test && bun --env-file=.env playwright test -c playwright.auth.config.ts",
     "test:integration": "bun --env-file=.env tooling/assert-test-database.ts && bun --env-file=.env turbo run test:integration --concurrency=1 --env-mode=loose",
     "test:unit": "turbo run test:unit",
     "typecheck": "turbo run typecheck",
-    "pack:npm": "bash tooling/pack-npm.sh"
+    "pack:npm": "bash tooling/pack-npm.sh",
+    "auth": "bun --env-file=.env apps/api/src/auth-cli.ts"
   },
   "devDependencies": {
     "@commitlint/cli": "catalog:",
