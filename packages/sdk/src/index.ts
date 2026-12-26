@@ -50,6 +50,21 @@ export type Provided<Provides extends readonly ServiceKey[]> = Provides["length"
 export type Requirements<Requires extends readonly ServiceKey[]> = Scope.Scope | Plugin | IdOf<Requires[number]>;
 
 /**
+ * A role a plugin offers for its own subjects, which the host's authentication backend may store
+ * and assign to people (with Better Auth, as `<plugin id>:<role id>`, created once and then owned
+ * by the operators). Declare roles with `defineRoles` from `@neotamia/ntplatform-sdk/abilities`,
+ * which checks the rules against the platform's subjects; the host checks them again.
+ */
+export interface PluginRole {
+  /** Kebab-case, unique within the plugin. */
+  readonly id: string;
+  readonly name: string;
+  readonly description?: string;
+  /** `PlatformRule`s: see `@neotamia/ntplatform-sdk/abilities`. */
+  readonly rules: readonly object[];
+}
+
+/**
  * A plugin as the host stores it. Service types are erased here: the host only knows the keys at
  * runtime, `definePlugin` already checked them at compile time.
  */
@@ -61,6 +76,8 @@ export interface PluginDefinition {
   readonly provides: readonly ServiceKey[];
   /** Absolute path of the folder drizzle-kit generates the plugin's migrations into. */
   readonly migrations?: string;
+  /** Roles the plugin offers to the host's authentication backend. */
+  readonly roles?: readonly PluginRole[];
   readonly enable: Effect.Effect<Context.Context<never> | void, unknown, unknown>;
 }
 
@@ -120,6 +137,7 @@ export function definePlugin<
     readonly requires?: Requires;
     readonly provides?: Provides;
     readonly migrations?: string;
+    readonly roles?: readonly PluginRole[];
   } & EnableField<Requires, Provides>
 ): PluginDefinition {
   if (!isPluginId(definition.id)) throw new Error(`Invalid plugin id "${definition.id}": use kebab-case`);
@@ -129,12 +147,39 @@ export function definePlugin<
   }
   // A plugin with migrations owns a schema named after its id: check the name fits now.
   if (migrations !== undefined) pluginSchemaName(definition.id);
+  const problem = definition.roles === undefined ? undefined : pluginRolesProblem(definition.roles);
+  if (problem !== undefined) throw new Error(`Invalid roles of plugin "${definition.id}": ${problem}`);
   return {
     id: definition.id,
     name: definition.name,
     requires: definition.requires ?? [],
     provides: definition.provides ?? [],
     ...(migrations === undefined ? {} : { migrations }),
+    ...(definition.roles === undefined ? {} : { roles: definition.roles }),
     enable: definition.enable ?? Effect.void,
   };
+}
+
+/**
+ * Why a plugin's `roles` are not a list of roles with kebab-case, distinct ids, a name and a list of
+ * rules, or `undefined` when they are. What each rule grants is the authentication backend's to check.
+ */
+export function pluginRolesProblem(roles: unknown): string | undefined {
+  if (!Array.isArray(roles)) return "roles must be a list";
+  const ids = new Set<string>();
+  for (const role of roles as unknown[]) {
+    if (typeof role !== "object" || role === null) return "a role must be an object";
+    const { id, name, description, rules } = role as Record<string, unknown>;
+    if (typeof id !== "string" || !isPluginId(id)) return "a role id must be a kebab-case string";
+    if (ids.has(id)) return `the role "${id}" is declared twice`;
+    ids.add(id);
+    if (typeof name !== "string" || name.trim() === "") return `the role "${id}" needs a name`;
+    if (description !== undefined && typeof description !== "string") {
+      return `the description of the role "${id}" must be a string`;
+    }
+    if (!Array.isArray(rules) || !rules.every(rule => typeof rule === "object" && rule !== null)) {
+      return `the rules of the role "${id}" must be a list of objects`;
+    }
+  }
+  return undefined;
 }

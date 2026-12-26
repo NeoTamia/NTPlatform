@@ -33,5 +33,6 @@ export {
   type Handler,
   type HttpShape,
   type MountOptions,
+  type Principal,
   type RequestContext,
 } from "./service";
