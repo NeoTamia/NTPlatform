@@ -1,0 +1,40 @@
+{
+  "name": "@neotamia/ntplatform-cache-redis",
+  "version": "0.0.0",
+  "description": "Redis NTPlatform cache backend, on Bun's native Redis client.",
+  "license": "GPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/NeoTamia/NTPlatform.git",
+    "directory": "packages/cache-redis"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "src"
+  ],
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test:coverage": "bun test --coverage tests/unit",
+    "test:integration": "bun test tests/integration",
+    "test:unit": "bun test tests/unit",
+    "typecheck": "bun check"
+  },
+  "dependencies": {
+    "@neotamia/ntplatform-sdk": "workspace:*"
+  },
+  "peerDependencies": {
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@neotamia/ntplatform-config": "workspace:*",
+    "@neotamia/ntplatform-test-utils": "workspace:*",
+    "@types/bun": "catalog:",
+    "effect": "catalog:",
+    "typescript": "catalog:"
+  }
+}

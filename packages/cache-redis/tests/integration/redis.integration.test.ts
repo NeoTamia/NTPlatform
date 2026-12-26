@@ -1,0 +1,109 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { Plugin } from "@neotamia/ntplatform-sdk";
+import { CacheUnavailable, makeCache } from "@neotamia/ntplatform-sdk/cache";
+import { cacheStoreContract } from "@neotamia/ntplatform-test-utils/cache";
+import { RedisClient } from "bun";
+import { Cause, Effect, Exit, Option, Schema, Scope } from "effect";
+import { makeRedisCacheStore } from "../../src";
+
+const url = process.env.TEST_REDIS_URL;
+if (!url) throw new Error("TEST_REDIS_URL is required");
+
+// A prefix of this run only: the suite never touches keys it did not write, and removes its own.
+const keyPrefix = `ntplatform-test-${crypto.randomUUID().slice(0, 8)}`;
+const admin = new RedisClient(url);
+
+/** Deletes this run's keys, one `SCAN` step after the other. */
+async function cleanup(cursor: string): Promise<void> {
+  const [next, keys] = await admin.scan(cursor, "MATCH", `${keyPrefix}*`, "COUNT", 500);
+  if (keys.length > 0) await admin.del(...keys);
+  if (next !== "0") await cleanup(next);
+}
+
+afterAll(async () => {
+  await cleanup("0");
+  admin.close();
+});
+
+// A small SCAN step so that prefix invalidation walks several of them.
+cacheStoreContract("redis", { open: makeRedisCacheStore({ url, keyPrefix, scanCount: 2 }) });
+
+const silent = { info: () => {}, warn: () => {}, error: () => {} };
+const asPlugin = <A, E>(id: string, effect: Effect.Effect<A, E, Plugin>) =>
+  Effect.provideService(effect, Plugin, { id, log: silent });
+
+describe("redis cache store", () => {
+  test("lays keys out under the host prefix and the plugin id, with Redis TTLs", async () => {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const cache = makeCache(yield* makeRedisCacheStore({ url, keyPrefix }));
+          yield* asPlugin("layout", cache.set("user:1", Schema.String, "Ada", { ttl: "1 minute", tags: ["users"] }));
+        })
+      )
+    );
+    expect(await admin.hget(`${keyPrefix}:layout:v:user:1`, "v")).toBe('"Ada"');
+    const ttl = await admin.send("PTTL", [`${keyPrefix}:layout:v:user:1`]);
+    expect(ttl).toBeGreaterThan(50_000);
+    expect(await admin.smembers(`${keyPrefix}:layout:t:users`)).toEqual([`${keyPrefix}:layout:v:user:1`]);
+    expect(await admin.send("PTTL", [`${keyPrefix}:layout:t:users`])).toBeGreaterThan(50_000);
+  });
+
+  test("two hosts with different prefixes share a Redis without seeing each other", async () => {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const first = makeCache(yield* makeRedisCacheStore({ url, keyPrefix: `${keyPrefix}-a` }));
+          const second = makeCache(yield* makeRedisCacheStore({ url, keyPrefix: `${keyPrefix}-b` }));
+          yield* asPlugin("shared", first.set("key", Schema.String, "first"));
+          expect(yield* asPlugin("shared", second.get("key", Schema.String))).toEqual(Option.none());
+          expect(yield* asPlugin("shared", second.invalidatePrefix(""))).toBe(0);
+          expect(yield* asPlugin("shared", first.get("key", Schema.String))).toEqual(Option.some("first"));
+          yield* asPlugin("shared", first.invalidatePrefix(""));
+        })
+      )
+    );
+  });
+
+  test("reloads its scripts after Redis forgot them", async () => {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const cache = makeCache(yield* makeRedisCacheStore({ url, keyPrefix }));
+          yield* asPlugin("flush", cache.set("before", Schema.String, "v"));
+          yield* Effect.promise(() => admin.send("SCRIPT", ["FLUSH"]));
+          yield* asPlugin("flush", cache.set("after", Schema.String, "v", { tags: ["t"] }));
+          expect(yield* asPlugin("flush", cache.invalidateTag("t"))).toBe(1);
+        })
+      )
+    );
+  });
+
+  test("closes its connection when its scope closes", async () => {
+    const scope = Effect.runSync(Scope.make());
+    await Effect.runPromise(
+      Scope.provide(
+        Effect.gen(function* () {
+          const store = yield* makeRedisCacheStore({ url, keyPrefix });
+          yield* store.get("probe", "key");
+        }),
+        scope
+      )
+    );
+    const before = String(await admin.send("CLIENT", ["LIST"]));
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+    await Bun.sleep(50);
+    const after = String(await admin.send("CLIENT", ["LIST"]));
+    expect(after.split("\n").length).toBeLessThan(before.split("\n").length);
+  });
+
+  test("fails with CacheUnavailable when Redis does not answer", async () => {
+    // Nothing listens on port 1: connecting fails fast.
+    const exit = await Effect.runPromiseExit(
+      Effect.scoped(makeRedisCacheStore({ url: "redis://127.0.0.1:1", operationTimeout: "500 millis" }))
+    );
+    const error = Exit.isFailure(exit) ? Cause.findErrorOption(exit.cause) : Option.none();
+    expect(Option.getOrUndefined(error)).toBeInstanceOf(CacheUnavailable);
+    expect(Option.getOrUndefined(error)).toMatchObject({ operation: "connect" });
+  });
+});
