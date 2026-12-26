@@ -1,6 +1,6 @@
 /** Scalar fields a log line may carry. */
 export interface LogFields {
-  requestId?: string;
+  requestId?: string | undefined;
   method?: string;
   route?: string;
   status?: number;
