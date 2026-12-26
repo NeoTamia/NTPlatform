@@ -293,9 +293,9 @@ export interface PluginManagerShape {
   /**
    * Subjects a registered plugin owns with no owner on record while another plugin, refused for
    * it, still claims them: neither should be trusted with the subject until one of them goes. A
-   * claim ends when its plugin registers, tries again without it, or is withdrawn (its package
-   * went away: see `withdrawClaims`); a subject also stops being contested once a record names its
-   * owner, or once no registered plugin owns it.
+   * claim ends when its plugin registers, tries again without it, is unregistered, or is withdrawn
+   * (its package went away: see `withdrawClaims`). A refused `replace` claims nothing. A subject
+   * also stops being contested once a record names its owner, or once no registered plugin owns it.
    */
   readonly contestedSubjects: Effect.Effect<ReadonlySet<string>>;
   /** Forgets what a plugin that could not register claimed: its package was removed or fixed. */
@@ -1075,7 +1075,9 @@ export const makePluginManager = <HostServices = never>(
             conflicts.push({ subject, owner: owner.definition.id });
           }
         }
-        if (contested.size > 0) claims.set(id, contested);
+        // A refused replacement claims nothing: its plugin keeps running its own subjects (and a
+        // replacement under another id is refused anyway).
+        if (contested.size > 0 && replacing === undefined) claims.set(id, contested);
         if (conflicts.length > 0) {
           for (const conflict of conflicts) {
             logger(id).warn("plugin refused: its subject belongs to another plugin", conflict);
@@ -1244,6 +1246,7 @@ export const makePluginManager = <HostServices = never>(
             const entry = yield* find(id);
             yield* disableEntry(entry, { explicit: true });
             entries.delete(id);
+            claims.delete(id);
           })
         ).pipe(Effect.ensuring(registryChanged)),
       enable: (id, { unlessDisabled = false } = {}) =>
