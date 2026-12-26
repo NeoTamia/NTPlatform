@@ -90,8 +90,9 @@ export interface RateLimit {
   readonly interval: Duration.Input;
   /**
    * Name of a quota the plugin's jobs share (kebab-case): every job with the same key counts
-   * against one window, whatever its queue. Give them the same `limit` and `interval`. Defaults to
-   * the job's name: its queue alone.
+   * against one window, whatever its queue. They must have the same `limit` and `interval`: `work`
+   * refuses them otherwise, with {@link RateLimitMismatch}. Defaults to the job's name: its queue
+   * alone, or the quota of the jobs whose key is that name.
    */
   readonly key?: string;
 }
@@ -228,6 +229,44 @@ export class WorkerAlreadyRunning extends Data.TaggedError("WorkerAlreadyRunning
 }
 
 /**
+ * Jobs that share a rate limit key (see {@link RateLimit.key}) give it different settings: one
+ * quota cannot have two limits.
+ */
+export class RateLimitMismatch extends Data.TaggedError("RateLimitMismatch")<{
+  readonly job: string;
+  readonly key: string;
+}> {
+  override get message(): string {
+    return `job "${this.job}" gives the rate limit "${this.key}" other settings than another job`;
+  }
+}
+
+/**
+ * For backends: records the rate limits of these jobs among the ones a plugin's workers already
+ * use (`known`, by key), or fails with {@link RateLimitMismatch} when a key gets other settings.
+ * Records nothing on failure.
+ */
+export function checkRateLimits(
+  known: Map<string, { readonly limit: number; readonly interval: Duration.Duration }>,
+  jobs: readonly AnyJob[]
+): Effect.Effect<void, RateLimitMismatch> {
+  return Effect.suspend(() => {
+    const added = new Map(known);
+    for (const job of jobs) {
+      const limit = job.settings.rateLimit;
+      if (limit === undefined) continue;
+      const existing = added.get(limit.key);
+      if (existing === undefined) added.set(limit.key, limit);
+      else if (existing.limit !== limit.limit || !Duration.equals(existing.interval, limit.interval)) {
+        return Effect.fail(new RateLimitMismatch({ job: job.name, key: limit.key }));
+      }
+    }
+    for (const [key, limit] of added) known.set(key, limit);
+    return Effect.void;
+  });
+}
+
+/**
  * A job, as {@link defineJob} declares it. `P` is the payload's type, `A` the result's, `R` the
  * services its handler requires, which `work` requires in turn.
  */
@@ -334,7 +373,7 @@ export interface JobClient {
    */
   readonly work: <const Jobs extends readonly AnyJob[]>(
     ...jobs: Jobs
-  ) => Effect.Effect<void, WorkerAlreadyRunning | JobsUnavailable, Scope.Scope | JobServices<Jobs>>;
+  ) => Effect.Effect<void, WorkerAlreadyRunning | RateLimitMismatch | JobsUnavailable, Scope.Scope | JobServices<Jobs>>;
   /** Adds a job, or a flow (see {@link FlowEnqueueOptions}), and returns its id. */
   readonly enqueue: <P, A, R>(
     job: JobDefinition<P, A, R>,

@@ -165,6 +165,15 @@ const SECRET = "s3cr3t-token-from-a-plugin";
 const Empty = Schema.Struct({});
 const Item = Schema.Struct({ n: Schema.Number });
 
+/** A job on the shared quota `quota`, at `limit` starts a second. */
+const onQuota = (name: string, limit: number) =>
+  defineJob({
+    name,
+    payload: Empty,
+    rateLimit: { limit, interval: "1 second", key: "quota" },
+    handler: () => Effect.void,
+  });
+
 /** Starts the handler waits for, from the first one, in milliseconds. */
 const offsets = (times: readonly number[]) => times.map(time => time - (times[0] ?? 0));
 
@@ -643,6 +652,15 @@ export function jobsContract(target: JobsContractTarget): void {
       await Bun.sleep(1_000);
       // The failing child, and at most one sibling taken before the parent failed: not all eight.
       expect(runs).toBeLessThanOrEqual(2);
+    });
+
+    test("refuses workers that give one shared rate limit two settings", async () => {
+      const plugin = await host.plugin();
+      const together = await plugin.run(Effect.exit(plugin.jobs.work(onQuota("one", 3), onQuota("two", 5))));
+      expect(Exit.isFailure(together) && JSON.stringify(together.cause)).toContain("RateLimitMismatch");
+      await plugin.run(plugin.jobs.work(onQuota("three", 3)));
+      const later = await plugin.run(Effect.exit(plugin.jobs.work(onQuota("four", 4))));
+      expect(Exit.isFailure(later) && JSON.stringify(later.cause)).toContain("RateLimitMismatch");
     });
 
     test("shares a keyed rate limit between queues", async () => {

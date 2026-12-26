@@ -34,6 +34,7 @@ import {
   JobsUnavailable,
   WorkerAlreadyRunning,
   backoffDelay,
+  checkRateLimits,
   decodeResult,
   encodeFlow,
   encodePayload,
@@ -432,6 +433,8 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
     const connect: Effect.Effect<JobClient, never, Plugin | Scope.Scope> = Effect.gen(function* () {
       const { id: plugin, log } = yield* Plugin;
       const working = new Set<string>();
+      /** The rate limits the plugin's workers use on this host, by key. */
+      const limits = new Map<string, { readonly limit: number; readonly interval: Duration.Duration }>();
       let schedulerStarted = false;
       const wakeAll = (names: Iterable<string>) => announce(plugin, names);
 
@@ -612,6 +615,7 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
             }
             names.add(definition.name);
           }
+          yield* checkRateLimits(limits, definitions);
           const limiters = new Set(definitions.flatMap(definition => definition.settings.rateLimit?.key ?? []));
           if (limiters.size > 0) {
             yield* query("work", () =>

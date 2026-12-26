@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import {
   backoffDelay,
+  checkRateLimits,
   child,
   defineJob,
   encodeFlow,
   InvalidJobPayload,
   JobInterrupted,
+  RateLimitMismatch,
   type JobClient,
   type JobContext,
 } from "@neotamia/ntplatform-sdk/jobs";
@@ -133,4 +135,24 @@ function typedWork(jobs: JobClient) {
 
 test("work requires the services of every handler", () => {
   expect(typeof typedWork).toBe("function");
+});
+
+/** A job limited to `limit` starts a second, on `key` or its own name. */
+const limitedJob = (name: string, limit: number, key?: string) =>
+  defineJob({
+    name,
+    payload: Place,
+    rateLimit: { limit, interval: "1 second", ...(key === undefined ? {} : { key }) },
+    handler: () => Effect.void,
+  });
+
+test("checkRateLimits refuses a shared key with other settings, and records nothing then", async () => {
+  const known = new Map<string, { readonly limit: number; readonly interval: Duration.Duration }>();
+  await Effect.runPromise(checkRateLimits(known, [limitedJob("fetch", 3), limitedJob("fetch-bulk", 3, "fetch")]));
+  expect([...known.keys()]).toEqual(["fetch"]);
+  const refused = await Effect.runPromise(
+    Effect.flip(checkRateLimits(known, [limitedJob("photos", 2), limitedJob("fetch-again", 5, "fetch")]))
+  );
+  expect(refused).toBeInstanceOf(RateLimitMismatch);
+  expect([...known.keys()]).toEqual(["fetch"]);
 });

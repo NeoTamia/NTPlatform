@@ -27,6 +27,7 @@ import {
   JobsUnavailable,
   WorkerAlreadyRunning,
   backoffDelay,
+  checkRateLimits,
   decodeResult,
   encodeFlow,
   encodePayload,
@@ -179,6 +180,8 @@ export const makeBullmqJobs = (options: BullmqJobsOptions): Effect.Effect<JobsBa
       const prefix = `${hostPrefix}:${plugin}`;
       const queues = new Map<string, Queue>();
       const working = new Set<string>();
+      /** The rate limits the plugin's workers use on this host, by key. */
+      const limits = new Map<string, { readonly limit: number; readonly interval: Duration.Duration }>();
       const reportError = (event: string, name?: string) => (error: unknown) =>
         log.error(event, { ...(name === undefined ? {} : { job: name }), errorType: errorType(error) });
       const queueOf = (name: string) => {
@@ -309,6 +312,7 @@ export const makeBullmqJobs = (options: BullmqJobsOptions): Effect.Effect<JobsBa
             }
             names.add(definition.name);
           }
+          yield* checkRateLimits(limits, definitions);
           const context = yield* Effect.context<JobServices<Jobs>>();
           for (const definition of definitions) {
             working.add(definition.name);
