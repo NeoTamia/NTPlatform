@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { authMethods, loadApiEnv } from "@/env";
+import { authMethods, authWarnings, loadApiEnv } from "@/env";
 
 const keys = [
   "DATABASE_URL",
@@ -132,6 +132,23 @@ describe("authentication backend", () => {
     } finally {
       await rm(directory, { recursive: true });
     }
+  });
+});
+
+describe("authentication warnings", () => {
+  test("say when production runs Better Auth without its rate limit", async () => {
+    const base = {
+      AUTH_BACKEND: "better-auth",
+      BETTER_AUTH_SECRET: "a-better-auth-secret-of-32-chars!",
+      BETTER_AUTH_URL: "https://api.example.com",
+      AUTH_TRUSTED_PROXIES: "none",
+    };
+    setEnv({ ...base, NODE_ENV: "production", AUTH_RATE_LIMIT: "false" });
+    expect(authWarnings(await loadApiEnv(), "production")).toEqual(["auth.rate_limit.disabled"]);
+    setEnv({ ...base, NODE_ENV: "production" });
+    expect(authWarnings(await loadApiEnv(), "production")).toEqual([]);
+    setEnv({ ...base, AUTH_RATE_LIMIT: "false" });
+    expect(authWarnings(await loadApiEnv(), "development")).toEqual([]);
   });
 });
 

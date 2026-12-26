@@ -4,7 +4,7 @@ import { log } from "@neotamia/ntplatform-http";
 import { sql } from "drizzle-orm";
 import { Duration } from "effect";
 import { CacheBackendNotInstalled, loadCacheStore } from "./cache";
-import { authMethods, loadApiEnv } from "./env";
+import { authMethods, authWarnings, loadApiEnv } from "./env";
 import { AuthBackendNotInstalled, loadBetterAuth } from "./auth/load";
 import { createHost, type Host, type HostAuth } from "./host";
 import { JobsBackendNotInstalled, loadJobsBackend } from "./jobs";
@@ -12,6 +12,7 @@ import { JobsBackendNotInstalled, loadJobsBackend } from "./jobs";
 const env = await loadApiEnv();
 if (env.auth.backend === "token" && !env.adminToken) log("warn", "admin.disabled");
 if (!env.plugins.directory) log("warn", "plugins.directory.unset");
+for (const event of authWarnings(env)) log("warn", event);
 const { client, db } = createDatabase(env.databaseUrl);
 let host: Host | undefined;
 /** Closes what the authentication backend opened, once the host stopped. */

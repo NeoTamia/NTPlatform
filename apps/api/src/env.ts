@@ -115,6 +115,16 @@ function flag(name: string, fallback: boolean): boolean {
 const isLocalHost = (hostname: string) =>
   ["localhost", "127.0.0.1", "[::1]"].includes(hostname) || hostname.endsWith(".localhost");
 
+/**
+ * Fixed warning events the API logs at start for this configuration: in production, Better Auth
+ * without its rate limit lets anyone try passwords as fast as the API answers.
+ */
+export function authWarnings(env: Pick<ApiEnv, "auth">, nodeEnv = process.env.NODE_ENV): string[] {
+  return env.auth.backend === "better-auth" && !env.auth.rateLimit && nodeEnv === "production"
+    ? ["auth.rate_limit.disabled"]
+    : [];
+}
+
 /** How callers may authenticate with this configuration, for the start-up log: `session,token`. */
 export function authMethods(env: Pick<ApiEnv, "auth" | "adminToken">): string {
   const methods = [...(env.auth.backend === "better-auth" ? ["session"] : []), ...(env.adminToken ? ["token"] : [])];
