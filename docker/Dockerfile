@@ -5,6 +5,7 @@ COPY package.json bun.lock bunfig.toml ./
 COPY apps/api/package.json ./apps/api/
 COPY apps/web/package.json ./apps/web/
 COPY packages/api-client/package.json ./packages/api-client/
+COPY packages/auth-better-auth/package.json ./packages/auth-better-auth/
 COPY packages/cache-memory/package.json ./packages/cache-memory/
 COPY packages/cache-redis/package.json ./packages/cache-redis/
 COPY packages/config/package.json ./packages/config/
@@ -35,11 +36,15 @@ RUN bun --filter @neotamia/ntplatform-api build
 
 # The plugins the image ships, with their production dependencies only. The bundled API does not
 # contain them: the loader imports them from PLUGINS_DIR at runtime. Nor does it contain the
-# optional backends: it imports the cache backend CACHE_BACKEND chooses and the jobs backend
-# JOBS_BACKEND chooses from node_modules, and only the ones CACHE_BACKENDS and JOBS_BACKENDS list
-# are installed (`memory`, in the bundle, always works; `postgres` is the jobs default, and an
-# image without `bullmq` holds neither BullMQ nor its package). Each backend finds its migrations
-# next to its own code, and the jobs backends bring the core and database packages they import.
+# optional backends: it imports the cache backend CACHE_BACKEND chooses, the jobs backend
+# JOBS_BACKEND chooses and the authentication backend AUTH_BACKEND chooses from node_modules, and
+# only the ones CACHE_BACKENDS, JOBS_BACKENDS and AUTH_BACKENDS list are installed (`memory`, in
+# the bundle, always works; `postgres` is the jobs default, and an image without `bullmq` holds
+# neither BullMQ nor its package; `token`, the authentication default, needs nothing, and an image
+# without `better-auth` holds neither Better Auth nor its package). A chosen backend the image does
+# not hold stops the API at startup (`<kind>.backend.not_installed`). Each backend finds its
+# migrations next to its own code, and brings the workspace packages it imports (core, contracts,
+# database; the HTTP layer for Better Auth).
 # What only type checking reads goes: declaration files, source maps, Effect's TypeScript sources,
 # and TypeScript itself (a peer of Elysia that nothing imports at runtime). `shipped/packages`
 # holds the workspace packages the image keeps; their links point into node_modules from where
@@ -47,6 +52,7 @@ RUN bun --filter @neotamia/ntplatform-api build
 FROM workspace AS api-plugins
 ARG CACHE_BACKENDS=memory
 ARG JOBS_BACKENDS=postgres
+ARG AUTH_BACKENDS=token
 RUN set -eu; \
     filters=""; backends=""; \
     for backend in $(echo "$CACHE_BACKENDS" | tr ',' ' '); do \
@@ -62,6 +68,13 @@ RUN set -eu; \
         *) echo "Unknown jobs backend in JOBS_BACKENDS: $backend (postgres, bullmq)" >&2; exit 1 ;; \
       esac; \
     done; \
+    for backend in $(echo "$AUTH_BACKENDS" | tr ',' ' '); do \
+      case "$backend" in \
+        token) ;; \
+        better-auth) backends="$backends auth-better-auth" ;; \
+        *) echo "Unknown authentication backend in AUTH_BACKENDS: $backend (token, better-auth)" >&2; exit 1 ;; \
+      esac; \
+    done; \
     for package in $backends; do filters="$filters --filter @neotamia/ntplatform-$package"; done; \
     rm -rf node_modules apps/*/node_modules packages/*/node_modules plugins/*/node_modules; \
     bun install --frozen-lockfile --ignore-scripts --production --filter './plugins/*' $filters; \
@@ -71,7 +84,9 @@ RUN set -eu; \
       ln -s "../../packages/$package" "node_modules/@neotamia/ntplatform-$package"; \
       cp -R "packages/$package" shipped/packages/; \
     done; \
-    case "$backends" in *jobs-*) cp -R packages/core packages/contracts packages/database shipped/packages/ ;; esac; \
+    case "$backends" in *jobs-* | *auth-*) cp -R packages/core packages/contracts packages/database shipped/packages/ ;; esac; \
+    case "$backends" in *auth-*) cp -R packages/http shipped/packages/ ;; esac; \
+    rm -rf shipped/packages/*/tests; \
     cd node_modules/.bun; \
     rm -rf typescript@* @typescript+* bun-types@* @types+* effect@*/node_modules/effect/src; \
     find . -type f \( -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' -o -name '*.map' \) -delete
@@ -92,6 +107,9 @@ EXPOSE 8080
 CMD ["bun", "dist/index.js"]
 
 FROM workspace AS web-build
+# The API's authentication backend, which decides the dashboard's sign-in: `token` or `better-auth`.
+ARG AUTH_BACKEND=token
+ENV AUTH_BACKEND=${AUTH_BACKEND}
 # Generates the dashboard layer's .nuxt/tsconfig.json, which Vite reads for the layer's files.
 RUN bun --filter @neotamia/ntplatform-dashboard build
 WORKDIR /app/apps/web

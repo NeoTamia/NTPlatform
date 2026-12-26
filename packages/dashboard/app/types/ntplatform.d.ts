@@ -1,4 +1,5 @@
 import type { AbilitySource } from "../utils/ability";
+import type { DashboardAuth } from "../utils/admin";
 
 /** Sidebar entry a plugin declares on its /plugins/<id> page, with `definePageMeta`. */
 export interface PluginNavigationEntry {
@@ -10,6 +11,8 @@ export interface PluginNavigationEntry {
 export interface NTPlatformAppConfig {
   /** Product name shown in the sidebar and the window title. */
   readonly title: string;
+  /** How the admin client authenticates: see `DashboardAuth`. */
+  readonly auth: DashboardAuth;
 }
 
 declare module "nuxt/schema" {

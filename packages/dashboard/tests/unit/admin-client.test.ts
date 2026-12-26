@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { absoluteBaseURL, adminRequestHeaders } from "../../app/utils/admin";
+import { absoluteBaseURL, adminClientCredentials, adminRequestHeaders } from "../../app/utils/admin";
 
 describe("admin client headers", () => {
   test("send the playground token in development only", () => {
@@ -25,5 +25,20 @@ describe("admin client headers", () => {
     // Malformed: the requests fail, not the dashboard's setup.
     expect(absoluteBaseURL("http://", origin)).toBe("http://");
     expect(absoluteBaseURL("http://[::1", origin)).toBe("http://[::1");
+  });
+});
+
+describe("admin client credentials", () => {
+  const accept = "application/json, application/problem+json";
+
+  test("with a session, send its cookie and never the token", () => {
+    expect(adminClientCredentials("session", "a-token", true)).toEqual({ headers: { accept }, credentials: "include" });
+  });
+
+  test("with the token, send it in development and no cookie", () => {
+    expect(adminClientCredentials("token", "a-token", true)).toEqual({
+      headers: { accept, authorization: "Bearer a-token" },
+    });
+    expect(adminClientCredentials("token", "a-token", false)).toEqual({ headers: { accept } });
   });
 });

@@ -28,7 +28,21 @@
  * @module
  */
 import { isAbsolute } from "node:path";
-import { Plugin, isPluginId, pluginSchemaName, type Logger, type PluginDefinition } from "@neotamia/ntplatform-sdk";
+import {
+  Plugin,
+  isPluginId,
+  pluginAuthorizationProblem,
+  pluginSchemaName,
+  type Logger,
+  type PluginDefinition,
+  type PluginRole,
+} from "@neotamia/ntplatform-sdk";
+
+/** What a plugin declares for authorization: the subjects it owns and the roles it offers on them. */
+export interface PluginDeclaration {
+  readonly subjects: readonly string[];
+  readonly roles: readonly PluginRole[];
+}
 import {
   Cause,
   Clock,
@@ -189,6 +203,19 @@ export interface PluginManagerOptions<HostServices = never> {
    */
   readonly services?: Context.Context<HostServices>;
   /**
+   * The plugin the host's records say owns a subject (its authentication backend stores who
+   * claimed it first), or `undefined`. A plugin that claims a subject recorded for another one is
+   * refused, whichever registers first. Without records, the first plugin to register owns it, and
+   * the subject is reported as contested (`contestedSubjects`) once another one claims it.
+   */
+  readonly subjectOwner?: (subject: string) => string | undefined;
+  /**
+   * Called after each `register`, `replace` and `unregister`, whether it succeeded or not (a
+   * refused plugin may have contested a subject): what plugins declare may have changed. The host
+   * stores the plugins' roles again then, instead of waiting for its next periodic sync.
+   */
+  readonly onRegistryChange?: () => void;
+  /**
    * Logger of each plugin. Defaults to JSON lines on the console, where an `Error` among the
    * fields, tagged or not, is written as `{ errorType }` (see `withoutErrors`), and the host's
    * fields (`time`, `level`, `plugin`, `message`) win over the plugin's. A host that gives its own
@@ -258,6 +285,21 @@ export interface RetryFailedOptions {
 
 export interface PluginManagerShape {
   readonly list: Effect.Effect<readonly PluginStatus[]>;
+  /**
+   * What registered plugins declare for authorization (`definePlugin({ subjects, roles })`), by
+   * plugin id, for the host's authentication backend. A plugin that declares neither is left out.
+   */
+  readonly declarations: Effect.Effect<ReadonlyMap<string, PluginDeclaration>>;
+  /**
+   * Subjects a registered plugin owns with no owner on record while another plugin, refused for
+   * it, still claims them: neither should be trusted with the subject until one of them goes. A
+   * claim ends when its plugin registers, tries again without it, is unregistered, or is withdrawn
+   * (its package went away: see `withdrawClaims`). A refused `replace` claims nothing. A subject
+   * also stops being contested once a record names its owner, or once no registered plugin owns it.
+   */
+  readonly contestedSubjects: Effect.Effect<ReadonlySet<string>>;
+  /** Forgets what a plugin that could not register claimed: its package was removed or fixed. */
+  readonly withdrawClaims: (id: string) => Effect.Effect<void>;
   /**
    * The plugin's status. Its `failure` is the manager's own object, returned as is until the
    * plugin changes state, and each failure is a new one: a caller tells one failure from the next
@@ -425,6 +467,13 @@ export const makePluginManager = <HostServices = never>(
       ...(options.references ?? [])
     )(yield* Effect.context<never>());
     const entries = new Map<string, Entry>();
+    /** Tells the host that what plugins declare may have changed (see `onRegistryChange`). */
+    const registryChanged = Effect.sync(() => options.onRegistryChange?.());
+    /** What each plugin refused for a subject claimed, by plugin id (see `contestedSubjects`). */
+    const claims = new Map<string, Set<string>>();
+    /** Whether a registered plugin owns `subject`. */
+    const ownedByRegistered = (subject: string) =>
+      [...entries.values()].some(entry => entry.definition.subjects?.includes(subject));
     const cleanups = new Set<Cleanup>();
     const lock = yield* Semaphore.make(1);
     const enableTimeout = Duration.fromInputUnsafe(options.enableTimeout ?? "10 seconds");
@@ -988,6 +1037,9 @@ export const makePluginManager = <HostServices = never>(
           return yield* new InvalidPlugin({ id: String(candidate), reason: "a plugin definition must be an object" });
         }
         const id = String(definition.id);
+        // Each attempt states its claims anew, even one refused before its subjects are read: an
+        // earlier refusal of this plugin no longer counts (see `contestedSubjects`).
+        claims.delete(id);
         const invalid = (reason: string) => new InvalidPlugin({ id, reason });
         if (typeof definition.id !== "string" || !isPluginId(definition.id)) {
           return yield* invalid("the id must be a kebab-case string");
@@ -1000,6 +1052,40 @@ export const makePluginManager = <HostServices = never>(
           }
         }
         if (!Effect.isEffect(definition.enable)) return yield* invalid("enable must be an Effect");
+        const authorization = pluginAuthorizationProblem(id, definition.subjects, definition.roles);
+        if (authorization !== undefined) return yield* invalid(authorization);
+        // A subject has one owner: otherwise one plugin's roles would grant the other's data. The
+        // host's records decide first, so that the order plugins register in never does. Every
+        // subject is checked, so that each owner it contests is known, and the error lists them all.
+        const conflicts: { readonly subject: string; readonly owner: string }[] = [];
+        const contested = new Set<string>();
+        for (const subject of definition.subjects ?? []) {
+          const recorded = options.subjectOwner?.(subject);
+          if (recorded !== undefined && recorded !== id) {
+            conflicts.push({ subject, owner: recorded });
+            continue;
+          }
+          const owner = [...entries.values()].find(
+            entry => entry !== replacing && entry.definition.id !== id && entry.definition.subjects?.includes(subject)
+          );
+          if (owner) {
+            // With a record naming this plugin, the backend grants nothing to the other one's roles
+            // on the subject already: there is nothing to contest.
+            if (recorded === undefined) contested.add(subject);
+            conflicts.push({ subject, owner: owner.definition.id });
+          }
+        }
+        // A refused replacement claims nothing: its plugin keeps running its own subjects (and a
+        // replacement under another id is refused anyway).
+        if (contested.size > 0 && replacing === undefined) claims.set(id, contested);
+        if (conflicts.length > 0) {
+          for (const conflict of conflicts) {
+            logger(id).warn("plugin refused: its subject belongs to another plugin", conflict);
+          }
+          return yield* invalid(
+            conflicts.map(({ subject, owner }) => `the subject "${subject}" belongs to "${owner}"`).join("; ")
+          );
+        }
         const { migrations } = definition;
         if (migrations !== undefined && (typeof migrations !== "string" || !isAbsolute(migrations))) {
           return yield* invalid("migrations must be an absolute path");
@@ -1035,6 +1121,25 @@ export const makePluginManager = <HostServices = never>(
 
     return {
       list: Effect.sync(() => [...entries.values()].map(toStatus)),
+      contestedSubjects: Effect.sync(() => {
+        const subjects = [...claims]
+          .filter(([claimant]) => !entries.has(claimant))
+          .flatMap(([, claimed]) => Array.from(claimed))
+          .filter(subject => ownedByRegistered(subject) && options.subjectOwner?.(subject) === undefined);
+        return new Set(subjects);
+      }),
+      withdrawClaims: id =>
+        Effect.sync(() => {
+          if (claims.delete(id)) options.onRegistryChange?.();
+        }),
+      declarations: Effect.sync(
+        () =>
+          new Map(
+            [...entries.values()].flatMap(({ definition: { id, subjects = [], roles = [] } }) =>
+              subjects.length || roles.length ? [[id, { subjects, roles }] as const] : []
+            )
+          )
+      ),
       status: id => find(id).pipe(Effect.map(toStatus)),
       register: definition =>
         serialized(() =>
@@ -1045,7 +1150,7 @@ export const makePluginManager = <HostServices = never>(
             entries.set(definition.id, entry);
             return toStatus(entry);
           })
-        ),
+        ).pipe(Effect.ensuring(registryChanged)),
       replace: (id, definition) =>
         serialized(() =>
           Effect.gen(function* () {
@@ -1134,15 +1239,16 @@ export const makePluginManager = <HostServices = never>(
             yield* startWaiting(op);
             return toStatus(entry);
           })
-        ),
+        ).pipe(Effect.ensuring(registryChanged)),
       unregister: id =>
         serialized(() =>
           Effect.gen(function* () {
             const entry = yield* find(id);
             yield* disableEntry(entry, { explicit: true });
             entries.delete(id);
+            claims.delete(id);
           })
-        ),
+        ).pipe(Effect.ensuring(registryChanged)),
       enable: (id, { unlessDisabled = false } = {}) =>
         serialized(op =>
           Effect.gen(function* () {

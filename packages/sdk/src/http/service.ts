@@ -42,12 +42,41 @@ export interface MountOptions {
   readonly forwardCredentials?: boolean;
 }
 
-/** What the host knows about the request a plugin handles. */
+/**
+ * Who sends a request, as the host's authentication backend identified them. The shape is stable
+ * across backends (the host's own accounts today, an OpenID Connect provider tomorrow): a plugin
+ * keys its data on `id` and shows `displayName`, whichever backend the host runs.
+ */
+export interface Principal {
+  /**
+   * Opaque and stable identifier of the person within the host's identity backend: never reused,
+   * unchanged when they rename themselves or change their email. With an OpenID Connect provider,
+   * the token's `sub`. Another backend gives the same person another id.
+   */
+  readonly id: string;
+  /** Name to show, never empty. Not unique and not stable: never key anything on it. */
+  readonly displayName: string;
+  /** Email address, when the backend knows one. Not proof that the person controls it. */
+  readonly email?: string;
+}
+
+/**
+ * What the host knows about the request a plugin handles.
+ *
+ * With a cookie-based backend, a safe request (`GET`, `HEAD`, `OPTIONS`) passes no origin check,
+ * and a top-level `GET` from another site still carries the session (`SameSite=Lax`): a `GET`
+ * route must never change anything.
+ */
 export interface RequestContext {
   /** Also in the forwarded request's `x-request-id` header. */
   readonly requestId: string;
   /** What the caller may do, as the host's authorization port decided. */
   readonly ability: PlatformAbility;
+  /**
+   * Who the caller is, or `undefined` for an anonymous request, and for a caller the host trusts
+   * without knowing who they are (the host's admin token). Authorize on `ability`, never on this.
+   */
+  readonly principal: Principal | undefined;
   /** The plugin's logger, adding `requestId` to every line. */
   readonly log: Logger;
 }

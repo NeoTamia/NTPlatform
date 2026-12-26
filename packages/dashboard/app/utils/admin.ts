@@ -1,14 +1,33 @@
-// Headers of the admin API client. Kept free of Nuxt globals so it can be unit tested on its own.
+// Options of the admin API client. Kept free of Nuxt globals so it can be unit tested on its own.
+
+/**
+ * How the dashboard proves who it acts for. `token`: the playground's admin token, in development
+ * only. `session`: the cookie of an authentication backend's session, which a layer such as
+ * `@neotamia/ntplatform-auth-better-auth/dashboard` selects with `appConfig.ntplatform.auth`.
+ */
+export type DashboardAuth = "token" | "session";
 
 /**
  * Headers of an admin request. In development, a configured token is sent as a bearer token, so
  * the dashboard works against a playground host; a production build never sends one.
- * TODO(auth): replace with the signed-in user's session.
  */
 export function adminRequestHeaders(token: string, development: boolean): Record<string, string> {
   const headers: Record<string, string> = { accept: "application/json, application/problem+json" };
   if (development && token) headers.authorization = `Bearer ${token}`;
   return headers;
+}
+
+/**
+ * What the admin client sends: with a session, its cookie (`credentials: "include"`, the API being
+ * on another origin) and never the token; otherwise the development token, and no cookie.
+ */
+export function adminClientCredentials(
+  auth: DashboardAuth,
+  token: string,
+  development: boolean
+): { readonly headers: Record<string, string>; readonly credentials?: RequestCredentials } {
+  if (auth === "session") return { headers: adminRequestHeaders("", false), credentials: "include" };
+  return { headers: adminRequestHeaders(token, development) };
 }
 
 /**

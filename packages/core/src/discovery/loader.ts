@@ -428,6 +428,13 @@ export const makePluginLoader = (
         });
       });
 
+    /** Withdraws the subjects the plugin at `path` claimed when it was refused for them. */
+    const withdrawClaimsAt = (path: string): Effect.Effect<void> => {
+      const error = failures.get(path)?.error;
+      // Bracket access: `bun lint` flags `._tag` even though the configuration allows `_tag`.
+      return error?.["_tag"] === "InvalidPlugin" ? manager.withdrawClaims(error.id) : Effect.void;
+    };
+
     /** Forgets what `path` failed with: it loaded, or no longer declares a back-end plugin. */
     const forget = (path: string) => {
       failures.delete(path);
@@ -762,6 +769,7 @@ export const makePluginLoader = (
             const candidate = yield* readCandidate(path);
             if (Option.isNone(candidate)) {
               // A dashboard-only package now, or no plugin at all: what it failed with is over.
+              yield* withdrawClaimsAt(path);
               forget(path);
               return Option.none();
             }
@@ -1117,7 +1125,9 @@ export const makePluginLoader = (
             if (!entry.startsWith(".") && (yield* files.isDirectory(scopedPath))) paths.push(scopedPath);
           }
         }
-        return { paths, problems };
+        // In code point order, not the filesystem's: which of two packages registers first (the
+        // one a conflict then favours) must not depend on the disk, nor differ between replicas.
+        return { paths: paths.toSorted((left, right) => (left < right ? -1 : left > right ? 1 : 0)), problems };
       });
 
     const listDependencies = (
@@ -1452,9 +1462,11 @@ export const makePluginLoader = (
           // Removed, no longer a plugin, or now another plugin: the new one is added below.
           yield* Effect.ignore(serialized(uninstall(id)));
         }
-        // Forget the failures of packages that are gone, once they are uninstalled.
+        // Forget the failures of packages that are gone, once they are uninstalled, and what a
+        // plugin refused for a subject claimed: it no longer contests it.
         for (const path of new Set([...failures.keys(), ...attempts.keys(), ...held.keys()])) {
           if (inSlot(path) && !present.has(path) && !isInstalledAt(path, Option.none())) {
+            yield* withdrawClaimsAt(path);
             failures.delete(path);
             attempts.delete(path);
             backoff.delete(path);

@@ -7,7 +7,7 @@ import { ImportFailed } from "@neotamia/ntplatform-core/discovery";
 import { ReplaceFailed, UnknownPlugin, type PluginStatus } from "@neotamia/ntplatform-core";
 import { definePlugin } from "@neotamia/ntplatform-sdk";
 import { createPlatformAbility } from "@neotamia/ntplatform-sdk/abilities";
-import { Effect, Layer } from "effect";
+import { Effect } from "effect";
 import { RequestAbilities } from "@/abilities";
 import { type HttpAppOptions, PluginNotReloadable } from "@/app";
 import { describeReloadFailure } from "@/load-failures";
@@ -97,15 +97,12 @@ describe("reloading a plugin", () => {
   });
 
   test("is allowed to whoever may enable the plugin, and only to them", async () => {
-    const abilities = Layer.succeed(RequestAbilities, {
-      forRequest: () =>
-        Effect.succeed(
-          createPlatformAbility([
-            { action: "read", subject: "Plugin" },
-            { action: "enable", subject: "Plugin", conditions: { id: "example" } },
-          ])
-        ),
-    });
+    const abilities = RequestAbilities.fixed(
+      createPlatformAbility([
+        { action: "read", subject: "Plugin" },
+        { action: "enable", subject: "Plugin", conditions: { id: "example" } },
+      ])
+    );
     const reloaded: string[] = [];
     const { request } = await hostReloading(
       id =>

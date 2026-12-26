@@ -18,7 +18,17 @@ export const OPTIONAL_BACKENDS: readonly RegExp[] = [
   /^(bullmq|ioredis|redis)$/u,
   /^@redis\//u,
   /^@neotamia\/ntplatform-[a-z0-9-]+-(redis|bullmq)$/u,
+  /^better-auth$/u,
+  /^@better-auth\//u,
+  /^@neotamia\/ntplatform-auth-better-auth$/u,
 ];
+
+/** Valid Better Auth settings: the API reads them before it loads the backend. */
+const betterAuth = {
+  AUTH_BACKEND: "better-auth",
+  BETTER_AUTH_SECRET: "modularity-better-auth-secret-of-32-characters",
+  BETTER_AUTH_URL: "http://127.0.0.1:1",
+};
 
 /** The repository's own workspace, or a temporary project that installs packed archives. */
 export type Project =
@@ -78,10 +88,10 @@ const api = (context: ScenarioContext) => ({
 
 export const scenarios: readonly Scenario[] = [
   {
-    name: "the API on the memory cache serves without loading Redis code",
+    name: "the API on the memory cache and the admin token serves without loading Redis or Better Auth code",
     project: { kind: "workspace", cwd: "apps/api" },
     entry: "src/index.ts",
-    env: context => ({ ...api(context), CACHE_BACKEND: "memory", JOBS_BACKEND: "postgres" }),
+    env: context => ({ ...api(context), CACHE_BACKEND: "memory", JOBS_BACKEND: "postgres", AUTH_BACKEND: "token" }),
     readyWhen: '"event":"server.started"',
     mustSucceed: true,
     forbidden: OPTIONAL_BACKENDS,
@@ -93,11 +103,18 @@ export const scenarios: readonly Scenario[] = [
     ],
   },
   {
-    name: "the API bundle on the memory cache serves without loading Redis code",
+    name: "the API bundle on the memory cache and the admin token serves without loading Redis or Better Auth code",
     project: { kind: "workspace", cwd: "apps/api" },
     prepare: ["bun", "run", "build"],
     entry: "dist/index.js",
-    env: context => ({ ...api(context), CACHE_BACKEND: "memory", JOBS_BACKEND: "postgres" }),
+    // The bundle reads NODE_ENV as `production`: the proxies must be named (none here).
+    env: context => ({
+      ...api(context),
+      CACHE_BACKEND: "memory",
+      JOBS_BACKEND: "postgres",
+      AUTH_BACKEND: "token",
+      AUTH_TRUSTED_PROXIES: "none",
+    }),
     readyWhen: '"event":"server.started"',
     mustSucceed: true,
     forbidden: OPTIONAL_BACKENDS,
@@ -139,6 +156,16 @@ export const scenarios: readonly Scenario[] = [
     required: ["@neotamia/ntplatform-jobs-bullmq", "bullmq"],
   },
   {
+    name: "control: the API entry point on Better Auth loads the Better Auth backend",
+    project: { kind: "workspace", cwd: "apps/api" },
+    entry: "src/index.ts",
+    // Nothing listens on this port: the startup fails once the backend module is loaded.
+    env: () => ({ DATABASE_URL: "postgres://modularity:modularity@127.0.0.1:1/modularity_test", ...betterAuth }),
+    mustSucceed: false,
+    forbidden: [],
+    required: ["@neotamia/ntplatform-auth-better-auth", "better-auth"],
+  },
+  {
     name: "an npm project on every package but the optional backends installs and loads none of them",
     project: { kind: "packed", except: OPTIONAL_BACKENDS, dependencies: { effect: "catalog:" } },
     entry: "host.ts",
@@ -167,5 +194,17 @@ export const scenarios: readonly Scenario[] = [
     mustSucceed: true,
     forbidden: REDIS_DRIVERS,
     required: ["@neotamia/ntplatform-jobs-bullmq", "bullmq"],
+  },
+  {
+    name: "an npm project on the admin token serves the platform API without installing or loading Better Auth",
+    project: {
+      kind: "packed",
+      except: OPTIONAL_BACKENDS,
+      dependencies: { effect: "catalog:", elysia: "catalog:", "@casl/ability": "catalog:" },
+    },
+    entry: "token-host.ts",
+    mustSucceed: true,
+    forbidden: OPTIONAL_BACKENDS,
+    required: ["@neotamia/ntplatform-http", "@neotamia/ntplatform-core"],
   },
 ];

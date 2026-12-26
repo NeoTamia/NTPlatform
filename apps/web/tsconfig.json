@@ -1,4 +1,10 @@
 {
   "extends": "./.nuxt/tsconfig.json",
-  "contentMappers": [{ "package": "@vue/content-mapper", "extensions": [".vue"], "include": ["app/**/*"] }]
+  "contentMappers": [
+    {
+      "package": "@vue/content-mapper",
+      "extensions": [".vue"],
+      "include": ["app/**/*", "../../packages/auth-better-auth/dashboard/app/**/*"]
+    }
+  ]
 }

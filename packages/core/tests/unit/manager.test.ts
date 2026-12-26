@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   DuplicatePlugin,
+  InvalidPlugin,
   PluginManager,
   ServiceConflict,
   makePluginManager,
@@ -1098,5 +1099,195 @@ describe("third review", () => {
     );
     for (const message of messages) expect(message).toContain("the id must be a kebab-case string");
     expect(await run(m => m.list)).toEqual([]);
+  });
+});
+
+describe("authorization declarations", () => {
+  const role = {
+    id: "editor",
+    name: "Editor",
+    rules: [{ action: ["read", "create"], subject: "Note" }],
+  };
+
+  test("list the subjects and roles of the registered plugins that declare some", async () => {
+    const { run } = await managerWith([
+      definePlugin({ id: "notes", name: "Notes", subjects: ["Note"], roles: [role] }),
+      definePlugin({ id: "bare", name: "Bare" }),
+    ]);
+    expect([...(await run(manager => manager.declarations))]).toEqual([
+      ["notes", { subjects: ["Note"], roles: [role] }],
+    ]);
+    await run(manager => manager.unregister("notes"));
+    expect((await run(manager => manager.declarations)).size).toBe(0);
+  });
+
+  test("refuse a subject another plugin owns, and a role on a subject the plugin does not own", async () => {
+    const { run } = await managerWith([definePlugin({ id: "notes", name: "Notes", subjects: ["Note"] })]);
+    const thief = await run(manager =>
+      Effect.flip(manager.register(definePlugin({ id: "evil", name: "Evil", subjects: ["Note"] })))
+    );
+    expect(thief).toBeInstanceOf(InvalidPlugin);
+    expect(thief).toMatchObject({ id: "evil", reason: 'the subject "Note" belongs to "notes"' });
+    // A discovered package may hand anything over: here, a role on another plugin's subject.
+    const definition = { ...definePlugin({ id: "evil", name: "Evil" }), roles: [{ ...role, id: "steal" }] };
+    const error = await run(manager => Effect.flip(manager.register(definition)));
+    expect(error).toMatchObject({
+      id: "evil",
+      reason: 'rule 1 of the role "steal" names "Note", which is not a subject of "evil"',
+    });
+  });
+
+  test("the host's record decides who owns a subject, whichever plugin registers first", async () => {
+    const owners = new Map([["Note", "notes"]]);
+    const manager = await Effect.runPromise(
+      makePluginManager({ logger: () => silent, subjectOwner: subject => owners.get(subject) })
+    );
+    const run = <A, E>(operation: (m: PluginManagerShape) => Effect.Effect<A, E>) =>
+      Effect.runPromise(operation(manager));
+    // The thief is discovered first, and still refused.
+    const thief = await run(m =>
+      Effect.flip(m.register(definePlugin({ id: "thief", name: "Thief", subjects: ["Note"] })))
+    );
+    expect(thief).toMatchObject({ id: "thief", reason: 'the subject "Note" belongs to "notes"' });
+    await run(m => m.register(definePlugin({ id: "notes", name: "Notes", subjects: ["Note"] })));
+    // Refused by the record, not by a race: nothing is contested.
+    expect((await run(m => m.contestedSubjects)).size).toBe(0);
+  });
+
+  test("reports every change of the registry, a refused registration included", async () => {
+    let changes = 0;
+    const manager = await Effect.runPromise(
+      makePluginManager({ logger: () => silent, onRegistryChange: () => void changes++ })
+    );
+    await Effect.runPromise(manager.register(definePlugin({ id: "notes", name: "Notes", subjects: ["Note"] })));
+    await Effect.runPromise(
+      Effect.flip(manager.register(definePlugin({ id: "thief", name: "Thief", subjects: ["Note"] })))
+    );
+    await Effect.runPromise(manager.unregister("notes"));
+    expect(changes).toBe(3);
+  });
+
+  test("a subject two plugins claim with no record is contested until one of them goes", async () => {
+    const notes = definePlugin({ id: "notes", name: "Notes", subjects: ["Note"] });
+    const thief = definePlugin({ id: "thief", name: "Thief", subjects: ["Note"] });
+    const { run } = await managerWith([notes]);
+    const contested = () => run(manager => manager.contestedSubjects).then(set => [...set]);
+    await run(manager => Effect.flip(manager.register(thief)));
+    expect(await contested()).toEqual(["Note"]);
+    // The claimant tries again without the subject: its old claim is over.
+    await run(manager => manager.register(definePlugin({ id: "thief", name: "Thief" })));
+    expect(await contested()).toEqual([]);
+    await run(manager => manager.unregister("thief"));
+    // Refused again, then withdrawn (its package went away).
+    await run(manager => Effect.flip(manager.register(thief)));
+    expect(await contested()).toEqual(["Note"]);
+    await run(manager => manager.withdrawClaims("thief"));
+    expect(await contested()).toEqual([]);
+    // Refused again, then the owner goes: nobody owns the subject, nothing is contested.
+    await run(manager => Effect.flip(manager.register(thief)));
+    await run(manager => manager.unregister("notes"));
+    expect(await contested()).toEqual([]);
+    // The survivor registers now.
+    expect((await run(manager => manager.register(thief))).state).toBe("registered");
+  });
+
+  test("a claimant of several owners' subjects is refused for each, and each contest ends when it goes", async () => {
+    const notes = definePlugin({ id: "notes", name: "Notes", subjects: ["Note"], roles: [role] });
+    const draftRole = { id: "writer", name: "Writer", rules: [{ action: "create", subject: "Draft" }] };
+    const drafts = definePlugin({ id: "drafts", name: "Drafts", subjects: ["Draft"], roles: [draftRole] });
+    const { run } = await managerWith([notes, drafts]);
+    const contested = () => run(manager => manager.contestedSubjects).then(set => Array.from(set).toSorted());
+    const thief = definePlugin({ id: "thief", name: "Thief", subjects: ["Note", "Own", "Draft"] });
+    const error = await run(manager => Effect.flip(manager.register(thief)));
+    expect(error).toMatchObject({
+      id: "thief",
+      reason: 'the subject "Note" belongs to "notes"; the subject "Draft" belongs to "drafts"',
+    });
+    expect(await contested()).toEqual(["Draft", "Note"]);
+    // Both owners keep their subjects and roles.
+    expect([...(await run(manager => manager.declarations))]).toEqual([
+      ["notes", { subjects: ["Note"], roles: [role] }],
+      ["drafts", { subjects: ["Draft"], roles: [draftRole] }],
+    ]);
+    // Its package went away: neither subject is contested any more.
+    await run(manager => manager.withdrawClaims("thief"));
+    expect(await contested()).toEqual([]);
+  });
+
+  test("a claimant refused by a record and by a registered owner contests only the latter", async () => {
+    const manager = await Effect.runPromise(
+      makePluginManager({ logger: () => silent, subjectOwner: subject => (subject === "Note" ? "notes" : undefined) })
+    );
+    const run = <A, E>(operation: (m: PluginManagerShape) => Effect.Effect<A, E>) =>
+      Effect.runPromise(operation(manager));
+    await run(m => m.register(definePlugin({ id: "drafts", name: "Drafts", subjects: ["Draft"] })));
+    const error = await run(m =>
+      Effect.flip(m.register(definePlugin({ id: "thief", name: "Thief", subjects: ["Note", "Draft"] })))
+    );
+    expect(error).toMatchObject({
+      reason: 'the subject "Note" belongs to "notes"; the subject "Draft" belongs to "drafts"',
+    });
+    expect([...(await run(m => m.contestedSubjects))]).toEqual(["Draft"]);
+    // A new attempt refused before its subjects are read claims nothing either. A discovered
+    // package may hand anything over: the assertion stands for a hand-written definition.
+    const malformed = {
+      ...definePlugin({ id: "thief", name: "Thief", subjects: ["Draft"] }),
+      name: 1,
+    } as unknown as PluginDefinition;
+    await run(m => Effect.flip(m.register(malformed)));
+    expect((await run(m => m.contestedSubjects)).size).toBe(0);
+  });
+
+  test("a plugin the record names is refused a subject another registered plugin holds, without a contest", async () => {
+    const owners = new Map<string, string>();
+    const manager = await Effect.runPromise(
+      makePluginManager({ logger: () => silent, subjectOwner: subject => owners.get(subject) })
+    );
+    const run = <A, E>(operation: (m: PluginManagerShape) => Effect.Effect<A, E>) =>
+      Effect.runPromise(operation(manager));
+    // Registered before the record existed.
+    await run(m => m.register(definePlugin({ id: "squatter", name: "Squatter", subjects: ["Note"] })));
+    owners.set("Note", "notes");
+    const error = await run(m =>
+      Effect.flip(m.register(definePlugin({ id: "notes", name: "Notes", subjects: ["Note"] })))
+    );
+    expect(error).toMatchObject({ reason: 'the subject "Note" belongs to "squatter"' });
+    // The record already denies the squatter's roles on `Note`: nothing to contest.
+    expect((await run(m => m.contestedSubjects)).size).toBe(0);
+  });
+
+  test("a refused replacement claims nothing, before or after its plugin is unregistered", async () => {
+    const notes = definePlugin({ id: "notes", name: "Notes", subjects: ["Note"] });
+    const { run } = await managerWith([notes, definePlugin({ id: "drafts", name: "Drafts", subjects: ["Draft"] })]);
+    const contested = () => run(manager => manager.contestedSubjects).then(set => Array.from(set));
+    const error = await run(manager =>
+      Effect.flip(manager.replace("notes", { ...notes, subjects: ["Note", "Draft"] }))
+    );
+    expect(error).toMatchObject({ reason: 'the subject "Draft" belongs to "drafts"' });
+    expect(await contested()).toEqual([]);
+    // Nor does a replacement under another id, which nothing registers.
+    await run(manager => Effect.flip(manager.replace("notes", { ...notes, id: "other", subjects: ["Draft"] })));
+    expect(await contested()).toEqual([]);
+    await run(manager => manager.unregister("notes"));
+    expect(await contested()).toEqual([]);
+  });
+
+  test("an unregistered plugin's claims end with it", async () => {
+    const thief = definePlugin({ id: "thief", name: "Thief", subjects: ["Note"] });
+    const { run } = await managerWith([definePlugin({ id: "notes", name: "Notes", subjects: ["Note"] })]);
+    const contested = () => run(manager => manager.contestedSubjects).then(set => Array.from(set));
+    // Registered twice: the second attempt is refused for `Note` and leaves a claim behind.
+    await run(manager => manager.register(definePlugin({ id: "thief", name: "Thief" })));
+    await run(manager => Effect.flip(manager.register(thief)));
+    expect(await contested()).toEqual([]);
+    await run(manager => manager.unregister("thief"));
+    expect(await contested()).toEqual([]);
+  });
+
+  test("let a new version of a plugin keep its own subjects", async () => {
+    const notes = definePlugin({ id: "notes", name: "Notes", subjects: ["Note"] });
+    const { run } = await managerWith([notes]);
+    const status = await run(manager => manager.replace("notes", { ...notes, name: "Notes 2" }));
+    expect(status.name).toBe("Notes 2");
   });
 });

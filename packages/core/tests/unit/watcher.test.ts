@@ -444,4 +444,35 @@ describe("watcher reports", () => {
     expect(fingerprinted).toContain(join(path, "src", "plugin.ts"));
     expect(fingerprinted.filter(file => file.includes(`${sep}node_modules${sep}`))).toEqual([]);
   });
+
+  test("a plugin refused for a subject contests it only while its package stays as it was", async () => {
+    // A failed package is tried again when its package.json changes: each version bumps it.
+    let version = 0;
+    const claimant = (id: string, subjects: string) =>
+      writePackage(join(paths.plugins, id), {
+        "package.json": JSON.stringify({ ...JSON.parse(manifest(id)), version: `1.0.${version++}` }),
+        "src/plugin.ts": recorder(id, { fields: `subjects: ${subjects},` }),
+      });
+    await claimant("notes", '["Note"]');
+    await claimant("thief", '["Note"]');
+    const { run, state, watch } = await setup();
+    await run(loader => loader.discover);
+    await watch();
+    const contested = () => run((_, manager) => manager.contestedSubjects).then(set => [...set]);
+    // No record of an owner: `notes` registered first (code point order), `thief` was refused.
+    expect(await state("thief")).toBe("absent");
+    expect(await contested()).toEqual(["Note"]);
+    // Fixed: it no longer claims `Note`, registers, and nothing is contested any more.
+    await claimant("thief", "[]");
+    await eventually(async () => (await state("thief")) !== "absent");
+    expect(await contested()).toEqual([]);
+    // Removed, then back claiming `Note`: refused again; removed again, its claim goes with it.
+    await rm(join(paths.plugins, "thief"), { recursive: true });
+    await eventually(async () => (await state("thief")) === "absent");
+    await claimant("thief", '["Note"]');
+    await eventually(async () => (await contested()).length === 1);
+    await rm(join(paths.plugins, "thief"), { recursive: true });
+    await eventually(async () => (await contested()).length === 0);
+    expect(await state("notes")).toBe("registered");
+  });
 });

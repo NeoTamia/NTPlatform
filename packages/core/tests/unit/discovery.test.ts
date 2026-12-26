@@ -49,6 +49,22 @@ describe("discovery", () => {
     expect(events.toSorted()).toEqual(["alpha open", "beta open", "delta open", "gamma open"]);
   });
 
+  test("registers the packages in code point order, whatever order the filesystem lists them in", async () => {
+    await Promise.all(["bravo", "alpha", "charlie"].map(id => pluginPackage(join(paths.plugins, id))));
+    // A filesystem that lists the directory backwards.
+    const { run } = await setup(
+      {},
+      {
+        files: shape => ({
+          ...shape,
+          readDirectory: path => Effect.map(shape.readDirectory(path), names => names.toSorted().toReversed()),
+        }),
+      }
+    );
+    const report = await run(loader => loader.discover);
+    expect(report.installed.map(status => status.id)).toEqual(["alpha", "bravo", "charlie"]);
+  });
+
   test("a second discovery skips the packages already installed", async () => {
     await pluginPackage(join(paths.plugins, "alpha"));
     const { run } = await setup();

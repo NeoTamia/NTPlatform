@@ -12,7 +12,7 @@ import {
   type RecordedLoadFailure,
 } from "@neotamia/ntplatform-core/discovery";
 import { createPlatformAbility, type PlatformRule } from "@neotamia/ntplatform-sdk/abilities";
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { RequestAbilities } from "@/abilities";
 import { describeLoadFailure, describeLoadFailures } from "@/load-failures";
 import { admin, makeHost, problemOf } from "./support";
@@ -45,8 +45,7 @@ const failures: RecordedLoadFailure[] = [
   leaky(),
 ];
 
-const abilitiesOf = (...rules: PlatformRule[]) =>
-  Layer.succeed(RequestAbilities, { forRequest: () => Effect.succeed(createPlatformAbility(rules)) });
+const abilitiesOf = (...rules: PlatformRule[]) => RequestAbilities.fixed(createPlatformAbility(rules));
 
 describe("GET /api/v1/plugin-load-failures", () => {
   test("answers an empty list without a loader", async () => {

@@ -50,6 +50,22 @@ export type Provided<Provides extends readonly ServiceKey[]> = Provides["length"
 export type Requirements<Requires extends readonly ServiceKey[]> = Scope.Scope | Plugin | IdOf<Requires[number]>;
 
 /**
+ * A role a plugin offers for its own subjects, which the host's authentication backend may store
+ * and assign to people (with Better Auth, as `<plugin id>:<role id>`, kept in step with the
+ * plugin's code). Declare roles with `defineRoles` from `@neotamia/ntplatform-sdk/abilities`, which
+ * checks the rules against the platform's subjects. A role may only name the subjects the plugin
+ * declares (`subjects`), and plugins only as `{ id: <its id> }`: the host refuses any other.
+ */
+export interface PluginRole {
+  /** Kebab-case, unique within the plugin. */
+  readonly id: string;
+  readonly name: string;
+  readonly description?: string;
+  /** `PlatformRule`s: see `@neotamia/ntplatform-sdk/abilities`. */
+  readonly rules: readonly object[];
+}
+
+/**
  * A plugin as the host stores it. Service types are erased here: the host only knows the keys at
  * runtime, `definePlugin` already checked them at compile time.
  */
@@ -61,6 +77,13 @@ export interface PluginDefinition {
   readonly provides: readonly ServiceKey[];
   /** Absolute path of the folder drizzle-kit generates the plugin's migrations into. */
   readonly migrations?: string;
+  /**
+   * The authorization subjects the plugin owns: the ones it adds to `Subjects` from
+   * `@neotamia/ntplatform-sdk/abilities`. Two plugins cannot own the same subject.
+   */
+  readonly subjects?: readonly string[];
+  /** Roles the plugin offers to the host's authentication backend, on its own subjects. */
+  readonly roles?: readonly PluginRole[];
   readonly enable: Effect.Effect<Context.Context<never> | void, unknown, unknown>;
 }
 
@@ -120,6 +143,8 @@ export function definePlugin<
     readonly requires?: Requires;
     readonly provides?: Provides;
     readonly migrations?: string;
+    readonly subjects?: readonly string[];
+    readonly roles?: readonly PluginRole[];
   } & EnableField<Requires, Provides>
 ): PluginDefinition {
   if (!isPluginId(definition.id)) throw new Error(`Invalid plugin id "${definition.id}": use kebab-case`);
@@ -129,12 +154,86 @@ export function definePlugin<
   }
   // A plugin with migrations owns a schema named after its id: check the name fits now.
   if (migrations !== undefined) pluginSchemaName(definition.id);
+  const problem = pluginAuthorizationProblem(definition.id, definition.subjects, definition.roles);
+  if (problem !== undefined) throw new Error(`Invalid authorization of plugin "${definition.id}": ${problem}`);
   return {
     id: definition.id,
     name: definition.name,
     requires: definition.requires ?? [],
     provides: definition.provides ?? [],
     ...(migrations === undefined ? {} : { migrations }),
+    ...(definition.subjects === undefined ? {} : { subjects: definition.subjects }),
+    ...(definition.roles === undefined ? {} : { roles: definition.roles }),
     enable: definition.enable ?? Effect.void,
   };
+}
+
+/** Subjects every plugin shares: the platform's own, and CASL's wildcard. */
+const PLATFORM_SUBJECTS: ReadonlySet<string> = new Set(["Plugin", "all"]);
+
+/** A subject name: PascalCase, as `Subjects` declares them. */
+const SUBJECT_PATTERN = /^[A-Z][A-Za-z0-9]{0,63}$/u;
+
+/** The names a rule's `subject` holds: one name or a list of them, or `undefined` for anything else. */
+const subjectNames = (value: unknown): readonly string[] | undefined =>
+  typeof value === "string"
+    ? [value]
+    : Array.isArray(value) && value.every(item => typeof item === "string")
+      ? value
+      : undefined;
+
+const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * Why a plugin's `subjects` and `roles` cannot be accepted, or `undefined`. Subjects are distinct
+ * PascalCase names other than the platform's (`Plugin`, `all`). Roles have kebab-case, distinct ids,
+ * a name and rules that only name the plugin's subjects, and plugins only as `{ id: <its id> }`:
+ * assigning a plugin's role never hands out another plugin, nor the platform.
+ */
+export function pluginAuthorizationProblem(pluginId: string, subjects: unknown, roles: unknown): string | undefined {
+  const owned = new Set<string>();
+  if (subjects !== undefined) {
+    if (!Array.isArray(subjects)) return "subjects must be a list";
+    for (const name of subjects as unknown[]) {
+      if (typeof name !== "string" || !SUBJECT_PATTERN.test(name)) return "a subject must be a PascalCase name";
+      if (PLATFORM_SUBJECTS.has(name)) return `the subject "${name}" belongs to the platform`;
+      if (owned.has(name)) return `the subject "${name}" is declared twice`;
+      owned.add(name);
+    }
+  }
+  return roles === undefined ? undefined : pluginRolesProblem(pluginId, owned, roles);
+}
+
+function pluginRolesProblem(pluginId: string, subjects: ReadonlySet<string>, roles: unknown): string | undefined {
+  if (!Array.isArray(roles)) return "roles must be a list";
+  const ids = new Set<string>();
+  for (const role of roles as unknown[]) {
+    if (typeof role !== "object" || role === null) return "a role must be an object";
+    const { id, name, description, rules } = role as Record<string, unknown>;
+    if (typeof id !== "string" || !isPluginId(id)) return "a role id must be a kebab-case string";
+    if (ids.has(id)) return `the role "${id}" is declared twice`;
+    ids.add(id);
+    if (typeof name !== "string" || name.trim() === "") return `the role "${id}" needs a name`;
+    if (description !== undefined && typeof description !== "string") {
+      return `the description of the role "${id}" must be a string`;
+    }
+    if (!Array.isArray(rules) || !rules.every(isRecord))
+      return `the rules of the role "${id}" must be a list of objects`;
+    for (const [index, rule] of (rules as readonly Readonly<Record<string, unknown>>[]).entries()) {
+      const where = `rule ${index + 1} of the role "${id}"`;
+      const names = subjectNames(rule.subject);
+      if (names === undefined || names.length === 0) return `${where} needs a subject or a list of them`;
+      for (const subject of names) {
+        if (subject === "Plugin") {
+          const { conditions } = rule;
+          const onItself = isRecord(conditions) && Object.keys(conditions).length === 1 && conditions.id === pluginId;
+          if (!onItself) return `${where} can only name its own plugin ({ id: "${pluginId}" })`;
+        } else if (!subjects.has(subject)) {
+          return `${where} names "${subject}", which is not a subject of "${pluginId}"`;
+        }
+      }
+    }
+  }
+  return undefined;
 }
