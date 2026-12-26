@@ -5,7 +5,9 @@ roles whose rules become the caller's CASL ability. It implements the HTTP layer
 `RequestAbilities` port, so plugins keep reading `Http.context(request)` (`ability`, `principal`)
 and never depend on Better Auth.
 
-A host that does not choose it neither installs nor loads it. A host that does imports it
+A project that does not choose it does not install it: nothing in `@neotamia/ntplatform-http`,
+`-core` or `-sdk` depends on it. The repository's playground hosts (`apps/api`, `apps/web`) install
+it so that `AUTH_BACKEND` can choose at runtime, and load it only when chosen: the API imports it
 dynamically, so that the choice stays a configuration:
 
 ```ts

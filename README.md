@@ -187,6 +187,17 @@ kept in step with the plugin's code, and operators assign them.
 Build the dashboard with the same `AUTH_BACKEND`: `better-auth` adds the sign-in page and the
 session to the dashboard (its admin client then sends the cookie, never a token).
 
+A project derived from this template that keeps the admin token removes Better Auth altogether:
+
+- `apps/api`: the `@neotamia/ntplatform-auth-better-auth` dependency, `src/auth/` and
+  `src/auth-cli.ts`, the `better-auth` lines of `src/index.ts` (the `import("./auth/better-auth")`
+  and the block that opens the backend), the `auth` script, and `src/auth-cli.ts` and
+  `auth-migrations` in the `build` script;
+- `apps/web`: the dependency, `authLayers` in `nuxt.config.ts`, the layer's path in `tsconfig.json`,
+  and the second half of the `typecheck` script;
+- the root `auth` script, `playwright.auth.config.ts`, `apps/web/tests/e2e-auth/`, the API's
+  `e2e-*` fixtures and the `auth-migrations` line of `docker/Dockerfile`; then `bun install`.
+
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 ### Uses
