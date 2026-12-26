@@ -65,7 +65,8 @@ See [CODING_STANDARDS.md](CODING_STANDARDS.md) for code, runtime and dependency 
 
 ## Monorepo boundaries
 
-- Applications may depend on packages; packages never depend on applications.
+- Applications may depend on packages; packages never depend on applications, except `api-client`,
+  which imports only the API's generated type declarations.
 - Shared contracts stay independent from Elysia, Nuxt and persistence.
 - Database packages contain no HTTP logic.
 - Frontend packages never import database code.

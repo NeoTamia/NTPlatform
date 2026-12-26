@@ -5,7 +5,7 @@
 - Keep TypeScript strict. Narrow `unknown` at external boundaries and use `import type` for type-only imports.
 - Give non-trivial exported functions explicit return types where this does not erase framework inference.
 - Explain necessary type assertions and lint suppressions at their use site. Fix types instead of hiding errors.
-- Applications consume packages; packages do not import applications. Browser code must not import database or server-only code.
+- Applications consume packages; packages do not import applications (`api-client` imports only the API's generated declarations). Browser code must not import database or server-only code.
 - Keep shared runtime contracts independent of HTTP frameworks and persistence. Expose package APIs through package exports.
 - Keep environment access in startup/configuration code. Validate required configuration before opening a listener.
 
@@ -16,6 +16,14 @@
   `SCREAMING_SNAKE_CASE` `code` that clients dispatch on, its kebab-case slug as `type`, a `title` per code, `status`,
   `detail` only for facts about this occurrence, and the `requestId` extension. Keep unexpected error details
   server-side. Generate request IDs on the server.
+- Give every route its `params`, `query`, `body` and `response` schemas: they drive request validation, the OpenAPI
+  document served at `/openapi` and the Eden client types.
+- Call the API from frontends through `packages/api-client`. Its Eden client takes `App` from the declarations the API build
+  writes (`apps/api/dist/index.d.ts`), never from the API sources. Keep Eden out of `apps/web`'s own dependencies:
+  next to its TypeScript 6 alias, Bun would install a second Elysia whose types no longer match the API's.
+  `bun run dev` rewrites those declarations on every API change (`dev:types`), so the web types follow live.
+- Declare timestamps with the contracts' `DateTimeSchema`: an ISO 8601 string on the wire, a `Date` in code on both
+  sides. Eden parses every ISO-looking string into a `Date`, so do not rely on free text keeping that shape.
 - Run migrations before serving traffic through the shared migration function, which holds a PostgreSQL session advisory lock on a dedicated connection. Keep schema changes compatible with the previous application release.
 - Keep committed migrations immutable after release. Generate the next migration from the schema and review its SQL.
 
