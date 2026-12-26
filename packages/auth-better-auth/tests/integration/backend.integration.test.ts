@@ -160,6 +160,32 @@ describe("Better Auth backend", () => {
     await expect(short).rejects.toMatchObject({ code: "INVALID_INPUT" });
   });
 
+  test("the first administrator is all or nothing, and possible again once nobody holds the role", async () => {
+    await backend.revokeRole("admin@example.test", "platform-admin");
+    // A failure once the account exists (the role refused, as a crash would) leaves no account.
+    await sql`create function ntplatform_auth.refuse_role() returns trigger language plpgsql as $$
+      begin raise exception 'refused'; end $$`;
+    await sql`create trigger refuse_role before insert on ntplatform_auth.user_role
+      for each row execute function ntplatform_auth.refuse_role()`;
+    try {
+      const failed = backend.createFirstAdmin({
+        email: "rescue@example.test",
+        name: "Rescue",
+        password: adminPassword,
+      });
+      await expect(failed).rejects.toThrow();
+      expect(await sql`select id from ntplatform_auth.user where email = 'rescue@example.test'`).toHaveLength(0);
+    } finally {
+      await sql`drop trigger refuse_role on ntplatform_auth.user_role`;
+      await sql`drop function ntplatform_auth.refuse_role()`;
+    }
+    // Nobody holds the role: an operator locked out can create an administrator again.
+    await backend.createFirstAdmin({ email: "rescue@example.test", name: "Rescue", password: adminPassword });
+    expect(await backend.rolesOfUser("rescue@example.test")).toEqual(["platform-admin"]);
+    await backend.grantRole("admin@example.test", "platform-admin");
+    await backend.revokeRole("rescue@example.test", "platform-admin");
+  });
+
   test("signs in with an email and a password, as a session cookie", async () => {
     const response = await request("/api/auth/sign-in/email", {
       method: "POST",

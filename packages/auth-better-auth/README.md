@@ -89,7 +89,7 @@ refused with `503 CLIENT_ADDRESS_UNKNOWN` instead of sharing one counter with ev
 Passwords are never arguments: they are read from the standard input, hidden in a terminal.
 
 ```text
-create-admin --email <email> --name <name>   the first administrator, once
+create-admin --email <email> --name <name>   an administrator, while nobody holds platform-admin
 create-user --email <email> --name <name>    an account without any role
 roles                                        the roles and their rules
 define-role <id> --name <name> --rules <file.json> [--description <text>]
