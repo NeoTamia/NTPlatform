@@ -198,8 +198,8 @@ its bundle (`--external @neotamia/ntplatform-cache-redis`) and imports the chose
 [Docker deployment](deploy/README.md#production)). With `CACHE_BACKEND=redis` and no Redis backend
 installed, the API stops at startup with the `cache.backend.not_installed` event. A project built on
 the packages that does not want Redis installs only `@neotamia/ntplatform-cache-memory` and deletes
-the `redis` branch of `apps/api/src/cache.ts`: `bun check` and `bun build` resolve every `import()`,
-so the package cannot go while that branch stays. `bun run test:modularity` checks that a project
+the `redis` branch of `apps/api/src/cache.ts`: `bun check` resolves every `import()`, so the
+package cannot go while that branch stays. `bun run test:modularity` checks that a project
 built from the npm archives, and the API on `memory` up to serving requests, neither install nor
 load any Redis code, and that the API's bundle inlines no optional backend.
 

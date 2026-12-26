@@ -2,15 +2,14 @@
  * The cache backend the environment chose, as the host's `CacheStore` layer. Each backend is
  * imported only when chosen: a host on `memory` never loads the Redis backend.
  *
- * Both packages stay dependencies of this playground host: `bun check` and `bun build` resolve
- * every `import()`. A project that only ever uses one backend deletes the other branch here, then
- * the other package from its `package.json`.
+ * Both packages stay dependencies of this playground host: `bun check` resolves every `import()`,
+ * and `bun build` every one it inlines. A project that only ever uses one backend deletes the other
+ * branch here, then the other package from its `package.json`.
  *
- * `bun build` inlines both backends in `dist/index.js`. A module only imported dynamically is
- * wrapped in an `__esm` initializer that the `import()` runs: until then, only its hoisted
- * declarations and constant strings are evaluated, so nothing connects and nothing is computed.
- * `bun tooling/modularity/bundle.ts apps/api/src/index.ts` lists what the bundle inlines;
- * `--external` would instead leave the package to `node_modules` at runtime.
+ * The build leaves the Redis backend out of `dist/index.js` (`--external`): the `import()` resolves
+ * it from `node_modules` at startup, and the production image installs it only when its
+ * `CACHE_BACKENDS` build argument lists `redis`. `bun tooling/modularity/bundle.ts` lists what the
+ * bundle inlines.
  *
  * @module
  */

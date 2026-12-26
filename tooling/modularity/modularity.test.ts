@@ -119,6 +119,10 @@ async function spawn(
 async function run(scenario: Scenario): Promise<Report> {
   const packed = scenario.project.kind === "packed";
   const cwd = packed ? await packedProject(scenario.project as never) : join(root, scenario.project.cwd);
+  if (scenario.prepare) {
+    const prepared = Bun.spawnSync([...scenario.prepare], { cwd, stdout: "pipe", stderr: "pipe" });
+    if (prepared.exitCode !== 0) throw new Error(`${scenario.prepare.join(" ")} failed:\n${prepared.stderr}`);
+  }
   const reportDirectory = await mkdtemp(join(tmpdir(), "ntplatform-modularity-report-"));
   temporary.push(reportDirectory);
   const reportFile = join(reportDirectory, "report.json");

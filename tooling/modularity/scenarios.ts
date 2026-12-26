@@ -46,6 +46,8 @@ export interface Scenario {
   readonly project: Project;
   /** Script to run: relative to `cwd` for the workspace, to `consumer/` for a packed project. */
   readonly entry: string;
+  /** Runs first, in the scenario's working directory: the API's build, for its bundle. */
+  readonly prepare?: readonly string[];
   /** Its environment, on top of `PATH`, `HOME` and `NODE_ENV=test`. */
   readonly env?: (context: ScenarioContext) => Readonly<Record<string, string>>;
   /**
@@ -82,6 +84,17 @@ export const scenarios: readonly Scenario[] = [
     forbidden: OPTIONAL_BACKENDS,
     // The example plugin loads inside `createHost`, after the migrations: the whole startup ran.
     required: ["@neotamia/ntplatform-cache-memory", "@neotamia/ntplatform-plugin-example"],
+  },
+  {
+    name: "the API bundle on the memory cache serves without loading Redis code",
+    project: { kind: "workspace", cwd: "apps/api" },
+    prepare: ["bun", "run", "build"],
+    entry: "dist/index.js",
+    env: context => ({ ...api(context), CACHE_BACKEND: "memory" }),
+    readyWhen: '"event":"server.started"',
+    mustSucceed: true,
+    forbidden: OPTIONAL_BACKENDS,
+    required: ["@neotamia/ntplatform-plugin-example"],
   },
   {
     name: "control: the API entry point on Redis loads the Redis backend",

@@ -1,51 +1,48 @@
 /**
- * What `bun build` inlines in a bundle, module by module. Bun marks each inlined module with a
- * `// <path>` comment. A module that is only imported dynamically (and the modules only it
- * imports) is wrapped in `var init_x = __esm(() => { ... })`: its initializers run when the
- * `import()` does. Before that, only what JavaScript hoists runs: function declarations, and
- * `var` declarations whose initializers Bun leaves outside the wrapper because they are constants
- * (string literals, `var { RedisClient } = globalThis.Bun`). No connection, no computation.
+ * What the API's bundle inlines, module by module. `bun build` marks each inlined module with a
+ * `// <path>` comment, relative to the directory it ran in. The optional backends must not be
+ * among them: the API's build leaves them `--external`, and the image installs only the chosen
+ * ones (`CACHE_BACKENDS`).
  *
- * Run `bun tooling/modularity/bundle.ts apps/api/src/index.ts` to list the packages a bundle of
- * that entry point inlines, and which of their modules are lazy.
+ * `bun tooling/modularity/bundle.ts` builds the API as `bun run build` does and lists what its
+ * bundle inlines, by package: what to weigh before inlining a package or leaving it external.
  *
  * @module
  */
-import { resolve } from "node:path";
-import { packageOfFile, workspaceDirectories } from "./packages";
+import { join, resolve } from "node:path";
+import { packageOfFile, root, workspaceDirectories } from "./packages";
+
+/** Where the API is built, and its bundle. */
+export const api = join(root, "apps", "api");
+export const apiBundle = join(api, "dist", "index.js");
+
+/** Builds the API with its own `build` script, flags included. */
+export function buildApi(): void {
+  const build = Bun.spawnSync(["bun", "run", "build"], { cwd: api, stdout: "pipe", stderr: "pipe" });
+  if (build.exitCode !== 0) throw new Error(`the API's build failed:\n${build.stderr.toString()}`);
+}
 
 export interface InlinedModule {
   /** Absolute path of the module's source. */
   readonly path: string;
   readonly packageName: string | undefined;
-  /** Whether its initializers wait for an `init_*()` call, that is for an `import()`. */
-  readonly lazy: boolean;
 }
 
-/** Bundles `entry` as the API's build does (`bun build --target bun`) and lists what it inlined. */
-export async function inlinedModules(entry: string): Promise<InlinedModule[]> {
-  const build = await Bun.build({ entrypoints: [entry], target: "bun" });
-  if (!build.success) throw new AggregateError(build.logs, `bun build ${entry} failed`);
-  const output = build.outputs[0];
-  if (!output) throw new Error(`bun build ${entry} produced nothing`);
-  const text = await output.text();
+/** The modules a bundle built in `directory` inlined. */
+export async function inlinedModules(bundle: string, directory: string): Promise<InlinedModule[]> {
+  const text = await Bun.file(bundle).text();
   const workspaces = await workspaceDirectories();
-  const markers = [...text.matchAll(/^\/\/ (\S+\.(?:[cm]?[jt]sx?|json))$/gmu)];
-  return markers.map((marker, index) => {
-    const section = text.slice(marker.index, markers[index + 1]?.index ?? text.length);
-    // Bun writes marker paths relative to the working directory.
-    const path = resolve(process.cwd(), marker[1]!);
-    return { path, packageName: packageOfFile(path, workspaces), lazy: section.includes("= __esm(") };
+  return [...text.matchAll(/^\/\/ (\S+\.(?:[cm]?[jt]sx?|json))$/gmu)].map(([, relative]) => {
+    const path = resolve(directory, relative!);
+    return { path, packageName: packageOfFile(path, workspaces) };
   });
 }
 
 if (import.meta.main) {
-  const entry = process.argv[2];
-  if (!entry) throw new Error("usage: bun tooling/modularity/bundle.ts <entry point>");
-  const modules = await inlinedModules(resolve(entry));
-  const byPackage = Map.groupBy(modules, module => module.packageName ?? "(entry)");
+  buildApi();
+  const modules = await inlinedModules(apiBundle, api);
+  const byPackage = Map.groupBy(modules, module => module.packageName ?? "(unknown)");
   for (const [name, list] of [...byPackage].toSorted(([a], [b]) => a.localeCompare(b))) {
-    const lazy = list.filter(module => module.lazy).length;
-    console.info(`${name}: ${list.length} modules, ${lazy} lazy`);
+    console.info(`${name}: ${list.length} modules`);
   }
 }
