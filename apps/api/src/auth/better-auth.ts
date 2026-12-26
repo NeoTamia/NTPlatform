@@ -6,7 +6,7 @@
  * @module
  */
 import { createBetterAuthBackend, migrateAuth, type BetterAuthBackend } from "@neotamia/ntplatform-auth-better-auth";
-import type { Log } from "@neotamia/ntplatform-http";
+import { RequestAbilities, type Log } from "@neotamia/ntplatform-http";
 import type { ApiEnv } from "../env";
 import type { HostAuth } from "../host";
 
@@ -31,10 +31,17 @@ export async function openBetterAuth(env: ApiEnv, auth: BetterAuthEnv, log: Log)
   return backend;
 }
 
-/** What the host needs from the backend. */
-export function hostAuthOf(backend: BetterAuthBackend, log: Log): HostAuth {
+/**
+ * What the host needs from the backend. With an admin token, a request that carries an
+ * `Authorization` header is checked against it (a machine client), any other one by its session.
+ */
+export function hostAuthOf(
+  backend: Pick<BetterAuthBackend, "abilities" | "routes" | "syncPluginRoles">,
+  log: Log,
+  adminToken: string | undefined
+): HostAuth {
   return {
-    abilities: backend.abilities,
+    abilities: RequestAbilities.bearerTokenOr(adminToken, backend.abilities),
     routes: backend.routes,
     cookies: true,
     syncPluginRoles: async declarations => {

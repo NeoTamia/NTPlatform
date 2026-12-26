@@ -48,18 +48,27 @@ export class RequestAbilities extends Context.Service<RequestAbilities, RequestA
    * empty one), every request is denied. Meant for a playground or a single-operator host.
    */
   static bearerToken(token: string | undefined): Layer.Layer<RequestAbilities> {
-    const expected = token ? digest(token) : undefined;
-    // The token names nobody: its bearer has every right and no identity.
-    const admin: RequestCaller = { ability: createPlatformAbility(everything), principal: undefined };
-    const nobody: RequestCaller = { ability: createPlatformAbility(), principal: undefined };
-    return Layer.succeed(RequestAbilities, {
-      forRequest: request =>
-        Effect.sync(() => {
-          const presented = /^Bearer (.+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
-          // Comparing digests keeps the comparison constant-time whatever the presented length.
-          return expected && presented && timingSafeEqual(digest(presented), expected) ? admin : nobody;
-        }),
-    });
+    const bearer = bearerCaller(token);
+    return Layer.succeed(RequestAbilities, { forRequest: request => Effect.sync(() => bearer(request)) });
+  }
+
+  /**
+   * The admin token for the requests that carry an `Authorization` header (a machine client, an
+   * operator's script), and `other` for every other request (a browser's session cookie). A request
+   * with a wrong token is anonymous: it never falls back to `other`. Without a token, `other` alone.
+   */
+  static bearerTokenOr(token: string | undefined, other: Layer.Layer<RequestAbilities>): Layer.Layer<RequestAbilities> {
+    if (!token) return other;
+    const bearer = bearerCaller(token);
+    return Layer.effect(
+      RequestAbilities,
+      Effect.map(RequestAbilities, fallback =>
+        RequestAbilities.of({
+          forRequest: request =>
+            request.headers.has("authorization") ? Effect.sync(() => bearer(request)) : fallback.forRequest(request),
+        })
+      )
+    ).pipe(Layer.provide(other));
   }
 
   /** A port that grants `ability` to every request, anonymously: for tests and examples. */
@@ -88,6 +97,19 @@ export const mayActOnAnyPlugin = (ability: PlatformAbility, action: ActionOf<"Pl
   const strongest = rules[0];
   return strongest !== undefined && !strongest.inverted && rules.every(rule => rule.conditions === undefined);
 };
+
+/** Whoever presents `token` may do anything, as nobody in particular; anyone else nothing. */
+function bearerCaller(token: string | undefined): (request: Request) => RequestCaller {
+  const expected = token ? digest(token) : undefined;
+  // The token names nobody: its bearer has every right and no identity.
+  const admin: RequestCaller = { ability: createPlatformAbility(everything), principal: undefined };
+  const nobody: RequestCaller = { ability: createPlatformAbility(), principal: undefined };
+  return request => {
+    const presented = /^Bearer (.+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
+    // Comparing digests keeps the comparison constant-time whatever the presented length.
+    return expected && presented && timingSafeEqual(digest(presented), expected) ? admin : nobody;
+  };
+}
 
 function digest(value: string): Buffer {
   return createHash("sha256").update(value).digest();

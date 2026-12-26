@@ -65,6 +65,31 @@ describe("the caller of a request", () => {
   });
 });
 
+describe("the admin token next to another backend", () => {
+  const abilities = RequestAbilities.bearerTokenOr("machine-client-token", sessions);
+
+  test("checks a request with an Authorization header against the token only", async () => {
+    const { request } = makeHost({ abilities });
+    const machine = await request("/api/v1/me", { headers: { authorization: "Bearer machine-client-token" } });
+    expect(await machine.json()).toEqual({ principal: null, rules: [...everything] });
+    // A wrong token never falls back to the session, even with one.
+    const wrong = await request("/api/v1/me", { headers: { authorization: "Bearer nope", "x-user": "ada" } });
+    expect(await wrong.json()).toEqual({ principal: null, rules: [] });
+  });
+
+  test("leaves every other request to the other backend", async () => {
+    const { request } = makeHost({ abilities });
+    const session = await request("/api/v1/me", { headers: { "x-user": "ada" } });
+    expect(await session.json()).toMatchObject({ principal: ada });
+  });
+
+  test("without a token, is the other backend alone", async () => {
+    const { request } = makeHost({ abilities: RequestAbilities.bearerTokenOr(undefined, sessions) });
+    const bearer = await request("/api/v1/me", { headers: { authorization: "Bearer ", "x-user": "ada" } });
+    expect(await bearer.json()).toMatchObject({ principal: ada });
+  });
+});
+
 describe("host routes", () => {
   const origin = "http://dashboard.test";
   const echo = {
