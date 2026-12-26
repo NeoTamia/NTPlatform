@@ -224,6 +224,22 @@ interrupted and goes back to its queue without counting as an attempt, and runs 
 restart. Delivery is at least once, so handlers must be idempotent. As for `enable`, a handler's
 failure is stored and logged by its type only.
 
+A few limits to know:
+
+- A rate limit is a fixed window, as BullMQ's limiter: up to `2 x limit` jobs may start within one
+  sliding `interval` that straddles two windows. Against an external quota (Google Places), keep a
+  margin. Jobs that call the same API share one quota with `rateLimit: { key: "google-places" }`.
+- A job whose lease expired while it still ran (a stuck host) may run on another host meanwhile:
+  the first one interrupts it at its next renewal, within a third of the lease, and its outcome is
+  dropped. Keep the lease (30 seconds by default) above the longest pause a host may take.
+- `timeout` interrupts the handler; a promise only stops if it listens to its signal:
+  `Effect.tryPromise({ try: signal => fetch(url, { signal }), catch: ... })`.
+- Exponential backoffs stop growing at `backoff.maxDelay` (1 hour by default). Delays and timeouts
+  are at most 2^31 - 1 ms (about 24.8 days).
+- While no host enqueues a cron schedule, its due occurrence waits; the later ones are skipped.
+- A plugin uninstalled for good leaves its waiting jobs and schedules behind: delete them with the
+  backend's `purgePluginJobs`.
+
 ```ts
 const enrich = defineJob({
   name: "enrich",
@@ -257,12 +273,22 @@ The API reads:
 
 `postgres` is the default because the API needs PostgreSQL anyway: plugins get their jobs without
 another service. The API imports the chosen backend only, with a dynamic import: under `postgres`
-or `none`, nothing of BullMQ is loaded. A host of your own installs only the backend it uses:
-`@neotamia/ntplatform-jobs-postgres` keeps its tables in the `ntplatform_jobs` schema, migrated
-under an advisory lock with `runJobsMigrations` before the host serves traffic;
-`@neotamia/ntplatform-jobs-bullmq` runs BullMQ on Bun's built-in Redis client, so neither
-`ioredis` nor another Redis driver is installed. The playground API depends on both to let
-`JOBS_BACKEND` choose.
+or `none`, nothing of BullMQ is loaded. A host whose chosen backend is not installed stops at
+startup with the `jobs.backend.missing` event.
+
+Install only the backend you use. In a host of your own, `bun add @neotamia/ntplatform-jobs-postgres`,
+or `bun add @neotamia/ntplatform-jobs-bullmq` for BullMQ (with Effect as their peer). This
+repository's workspace installs both, as the workshop of the packages; the API image installs only
+those of its `JOBS_BACKENDS` build argument (`postgres` by default, see
+[Docker deployment](deploy/README.md#images)).
+
+- `@neotamia/ntplatform-jobs-postgres` keeps its tables in the `ntplatform_jobs` schema, migrated
+  under an advisory lock with `runJobsMigrations` before the host serves traffic. Workers wake at
+  once on any host through `LISTEN/NOTIFY` when a job becomes ready, and also poll every second
+  (`pollInterval`) in case a notification was missed: at rest, two short indexed queries per
+  queue and per poll.
+- `@neotamia/ntplatform-jobs-bullmq` runs BullMQ on Bun's built-in Redis client, so neither
+  `ioredis` nor another Redis driver is installed.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
