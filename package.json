@@ -24,6 +24,7 @@
       "@typescript/native": "npm:typescript@7.1.2",
       "@vue/content-mapper": "4.0.0-alpha.17",
       "@vue/test-utils": "2.6.0",
+      "bullmq": "6.9.2",
       "drizzle-kit": "1.0.0-rc.6",
       "drizzle-orm": "1.0.0-rc.6",
       "effect": "4.2.2",
