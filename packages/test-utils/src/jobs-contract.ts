@@ -696,6 +696,38 @@ export function jobsContract(target: JobsContractTarget): void {
       expect(busiestWindow(starts, 550)).toBeLessThanOrEqual(3);
     });
 
+    test("shares a queue's own rate limit with the jobs whose key is that queue's name", async () => {
+      const plugin = await host.plugin();
+      const starts: number[] = [];
+      const fetch = defineJob({
+        name: "fetch",
+        payload: Item,
+        concurrency: 10,
+        rateLimit: { limit: 3, interval: "600 millis" },
+        handler: () => Effect.sync(() => starts.push(performance.now())),
+      });
+      const fetchBulk = defineJob({
+        name: "fetch-bulk",
+        payload: Item,
+        concurrency: 10,
+        rateLimit: { limit: 3, interval: "600 millis", key: "fetch" },
+        handler: () => Effect.sync(() => starts.push(performance.now())),
+      });
+      const ids = await plugin.run(
+        Effect.all([
+          Effect.forEach([1, 2, 3, 4], n => plugin.jobs.enqueue(fetch, { n })),
+          Effect.forEach([1, 2, 3, 4], n => plugin.jobs.enqueue(fetchBulk, { n })),
+        ])
+      );
+      await plugin.run(plugin.jobs.work(fetch, fetchBulk));
+      await Promise.all([
+        ...ids[0].map(id => settled(plugin, fetch, id)),
+        ...ids[1].map(id => settled(plugin, fetchBulk, id)),
+      ]);
+      expect(starts).toHaveLength(8);
+      expect(busiestWindow(starts, 500)).toBeLessThanOrEqual(3);
+    });
+
     describe("several hosts", () => {
       test("share a queue's rate limit", async () => {
         const hosts = await Promise.all([openHost(target), openHost(target), openHost(target)]);

@@ -3,16 +3,16 @@
  * `ioredis` when it is given connection options instead of a client, which this backend never does.
  *
  * Each plugin's queues live under the prefix `<host prefix>:<plugin id>`: one BullMQ queue per job,
- * named after it. BullMQ brings what the port needs: the `limiter` of a worker is the queue's rate
- * limit (shared by every worker of the queue), `FlowProducer` adds flows, `upsertJobScheduler`
- * keeps cron schedules, and a custom job id makes the idempotency key.
+ * named after it. BullMQ brings most of what the port needs: `FlowProducer` adds flows,
+ * `upsertJobScheduler` keeps cron schedules, and a custom job id makes the idempotency key.
  *
  * What BullMQ stores of a failure is the type the core's `errorType` reads, never its message: the
  * error handed to BullMQ carries the type as its message and stack.
  *
- * A rate limit with a key of its own (a quota shared by several queues) is counted in a key of its
- * own, `<prefix>:<plugin id>:rate-limit:<key>`, with the same fixed window as BullMQ's limiter: a
- * worker that finds it full gives the job back and pauses until the window ends.
+ * Rate limits are counted per key, `<prefix>:<plugin id>:rate-limit:<key>`, not with BullMQ's
+ * `limiter`, which counts per queue: jobs whose key is another job's name share that job's quota.
+ * The window is the limiter's (fixed, opened by its first start); a worker that finds it full
+ * gives the job back and pauses until the window ends.
  *
  * A worker that cannot renew a job's lock (another worker took the job after the lock expired, or
  * Redis did not answer in time) interrupts the handler, and records nothing.
@@ -329,8 +329,9 @@ export const makeBullmqJobs = (options: BullmqJobsOptions): Effect.Effect<JobsBa
           >();
           let closing = false;
           const { concurrency, rateLimit } = job.settings;
-          // A queue's own limit is BullMQ's limiter; a shared quota is counted by the processor.
-          const shared = rateLimit !== undefined && rateLimit.key !== job.name ? rateLimit : undefined;
+          // Counted per key by the processor: a queue's own limit and a quota shared with other
+          // queues are then one and the same counter.
+          const shared = rateLimit;
           const limiterKey = shared === undefined ? "" : `${prefix}:rate-limit:${shared.key}`;
           let worker: Worker | undefined;
           const processor = async (stored: Job, token?: string): Promise<Json> => {
@@ -403,9 +404,6 @@ export const makeBullmqJobs = (options: BullmqJobsOptions): Effect.Effect<JobsBa
               backoffStrategy: (attemptsMade: number) =>
                 Duration.toMillis(backoffDelay(job.settings.backoff, attemptsMade)),
             },
-            ...(rateLimit === undefined || shared !== undefined
-              ? {}
-              : { limiter: { max: rateLimit.limit, duration: Duration.toMillis(rateLimit.interval) } }),
             autorun: false,
           });
           worker.on("error", reportError("jobs worker error", job.name));
