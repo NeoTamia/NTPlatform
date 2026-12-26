@@ -42,6 +42,43 @@ only exposes what a workspace declares, and `bun run deps:check` rejects duplica
   `git commit --allow-empty -m "fix(docker): ship the new base image"`: Release Please counts an
   empty commit for every component, so each one gets a patch release.
 
+## npm releases
+
+Run `bun run pack:npm` from the root with Bash, jq and tar installed. Inspect the archives in
+`dist/npm/` with `tar -tzf dist/npm/sdk.tgz` or `npm publish ./dist/npm/sdk.tgz --dry-run`.
+The packer uses the public libraries in `release-please-config.json`. Bun resolves catalog and
+workspace versions in a temporary workspace. Each archive carries the root license, the package's
+public files and a manifest without development scripts or dependencies. Keep the package's
+`files` list and the dependency order in `tooling/publish-npm.sh` current when adding a library.
+
+Declare shared runtimes in both `peerDependencies` and `devDependencies` with `catalog:`.
+The packer derives the public peer ranges from the exact catalog pins. Stable peers accept
+compatible updates within the major version. Release candidates accept newer candidates up
+to, but excluding, the stable version. The host apps install the shared runtimes directly.
+
+Release Please uses the `RELEASE_PLEASE_PRIVATE_KEY` organization secret to manage the release PR
+on `dev`. Before merging that PR, check its versions and the refreshed `bun.lock`. The npm job
+checks the release tags against the workflow commit and publishes only released library paths.
+Applications, the example plugin, configuration and test helpers stay private.
+
+### First publication
+
+1. Before merging the first release PR, add a short-lived, **stage-only** npm token with access
+   to create packages in `@neotamia` as `NPM_STAGE_TOKEN` in the GitHub `release` environment.
+   Restrict deployments to `dev`.
+2. With this secret present the job runs [npm stage publish](https://docs.npmjs.com/staged-publishing/).
+   New names get public placeholders. Review and approve the staged archives on npm in dependency
+   order (sdk, core, contracts, database, http, api-client, dashboard). Remove the secret and
+   revoke the token after bootstrap.
+3. Before each package's next release, configure its [trusted publisher](https://docs.npmjs.com/trusted-publishers/)
+   for GitHub Actions, owner `NeoTamia`, repository `NTPlatform`, workflow `release-please.yaml`,
+   environment `release`. Allow direct `npm publish`. Set this up within two days of the first
+   OIDC publish for that package to avoid expiry.
+
+Without the bootstrap secret the job uses OIDC. To recover from a partial failure, resolve pending
+stages first, then rerun the failed npm job on the original release run. It skips published versions
+with matching integrity and stops on a conflicting archive.
+
 ## Quality commands
 
 ```bash

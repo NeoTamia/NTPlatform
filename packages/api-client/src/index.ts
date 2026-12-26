@@ -39,7 +39,7 @@ const jsonTypes: ReadonlySet<string> = new Set(["application/json", "application
  * no response had arrived, and the caller would lose the real status.
  */
 const hostFetch = (timeoutMs: number | undefined) =>
-  async function fetchHost(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  async function fetchHost(input: string | Request | URL, init?: RequestInit): Promise<Response> {
     // A signal per request: one created with the client would expire for every later request.
     const timeout = timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs);
     const signal = timeout && init?.signal ? AbortSignal.any([init.signal, timeout]) : (timeout ?? init?.signal);

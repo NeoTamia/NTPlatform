@@ -1,8 +1,19 @@
 {
   "name": "@neotamia/ntplatform-http",
   "version": "0.0.0",
-  "private": true,
   "description": "NTPlatform host HTTP layer: the Elysia app, the admin API, the plugin gate and CORS.",
+  "license": "GPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/NeoTamia/NTPlatform.git",
+    "directory": "packages/http"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "src"
+  ],
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
@@ -19,10 +30,12 @@
     "@neotamia/ntplatform-sdk": "workspace:*"
   },
   "peerDependencies": {
+    "@casl/ability": "catalog:",
     "effect": "catalog:",
     "elysia": "catalog:"
   },
   "devDependencies": {
+    "@casl/ability": "catalog:",
     "@neotamia/ntplatform-config": "workspace:*",
     "@types/bun": "catalog:",
     "effect": "catalog:",

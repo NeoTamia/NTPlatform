@@ -79,12 +79,15 @@ export const problemOf = <const Status extends number, const Tag extends string,
   // Without extensions, `Extensions` is `{}`, which the empty object is.
   const extensions = options.extensions ?? ({} as Extensions);
   // Extensions come first: they cannot override the members every problem relies on.
-  const body: ProblemExtension<Tag> & Extensions = {
+  const body: ProblemExtension<Tag> & Extensions & { detail?: string } = {
     ...extensions,
     ...problemNames(tag),
-    detail: options.detail,
     requestId,
   };
+  // Elysia expects an absent detail under exactOptionalPropertyTypes. Drop any
+  // detail supplied by extensions when the problem table did not opt in.
+  if (options.detail === undefined) delete body.detail;
+  else body.detail = options.detail;
   return problem<Status, ProblemExtension<Tag> & Extensions>(status, body);
 };
 

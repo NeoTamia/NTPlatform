@@ -36,6 +36,7 @@ jobs:
             ${{ runner.os }}-bun-1.5.0-turbo-${{ hashFiles('bun.lock') }}-
       - run: bun install --frozen-lockfile
       - run: bun run check
+      - run: bun run pack:npm
 
   integration:
     name: PostgreSQL integration

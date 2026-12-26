@@ -53,8 +53,8 @@ jobs:
           git commit -m "chore(release): refresh bun.lock" -- bun.lock
           git push
 
-  # One release pull request can release several components at once (api, web, contracts,
-  # database). Their tags all point to the same commit of dev, so a single GitFlow promotion to
+  # One release pull request can release several components at once. Their tags all point
+  # to the same commit of dev, so a single GitFlow promotion to
   # main covers them (release/api-v1.2.0+web-v0.4.0); one run per component would race on main.
   gitflow-release:
     name: GitFlow release
@@ -66,3 +66,37 @@ jobs:
     secrets: inherit
     with:
       tag-names: ${{ needs.release-please.outputs.tag_names }}
+
+  publish-npm:
+    name: Publish released packages to npm
+    needs: release-please
+    if: >-
+      github.ref == 'refs/heads/dev' &&
+      needs.release-please.outputs.releases_created == 'true' &&
+      contains(needs.release-please.outputs.paths_released, 'packages/')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Pin npm for staging and trusted publishing
+        run: npm install --global npm@11.21.3 --ignore-scripts --no-audit --no-fund
+      - run: bun run pack:npm
+      - name: Publish with OIDC or stage the first release for approval
+        env:
+          RELEASED_PATHS: ${{ needs.release-please.outputs.paths_released }}
+          NPM_STAGE_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
+        run: bash tooling/publish-npm.sh

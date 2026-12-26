@@ -12,7 +12,10 @@
     "typecheck": "bun --bun nuxt prepare && bun check --runExternalCode"
   },
   "dependencies": {
+    "@casl/ability": "catalog:",
+    "@casl/vue": "catalog:",
     "@neotamia/ntplatform-dashboard": "workspace:*",
+    "effect": "catalog:",
     "nuxt": "catalog:",
     "vue": "catalog:",
     "vue-router": "catalog:"

@@ -122,7 +122,7 @@ export const makePluginRoutes = (options: PluginRoutesOptions = {}): PluginRoute
       // with a path such as `//evil.example`.
       const target = new URL(request.url);
       target.pathname = path;
-      const forwarded = new Request(target, {
+      const forwarded = new Request(target.href, {
         method: request.method,
         headers,
         body: request.body,
