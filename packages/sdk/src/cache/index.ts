@@ -9,6 +9,11 @@
  * no longer decodes is a miss instead of a wrong type. Every backend stores a copy: mutating a
  * value after `set`, or the one `get` returned, never changes the cache.
  *
+ * A miss is not enough during a rolling deploy on a shared backend: both versions run at once, and
+ * each one keeps overwriting what the other wrote. When a value's schema changes incompatibly,
+ * change its keys too (`user:v2:42`, or a version in the prefix), so that both versions cache side
+ * by side until the old one is gone.
+ *
  * @module
  */
 export {

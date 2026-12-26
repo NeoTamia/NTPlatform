@@ -154,14 +154,18 @@ Plugins that list `Cache` (from `@neotamia/ntplatform-sdk/cache`) in `requires` 
 their own: every key, prefix and tag lives in the plugin's namespace, so a plugin cannot read,
 overwrite or invalidate another plugin's entries. Values go through an Effect `Schema`, encoded to
 JSON on `set` and decoded on `get`; a value that no longer decodes (written by an older version)
-is a miss. Failures are typed: `CacheUnavailable` when the backend does not answer,
+is a miss. On a shared Redis during a rolling deploy, both versions run at once and would keep
+overwriting each other's values: when a value's schema changes incompatibly, change its keys too
+(`user:v2:42`). Failures are typed: `CacheUnavailable` when the backend does not answer,
 `InvalidCacheArgument`, `CacheValueInvalid`.
 
 ```ts
-const cache = yield * Cache;
-yield * cache.set("user:42", User, user, { ttl: "5 minutes", tags: ["users"] });
-const cached = yield * cache.get("user:42", User); // Option<User>
-yield * cache.invalidateTag("users"); // or cache.invalidatePrefix("user:"), cache.delete("user:42")
+Effect.gen(function* () {
+  const cache = yield* Cache;
+  yield* cache.set("user:42", User, user, { ttl: "5 minutes", tags: ["users"] });
+  const cached = yield* cache.get("user:42", User); // Option<User>
+  yield* cache.invalidateTag("users"); // or cache.invalidatePrefix("user:"), cache.delete("user:42")
+});
 ```
 
 The SDK holds only the port (`Cache`, `CacheStore`). Each backend is its own package, with its own
