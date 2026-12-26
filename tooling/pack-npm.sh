@@ -20,7 +20,13 @@ for path in $paths; do
   mkdir -p "$stage/$path"
   jq -e --argjson peers "$peers" '
     select(.private != true and .publishConfig.access == "public") |
-    del(.scripts, .devDependencies) |
+    # Peers listed under publishConfig reach the published manifest only: optional peers the
+    # workspace declared would be linked by Bun and resolved against the wrong TypeScript.
+    .peerDependencies = ((.peerDependencies // {}) + (.publishConfig.peerDependencies // {})) |
+    .peerDependenciesMeta = ((.peerDependenciesMeta // {}) + (.publishConfig.peerDependenciesMeta // {})) |
+    if .peerDependencies == {} then del(.peerDependencies) else . end |
+    if .peerDependenciesMeta == {} then del(.peerDependenciesMeta) else . end |
+    del(.publishConfig.peerDependencies, .publishConfig.peerDependenciesMeta, .scripts, .devDependencies) |
     if .peerDependencies then
       .peerDependencies |= with_entries(.value = ($peers[.key] // .value))
     else . end

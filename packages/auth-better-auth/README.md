@@ -103,5 +103,8 @@ dashboard's ability. Extend it before `@neotamia/ntplatform-dashboard`, only whe
 backend. It loads no Better Auth code in the browser. With it, the admin client sends the session
 cookie (`credentials: "include"`) and never a token.
 
+The layer's runtimes (`@neotamia/ntplatform-dashboard`, `nuxt`, `vue`, `@nuxt/ui`) are optional
+peers: a host that only runs the server side installs none of them.
+
 Under an isolated linker (Bun's, pnpm's), this server package has no Vue of its own: map `vue` to
 the host's in the host's `typescript.tsConfig` to type check the layer (see `apps/web`).

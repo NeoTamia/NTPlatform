@@ -56,6 +56,12 @@ The packer derives the public peer ranges from the exact catalog pins. Stable pe
 compatible updates within the major version. Release candidates accept newer candidates up
 to, but excluding, the stable version. The host apps install the shared runtimes directly.
 
+A package whose optional peers the workspace must not link lists them under
+`publishConfig.peerDependencies` (and `publishConfig.peerDependenciesMeta`): the packer moves them
+to the published manifest only. `auth-better-auth` does so for the runtimes of its Nuxt layer
+(Nuxt, Vue, Nuxt UI and the dashboard): Bun links an optional peer whenever the install has it, and
+would resolve them in a server package against TypeScript 7, next to the Vue compiler's copies.
+
 Release Please uses the `RELEASE_PLEASE_PRIVATE_KEY` organization secret to manage the release PR
 on `dev`. Before merging that PR, check its versions and the refreshed `bun.lock`. The npm job
 checks the release tags against the workflow commit and publishes only released library paths.

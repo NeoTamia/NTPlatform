@@ -9,7 +9,27 @@
     "directory": "packages/auth-better-auth"
   },
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "peerDependencies": {
+      "@neotamia/ntplatform-dashboard": "workspace:^",
+      "@nuxt/ui": "catalog:",
+      "nuxt": "catalog:",
+      "vue": "catalog:"
+    },
+    "peerDependenciesMeta": {
+      "@neotamia/ntplatform-dashboard": {
+        "optional": true
+      },
+      "@nuxt/ui": {
+        "optional": true
+      },
+      "nuxt": {
+        "optional": true
+      },
+      "vue": {
+        "optional": true
+      }
+    }
   },
   "files": [
     "src",
