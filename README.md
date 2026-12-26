@@ -177,8 +177,9 @@ dependencies, and the API imports the one `CACHE_BACKEND` names when it starts, 
 
 The memory backend lives in the API process: entries are lost on restart and not shared between
 replicas. Past a plugin's half of either bound, its writes evict its own least recently used
-entries, so one plugin cannot flush the others; past the whole bound, the least recently used
-entries go. A value whose JSON exceeds 1 MiB is refused by every backend (`MAX_CACHE_VALUE_BYTES`).
+entries. Past the whole bound, expired entries go first, then the least recently used entries of
+the plugin that holds the most (the writer, on a tie): however many plugins write, one that holds
+little keeps its entries. An entry larger than a plugin's half is refused and evicts nothing. A value whose JSON exceeds 1 MiB is refused by every backend (`MAX_CACHE_VALUE_BYTES`).
 
 The Redis backend uses Bun's native client: Redis TTLs, tags as sorted sets scored by expiry (Lua
 scripts keep them exact, drop expired members on each write and expire them with their last

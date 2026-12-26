@@ -4,9 +4,10 @@
  *
  * The cache is bounded twice. Each namespace (plugin) holds at most `maxEntriesPerNamespace`
  * entries and `maxBytesPerNamespace` bytes: past either, a write evicts that namespace's own least
- * recently used entries, so one plugin cannot flush the others. The whole cache holds at most
- * `maxEntries` entries and `maxBytes` bytes: past either, the least recently used entries go,
- * whatever their namespace. Bytes are those of the keys, values and tags in UTF-8, an estimate of
+ * recently used entries. The whole cache holds at most `maxEntries` entries and `maxBytes` bytes:
+ * past either, expired entries go first, then the least recently used entries of the namespace
+ * that holds the most (the writer, on a tie). However many plugins write, the ones that hold
+ * little keep their entries: only the biggest namespaces shrink. Bytes are those of the keys, values and tags in UTF-8, an estimate of
  * what the cache holds, not of the process's memory. An entry larger than its namespace's budget
  * is not stored, and evicts nothing (the value it replaces goes). Values are the encoded strings the `Cache` service hands over, so a value read is
  * a copy, as with a remote backend. Expired entries are dropped when read or evicted.
@@ -61,6 +62,12 @@ function positive(name: string, value: number, max = Number.MAX_SAFE_INTEGER): n
 const sizeOf = (key: string, value: string, tags: readonly string[]): number =>
   tags.reduce((total, tag) => total + Buffer.byteLength(tag), Buffer.byteLength(key) + Buffer.byteLength(value));
 
+/** Makes `entry` its namespace's most recently used one. */
+function touch(entry: Entry): void {
+  entry.namespace.recency.delete(entry);
+  entry.namespace.recency.add(entry);
+}
+
 /**
  * A memory backend. Each call makes a separate cache.
  *
@@ -80,7 +87,7 @@ export function makeMemoryCacheStore(options: MemoryCacheOptions = {}): CacheSto
     maxBytes
   );
   const namespaces = new Map<string, Namespace>();
-  const recency = new Set<Entry>();
+  let count = 0;
   let bytes = 0;
 
   const namespaceOf = (name: string): Namespace => {
@@ -97,7 +104,7 @@ export function makeMemoryCacheStore(options: MemoryCacheOptions = {}): CacheSto
     if (namespace.entries.get(entry.key) !== entry) return;
     namespace.entries.delete(entry.key);
     namespace.recency.delete(entry);
-    recency.delete(entry);
+    count--;
     namespace.bytes -= entry.bytes;
     bytes -= entry.bytes;
     for (const tag of entry.tags) {
@@ -107,11 +114,15 @@ export function makeMemoryCacheStore(options: MemoryCacheOptions = {}): CacheSto
     }
   };
 
-  const touch = (entry: Entry): void => {
-    for (const order of [recency, entry.namespace.recency]) {
-      order.delete(entry);
-      order.add(entry);
-    }
+  /**
+   * The namespace holding the most entries, or bytes when the bytes are over: the one the whole
+   * cache evicts from. The writer wins a tie: it pays first.
+   */
+  const biggest = (writer: Namespace, byBytes: boolean): Namespace => {
+    const size = (namespace: Namespace) => (byBytes ? namespace.bytes : namespace.entries.size);
+    let found = writer;
+    for (const namespace of namespaces.values()) if (size(namespace) > size(found)) found = namespace;
+    return found;
   };
 
   /** The live entry at `key`, or `undefined`. An expired one is removed on the way. */
@@ -150,6 +161,7 @@ export function makeMemoryCacheStore(options: MemoryCacheOptions = {}): CacheSto
         };
         namespace.entries.set(key, entry);
         touch(entry);
+        count++;
         namespace.bytes += size;
         bytes += size;
         for (const tag of entry.tags) {
@@ -157,17 +169,24 @@ export function makeMemoryCacheStore(options: MemoryCacheOptions = {}): CacheSto
           keys.add(key);
           namespace.tags.set(tag, keys);
         }
-        // The writer pays first, from its own entries; then the whole cache, by recency alone.
+        // The writer pays first, from its own entries; then the biggest namespace.
         for (const oldest of namespace.recency) {
           if (namespace.entries.size <= namespaceEntries && namespace.bytes <= namespaceBytes) break;
           remove(oldest);
         }
         // Expired entries go before any live one: a sweep, only when the cache is over a bound.
-        if (recency.size > maxEntries || bytes > maxBytes) {
-          for (const held of recency) if (held.expiresAt !== undefined && held.expiresAt <= now) remove(held);
+        if (count > maxEntries || bytes > maxBytes) {
+          for (const held of namespaces.values()) {
+            for (const each of held.recency) if (each.expiresAt !== undefined && each.expiresAt <= now) remove(each);
+          }
         }
-        for (const oldest of recency) {
-          if (recency.size <= maxEntries && bytes <= maxBytes) break;
+        const over = () => count > maxEntries || bytes > maxBytes;
+        // `remove` lowers `count` and `bytes`.
+        while (over()) {
+          const oldest = biggest(namespace, bytes > maxBytes)
+            .recency.values()
+            .next().value;
+          if (!oldest) break;
           remove(oldest);
         }
       }),
