@@ -14,6 +14,8 @@
   },
   "dependencies": {
     "@casl/ability": "catalog:",
+    "@neotamia/ntplatform-cache-memory": "workspace:*",
+    "@neotamia/ntplatform-cache-redis": "workspace:*",
     "@neotamia/ntplatform-core": "workspace:*",
     "@neotamia/ntplatform-database": "workspace:*",
     "@neotamia/ntplatform-http": "workspace:*",
