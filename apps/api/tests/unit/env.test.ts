@@ -16,6 +16,11 @@ const keys = [
   "PLUGINS_ALLOW_PATHS",
   "PLUGINS_WATCH",
   "PLUGINS_RETRY_SECONDS",
+  "AUTH_BACKEND",
+  "BETTER_AUTH_SECRET",
+  "BETTER_AUTH_SECRET_FILE",
+  "BETTER_AUTH_URL",
+  "AUTH_SIGN_UP",
 ] as const;
 const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]));
 
@@ -30,6 +35,54 @@ afterEach(() => {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }
+});
+
+describe("authentication backend", () => {
+  const secret = "a-better-auth-secret-of-32-chars!";
+
+  test("is the admin token unless Better Auth is chosen", async () => {
+    setEnv({});
+    expect((await loadApiEnv()).auth).toEqual({ backend: "token" });
+    setEnv({ AUTH_BACKEND: "ntauth" });
+    await expect(loadApiEnv()).rejects.toThrow("AUTH_BACKEND must be token or better-auth");
+  });
+
+  test("Better Auth needs a long secret and the API's public origin", async () => {
+    setEnv({ AUTH_BACKEND: "better-auth", BETTER_AUTH_SECRET: secret, BETTER_AUTH_URL: "https://api.example.com/" });
+    expect((await loadApiEnv()).auth).toEqual({
+      backend: "better-auth",
+      secret,
+      url: "https://api.example.com",
+      allowSignUp: false,
+    });
+    setEnv({ AUTH_BACKEND: "better-auth", BETTER_AUTH_SECRET: "short", BETTER_AUTH_URL: "https://api.example.com" });
+    await expect(loadApiEnv()).rejects.toThrow("BETTER_AUTH_SECRET");
+    setEnv({ AUTH_BACKEND: "better-auth", BETTER_AUTH_SECRET: secret, BETTER_AUTH_URL: "https://api.example.com/v1" });
+    await expect(loadApiEnv()).rejects.toThrow("BETTER_AUTH_URL must be the API's public origin");
+  });
+
+  test("Better Auth over plain HTTP only on the machine itself", async () => {
+    for (const url of ["http://localhost:8080", "http://127.0.0.1:3111", "http://api.ntplatform.localhost"]) {
+      setEnv({ AUTH_BACKEND: "better-auth", BETTER_AUTH_SECRET: secret, BETTER_AUTH_URL: url, AUTH_SIGN_UP: "true" });
+      // One case at a time: each one sets the process environment.
+      // oxlint-disable-next-line no-await-in-loop
+      expect((await loadApiEnv()).auth).toMatchObject({ url, allowSignUp: true });
+    }
+    setEnv({ AUTH_BACKEND: "better-auth", BETTER_AUTH_SECRET: secret, BETTER_AUTH_URL: "http://api.example.com" });
+    await expect(loadApiEnv()).rejects.toThrow("BETTER_AUTH_URL must use https outside localhost");
+  });
+
+  test("reads the secret from BETTER_AUTH_SECRET_FILE", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "ntplatform-env-"));
+    try {
+      const file = join(directory, "secret");
+      await writeFile(file, `${secret}\n`);
+      setEnv({ AUTH_BACKEND: "better-auth", BETTER_AUTH_SECRET_FILE: file, BETTER_AUTH_URL: "http://localhost:8080" });
+      expect((await loadApiEnv()).auth).toMatchObject({ secret });
+    } finally {
+      await rm(directory, { recursive: true });
+    }
+  });
 });
 
 describe("API environment", () => {

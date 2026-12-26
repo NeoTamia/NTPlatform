@@ -15,12 +15,13 @@ import {
   describeReloadFailure,
   log as defaultLog,
   makePluginRoutes,
+  type HostRoute,
   type Log,
 } from "@neotamia/ntplatform-http";
-import type { PluginDefinition } from "@neotamia/ntplatform-sdk";
+import type { PluginDefinition, PluginRole } from "@neotamia/ntplatform-sdk";
 import { PluginDatabase, type PluginDatabaseShape } from "@neotamia/ntplatform-sdk/database";
 import { Http } from "@neotamia/ntplatform-sdk/http";
-import { Context, Duration, Effect, Exit, Layer, ManagedRuntime, Scope } from "effect";
+import { Context, Duration, Effect, Exit, Layer, ManagedRuntime, Schedule, Scope } from "effect";
 
 /** Where plugin packages are discovered at boot (see `PluginLoaderOptions`), and whether to watch. */
 export interface HostDiscovery extends PluginLoaderOptions {
@@ -28,10 +29,30 @@ export interface HostDiscovery extends PluginLoaderOptions {
   readonly watch?: boolean;
 }
 
+/**
+ * An authentication backend, as the host wires it: what replaces the admin token. The host knows
+ * nothing else about it, so that a host without one never loads it.
+ */
+export interface HostAuth {
+  /** The port the HTTP layer asks who the caller is and what they may do. */
+  readonly abilities: Layer.Layer<RequestAbilities>;
+  /** Its own endpoints, mounted next to the admin API. */
+  readonly routes?: readonly HostRoute[];
+  /** It authenticates with cookies: the CORS origins may send credentialed requests. */
+  readonly cookies?: boolean;
+  /**
+   * Stores the roles that plugins declare: called once the plugins started, then whenever the set
+   * of declared roles changes (a plugin installed or upgraded while the host runs).
+   */
+  readonly syncPluginRoles?: (roles: ReadonlyMap<string, readonly PluginRole[]>) => Promise<void>;
+}
+
 export interface HostOptions {
   readonly corsOrigins: readonly (string | RegExp)[];
-  /** Bearer token of the admin API; see `RequestAbilities.bearerToken`. */
+  /** Bearer token of the admin API; see `RequestAbilities.bearerToken`. Ignored with `auth`. */
   readonly adminToken: string | undefined;
+  /** The authentication backend. Without it, only the bearer of `adminToken` may do anything. */
+  readonly auth?: HostAuth;
   readonly isReady?: () => Promise<boolean>;
   /** Plugins registered at boot before the discovered ones, as definitions: for tests. */
   readonly plugins?: readonly PluginDefinition[];
@@ -117,9 +138,10 @@ export async function createHost(options: HostOptions) {
   const runtime = ManagedRuntime.make(
     Layer.mergeAll(
       Layer.provideMerge(closesBackground, Layer.provideMerge(loaderLayer, managerLayer)),
-      RequestAbilities.bearerToken(options.adminToken)
+      options.auth?.abilities ?? RequestAbilities.bearerToken(options.adminToken)
     )
   );
+  const syncPluginRoles = options.auth?.syncPluginRoles;
   await runtime
     .runPromise(
       Effect.gen(function* () {
@@ -143,6 +165,24 @@ export async function createHost(options: HostOptions) {
           retryFailedPlugins(options.retryInterval === undefined ? {} : { interval: options.retryInterval }),
           background
         );
+        if (syncPluginRoles) {
+          // Checked as often as failed plugins are retried: the roles of a plugin installed while
+          // the host runs are stored within that delay. Only a changed set reaches the backend.
+          let synced: string | undefined;
+          const sync = Effect.gen(function* () {
+            const roles = yield* manager.roles;
+            const key = JSON.stringify([...roles].map(([id, declared]) => [id, declared]));
+            if (key === synced) return;
+            yield* Effect.tryPromise(() => syncPluginRoles(roles)).pipe(
+              Effect.tap(() => Effect.sync(() => void (synced = key))),
+              Effect.catch(error =>
+                Effect.sync(() => log("error", "auth.roles.sync_failed", { errorType: errorType(error) }))
+              )
+            );
+          });
+          yield* sync;
+          yield* Effect.forkIn(Effect.repeat(sync, Schedule.spaced(options.retryInterval ?? "30 seconds")), background);
+        }
       })
     )
     .catch(async (error: unknown) => {
@@ -164,6 +204,8 @@ export async function createHost(options: HostOptions) {
         return yield* loader.upgrade(id).pipe(Effect.mapError(error => describeReloadFailure(error, path, discovery)));
       }),
     corsOrigins: options.corsOrigins,
+    corsCredentials: options.auth?.cookies ?? false,
+    hostRoutes: options.auth?.routes ?? [],
     ...(options.isReady ? { isReady: options.isReady } : {}),
     log,
   });

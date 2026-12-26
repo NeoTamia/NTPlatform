@@ -4,21 +4,34 @@ import { log } from "@neotamia/ntplatform-http";
 import { sql } from "drizzle-orm";
 import { Duration } from "effect";
 import { loadApiEnv } from "./env";
-import { createHost, type Host } from "./host";
+import { createHost, type Host, type HostAuth } from "./host";
 
 const env = await loadApiEnv();
-if (!env.adminToken) log("warn", "admin.disabled");
+// Imported only when chosen, before anything else can fail: a host with the admin token never
+// loads Better Auth, and one that chose it finds out at once if the package is missing.
+const betterAuth = env.auth.backend === "better-auth" ? await import("./auth/better-auth") : undefined;
+if (env.auth.backend === "token" && !env.adminToken) log("warn", "admin.disabled");
 if (!env.plugins.directory) log("warn", "plugins.directory.unset");
 const { client, db } = createDatabase(env.databaseUrl);
 let host: Host | undefined;
+/** Closes what the authentication backend opened, once the host stopped. */
+let closeAuth = async (): Promise<void> => {};
 
 try {
   log("info", "migrations.started");
   await runMigrations(env.databaseUrl);
   log("info", "migrations.completed");
+  let auth: HostAuth | undefined;
+  if (betterAuth && env.auth.backend === "better-auth") {
+    const backend = await betterAuth.openBetterAuth(env, env.auth, log);
+    closeAuth = () => backend.close();
+    auth = betterAuth.hostAuthOf(backend, log);
+  }
+  log("info", "auth.backend", { backend: env.auth.backend });
   host = await createHost({
     corsOrigins: env.corsOrigins,
     adminToken: env.adminToken,
+    ...(auth ? { auth } : {}),
     discovery: {
       ...(env.plugins.directory === undefined ? {} : { directory: env.plugins.directory }),
       allow: env.plugins.allow,
@@ -43,6 +56,7 @@ try {
 } catch (error) {
   log("error", "startup.failed", { errorType: errorType(error) });
   await host?.runtime.dispose();
+  await closeAuth();
   await client.end();
   process.exit(1);
 }
@@ -64,6 +78,7 @@ async function shutdown(): Promise<void> {
   deadline.unref();
   try {
     await host?.stop();
+    await closeAuth();
     await client.end({ timeout: 5 });
     log("info", "server.stopped");
   } catch {

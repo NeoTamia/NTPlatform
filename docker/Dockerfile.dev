@@ -14,6 +14,7 @@ COPY --chown=bun:bun package.json bun.lock bunfig.toml ./
 COPY --chown=bun:bun apps/api/package.json ./apps/api/
 COPY --chown=bun:bun apps/web/package.json ./apps/web/
 COPY --chown=bun:bun packages/api-client/package.json ./packages/api-client/
+COPY --chown=bun:bun packages/auth-better-auth/package.json ./packages/auth-better-auth/
 COPY --chown=bun:bun packages/config/package.json ./packages/config/
 COPY --chown=bun:bun packages/core/package.json ./packages/core/
 COPY --chown=bun:bun packages/dashboard/package.json ./packages/dashboard/

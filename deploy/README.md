@@ -91,6 +91,16 @@ docker compose --env-file deploy/production.env -f compose.production.yaml logs 
 
 Keep `deploy/production.env` and `deploy/secrets/` outside version control. Health checks report readiness; JSON API logs include a server-generated request ID also returned in `x-request-id` and error responses. Only explicit operational fields are logged, not payloads or raw exception messages.
 
+### Accounts and roles
+
+The production stack runs without any account by default: the admin token is not set, so the admin API refuses everyone. To sign in with accounts (`@neotamia/ntplatform-auth-better-auth`):
+
+1. Build the web image with `--build-arg AUTH_BACKEND=better-auth`: the dashboard's sign-in page is chosen at build time.
+2. Give the API `AUTH_BACKEND=better-auth`, `BETTER_AUTH_URL` (the API's public HTTPS origin) and `BETTER_AUTH_SECRET_FILE` pointing to a Compose secret of at least 32 random characters, the same for every API replica.
+3. Create the first administrator once, from the running API container: `docker compose --env-file deploy/production.env -f compose.production.yaml exec api bun dist/auth-cli.js create-admin --email <email> --name <name>`. The command reads the password from the terminal without echo, refuses to run when an administrator exists, and never creates a default account.
+
+Session cookies are `HttpOnly`, `Secure` and `SameSite=Lax`: serve the dashboard and the API on the same site (`app.example.com` and `api.example.com`).
+
 ## Updates
 
 Replace the image digests and repeat the deployment commands. Keep migrations backward compatible so the previous API image can still use the updated schema. An application rollback means restoring the previous image digests; it does not reverse database migrations. Never remove the PostgreSQL volume during an update.

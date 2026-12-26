@@ -79,7 +79,8 @@ compose the packages.
 `apps/api` is a playground host: it discovers the plugin packages of `PLUGINS_DIR` (the
 repository's `plugins/` directory in development, where the example plugin lives) and serves the
 admin API. Set `ADMIN_TOKEN` in `.env` and send it as `Authorization: Bearer <token>` to list,
-enable, disable and reload plugins under `/api/v1/plugins`. Plugins serve their own API under
+enable, disable and reload plugins under `/api/v1/plugins`, or switch to accounts and roles with
+`AUTH_BACKEND=better-auth` (see [Authentication](#authentication)). Plugins serve their own API under
 `/api/plugins/<id>/v<N>/...`. The admin API answers synchronously, so the listener's idle timeout
 is Bun's maximum, 255 seconds (`IDLE_TIMEOUT_SECONDS` in `apps/api/src/host.ts`).
 
@@ -148,6 +149,37 @@ A plugin's response stream that fails (an SSE whose upstream broke) cuts the cli
 as any failed stream does; the host logs `plugin stream failed` with the request id and `errorType`
 under the plugin's logger, and the runtime writes nothing of its own.
 
+#### Authentication
+
+The HTTP layer asks one port, `RequestAbilities` (`@neotamia/ntplatform-http`), who sends each
+request and what they may do: a `principal` (`id`, `displayName`, optional `email`, or nobody) and
+a CASL ability. Plugins never see the port, only its answer: `Http.context(request)` gives them
+`ability` and `principal`, whatever backend the host runs, and the host strips cookies and
+`Authorization` from the requests it forwards. `GET /api/v1/me` answers
+`{ principal, rules }` for the dashboard. The API picks the backend with `AUTH_BACKEND`:
+
+| Value             | Who may do what                                                                                                                          |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `token` (default) | The bearer of `ADMIN_TOKEN` may do anything, as nobody in particular; anyone else nothing. The dashboard sends the token in development. |
+| `better-auth`     | [`@neotamia/ntplatform-auth-better-auth`](packages/auth-better-auth/README.md): accounts, cookie sessions, roles as CASL rules.          |
+
+Better Auth is imported dynamically, only when chosen: a token host never loads it, and the API
+bundle keeps it in a chunk of its own. It needs `BETTER_AUTH_SECRET` (at least 32 characters, or
+`BETTER_AUTH_SECRET_FILE`) and `BETTER_AUTH_URL`, the API's public origin (`https:` outside
+`localhost`). Its tables live in the `ntplatform_auth` schema, migrated at start under their own
+advisory lock. Nobody can sign up unless `AUTH_SIGN_UP=true`; create the first administrator, once,
+with the operator commands (the password is typed hidden, or piped):
+
+```sh
+bun run auth create-admin --email admin@example.com --name "Admin"
+bun run auth grant operator@example.com example:editor
+```
+
+A plugin offers roles for its own subjects with `definePlugin({ roles: defineRoles([...]) })`:
+the host stores each one once as `<plugin id>:<role id>`, and operators then assign or change it.
+Build the dashboard with the same `AUTH_BACKEND`: `better-auth` adds the sign-in page and the
+session to the dashboard (its admin client then sends the cookie, never a token).
+
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 ### Uses
@@ -171,7 +203,9 @@ apps/web            Nuxt dashboard host, a thin app extending packages/dashboard
 packages/sdk        public API plugins build against: `definePlugin`, `/http` (`Http` mount point,
                     Effect to RFC 9457), `/abilities` (CASL vocabulary plugins extend)
 packages/core       plugin registry, lifecycle and retries (`PluginManager`), discovery (`/discovery`)
-packages/http       host HTTP layer: Elysia app, admin API, plugin gate, CORS
+packages/http       host HTTP layer: Elysia app, admin API, plugin gate, CORS, `RequestAbilities` port
+packages/auth-better-auth
+                    Better Auth backend of that port: accounts, sessions, roles, its dashboard layer
 packages/contracts  framework-independent Effect schemas of the admin API
 packages/api-client typed Eden client of the host routes (health, readiness, admin API)
 packages/dashboard  Nuxt layer: dashboard shell, plugin admin pages, plugin layer discovery
@@ -218,7 +252,9 @@ bun add @neotamia/ntplatform-sdk 'effect@^4.2.2'
 ```
 
 An API can compose `@neotamia/ntplatform-core`, `@neotamia/ntplatform-http` and
-`@neotamia/ntplatform-database`. For a Nuxt application, extend
+`@neotamia/ntplatform-database`, and `@neotamia/ntplatform-auth-better-auth` for accounts and
+roles (its dashboard layer is `@neotamia/ntplatform-auth-better-auth/dashboard`). For a Nuxt
+application, extend
 [`@neotamia/ntplatform-dashboard`](packages/dashboard/README.md). The host client and shared
 schemas are available as `@neotamia/ntplatform-api-client` and `@neotamia/ntplatform-contracts`.
 

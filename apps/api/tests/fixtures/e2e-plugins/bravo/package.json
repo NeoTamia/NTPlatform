@@ -1,0 +1,11 @@
+{
+  "name": "ntplatform-fixture-bravo",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Fixture plugin of the Better Auth end-to-end tests.",
+  "type": "module",
+  "ntplatform": {
+    "id": "bravo",
+    "plugin": "./plugin.ts"
+  }
+}
