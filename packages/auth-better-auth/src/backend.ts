@@ -37,7 +37,7 @@ import {
   type PluginDeclaration,
 } from "./roles";
 import { logEventOf } from "./log-events";
-import { betterAuthTables, role, user, userRole } from "./schema";
+import { account, betterAuthTables, role, user, userRole } from "./schema";
 
 /** Where Better Auth serves its endpoints, on the API's origin. */
 export const AUTH_BASE_PATH = "/api/auth";
@@ -247,7 +247,15 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
     return found.id;
   };
 
-  const createAccount = async (input: { readonly email: string; readonly name: string; readonly password: string }) => {
+  /**
+   * Creates an account as Better Auth's own sign-up does (the user, then a `credential` account
+   * holding the password's hash), on `executor`: the pool, or the transaction of a caller that
+   * must not leave an account behind when it fails.
+   */
+  const createAccount = async (
+    input: { readonly email: string; readonly name: string; readonly password: string },
+    executor: Pick<Database, "insert" | "select"> = db
+  ): Promise<string> => {
     const email = input.email.trim().toLowerCase();
     const name = input.name.trim();
     if (!/^[^\s@]+@[^\s@]+$/.test(email)) throw new AuthAdminError("INVALID_INPUT", "The email address is invalid");
@@ -255,22 +263,21 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
     if (input.password.length < MIN_PASSWORD_LENGTH || input.password.length > 128) {
       throw new AuthAdminError("INVALID_INPUT", `The password needs ${MIN_PASSWORD_LENGTH} to 128 characters`);
     }
+    const [existing] = await executor.select({ id: user.id }).from(user).where(eq(user.email, email));
+    if (existing) throw new AuthAdminError("USER_EXISTS", `A user with the email ${email} already exists`);
     const context = await auth.$context;
-    if (await context.internalAdapter.findUserByEmail(email)) {
-      throw new AuthAdminError("USER_EXISTS", `A user with the email ${email} already exists`);
-    }
-    // What Better Auth's own sign-up does: the user, then a `credential` account with the hash.
-    const created = await context.internalAdapter.createUser(
-      { email, name, emailVerified: false },
-      { method: "email-password" }
-    );
-    await context.internalAdapter.linkAccount({
-      userId: created.id,
+    const idOf = (model: "user" | "account") => context.generateId({ model }) || crypto.randomUUID();
+    const userId = idOf("user");
+    const password = await context.password.hash(input.password);
+    await executor.insert(user).values({ id: userId, email, name, emailVerified: false });
+    await executor.insert(account).values({
+      id: idOf("account"),
+      userId,
       providerId: "credential",
-      accountId: created.id,
-      password: await context.password.hash(input.password),
+      accountId: userId,
+      password,
     });
-    return created.id;
+    return userId;
   };
 
   /** Creates the platform's administrator role if it is missing, and resets its rules. */
@@ -438,9 +445,10 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
     createUser: createAccount,
 
     /**
-     * Creates the first administrator: an account holding the platform's administrator role. Works
-     * once: when somebody already holds the role, it fails with `ADMIN_EXISTS`, whoever runs it.
-     * There is no default account, and no default password.
+     * Creates the first administrator: an account holding the platform's administrator role, in one
+     * transaction. It fails with `ADMIN_EXISTS` while somebody holds the role, whoever runs it; once
+     * nobody does (the role revoked from everyone, the accounts deleted), it works again, so that an
+     * operator locked out can recover. There is no default account, and no default password.
      */
     async createFirstAdmin(input: {
       readonly email: string;
@@ -457,13 +465,9 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
           .where(eq(userRole.roleId, PLATFORM_ADMIN_ROLE.id))
           .limit(1);
         if (existing) throw new AuthAdminError("ADMIN_EXISTS", "An administrator already exists");
-        const userId = await createAccount(input);
-        try {
-          await tx.insert(userRole).values({ userId, roleId: PLATFORM_ADMIN_ROLE.id });
-        } catch (error) {
-          await db.delete(user).where(eq(user.id, userId));
-          throw error;
-        }
+        // In the same transaction: a failure (or a crash) leaves no account without the role.
+        const userId = await createAccount(input, tx);
+        await tx.insert(userRole).values({ userId, roleId: PLATFORM_ADMIN_ROLE.id });
         return userId;
       });
     },

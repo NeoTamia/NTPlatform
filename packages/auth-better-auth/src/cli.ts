@@ -12,7 +12,7 @@ import { AuthAdminError, type BetterAuthBackend } from "./backend";
 
 export const AUTH_CLI_USAGE = `Usage: auth <command>
 
-  create-admin --email <email> --name <name>   Create the first administrator (once).
+  create-admin --email <email> --name <name>   Create an administrator, while nobody holds platform-admin.
   create-user --email <email> --name <name>    Create an account without any role.
   roles                                        List the roles and their rules.
   define-role <id> --name <name> --rules <file.json> [--description <text>]
