@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "auth": "bun src/auth-cli.ts",
-    "build": "bun build src/index.ts src/auth-cli.ts --outdir dist --target bun --splitting && mkdir -p migrations auth-migrations && cp -R ../../packages/database/migrations/. migrations/ && cp -R ../../packages/auth-better-auth/auth-migrations/. auth-migrations/",
+    "build": "bun build src/index.ts src/auth-cli.ts --outdir dist --target bun --splitting --external @neotamia/ntplatform-auth-better-auth && mkdir -p migrations && cp -R ../../packages/database/migrations/. migrations/",
     "dev": "nook-run -- bun --watch src/index.ts",
     "start": "bun dist/index.js",
     "test:coverage": "bun test --coverage tests/unit tests/integration",

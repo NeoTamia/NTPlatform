@@ -4,7 +4,7 @@
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
-      "outputs": ["dist/**", ".nuxt/**", ".output/**", "migrations/**", "auth-migrations/**"]
+      "outputs": ["dist/**", ".nuxt/**", ".output/**", "migrations/**"]
     },
     "dev": {
       "cache": false,

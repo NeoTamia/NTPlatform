@@ -28,8 +28,9 @@ if (process.env.AUTH_BACKEND === "better-auth") {
 The tables live in the host's own schema, `ntplatform_auth`: Better Auth's `user`, `session`,
 `account` and `verification` (through its Drizzle adapter), then `role` (an id, a name and a list
 of `PlatformRule`s) and `user_role`. `migrateAuth` applies the migrations under a session advisory
-lock of their own and records them in `ntplatform_migrations.ntplatform_auth`. Bundled hosts copy
-`auth-migrations/` next to their bundle (`AUTH_MIGRATIONS_FOLDER` resolves it relative to the code).
+lock of their own and records them in `ntplatform_migrations.ntplatform_auth`, from the package's
+own `auth-migrations/` (`AUTH_MIGRATIONS_FOLDER`, resolved relative to its code): a host that
+bundles its code leaves the package out of the bundle (`--external`), as `apps/api` does.
 
 ## Roles
 

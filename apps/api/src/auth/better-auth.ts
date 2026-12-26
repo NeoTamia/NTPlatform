@@ -1,7 +1,8 @@
 /**
  * The Better Auth backend, as this host runs it. Only `index.ts` and `auth-cli.ts` import this
  * module, dynamically and only when `AUTH_BACKEND=better-auth`: a host with the admin token never
- * loads Better Auth (the production bundle keeps it in a chunk of its own).
+ * loads Better Auth. The bundle leaves the package out (`--external`): the image installs it only
+ * with `AUTH_BACKENDS` (see `./load`).
  *
  * @module
  */

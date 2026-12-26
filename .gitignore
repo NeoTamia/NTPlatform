@@ -20,7 +20,6 @@ nook.local.toml
 
 # Migrations copied alongside the bundled API
 /apps/api/migrations/
-/apps/api/auth-migrations/
 
 deploy/secrets/
 deploy/production.env

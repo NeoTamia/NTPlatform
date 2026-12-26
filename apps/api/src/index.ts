@@ -4,12 +4,20 @@ import { log } from "@neotamia/ntplatform-http";
 import { sql } from "drizzle-orm";
 import { Duration } from "effect";
 import { authMethods, loadApiEnv } from "./env";
+import { AuthBackendMissing, loadBetterAuth } from "./auth/load";
 import { createHost, type Host, type HostAuth } from "./host";
+
+/** Stops a host whose chosen backend is not installed, with one event that says so. */
+function missingBackend(error: unknown): never {
+  if (!(error instanceof AuthBackendMissing)) throw error;
+  log("error", "auth.backend.missing", { backend: "better-auth" });
+  process.exit(1);
+}
 
 const env = await loadApiEnv();
 // Imported only when chosen, before anything else can fail: a host with the admin token never
 // loads Better Auth, and one that chose it finds out at once if the package is missing.
-const betterAuth = env.auth.backend === "better-auth" ? await import("./auth/better-auth") : undefined;
+const betterAuth = env.auth.backend === "better-auth" ? await loadBetterAuth().catch(missingBackend) : undefined;
 if (env.auth.backend === "token" && !env.adminToken) log("warn", "admin.disabled");
 if (!env.plugins.directory) log("warn", "plugins.directory.unset");
 const { client, db } = createDatabase(env.databaseUrl);
