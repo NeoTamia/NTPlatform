@@ -503,6 +503,38 @@ describe("authentication backend", () => {
     expect(synced.map(set => Array.from(set))).toEqual([[], ["Draft"], []]);
   });
 
+  test("a claimant of two owners' subjects reaches the backend as two contests, both ended when it goes", async () => {
+    const synced: { contested: string[]; owners: string[] }[] = [];
+    const request = await start({
+      discovery: { allow: {}, logger: silent },
+      plugins: [
+        definePlugin({ id: "notes", name: "Notes", subjects: ["Note"] }),
+        definePlugin({ id: "drafts", name: "Drafts", subjects: ["Draft"] }),
+      ],
+      retryInterval: "1 hour",
+      auth: {
+        abilities: RequestAbilities.bearerToken(adminToken),
+        syncPluginRoles: async (declarations, contested) =>
+          void synced.push({ contested: [...contested].sort(), owners: [...declarations.keys()].sort() }),
+      },
+    });
+    const error = await host?.runtime.runPromise(
+      PluginManager.use(manager =>
+        Effect.flip(manager.register(definePlugin({ id: "copy", name: "Copy", subjects: ["Note", "Draft"] })))
+      )
+    );
+    expect(error).toMatchObject({
+      reason: 'the subject "Note" belongs to "notes"; the subject "Draft" belongs to "drafts"',
+    });
+    expect((await request("/api/v1/plugins", { headers: admin })).status).toBe(200);
+    await eventually(async () => synced.at(-1)?.contested.length === 2);
+    await host?.runtime.runPromise(PluginManager.use(manager => manager.withdrawClaims("copy")));
+    await eventually(async () => synced.at(-1)?.contested.length === 0);
+    // Both owners stay declared throughout: their roles are stored again once nothing is contested.
+    expect(synced.map(sync => sync.owners)).toEqual(synced.map(() => ["drafts", "notes"]));
+    expect(synced.map(sync => sync.contested)).toEqual([[], ["Draft", "Note"], []]);
+  });
+
   test("stores the roles of a plugin registered while the host runs, at once", async () => {
     const synced: string[][] = [];
     await start({

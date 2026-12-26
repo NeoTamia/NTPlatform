@@ -45,7 +45,8 @@ bundles its code leaves the package out of the bundle (`--external`), as `apps/a
   and the subject is contested: neither plugin's roles may grant it while the refused plugin's
   package stays as it was. Once it is removed or no longer claims the subject (or the first one
   goes), the survivor owns the subject at the next sync. A claimant refused because a record names
-  the owner changes nothing for that owner.
+  the owner changes nothing for that owner. A claimant of several subjects is refused once, for all
+  of them: the error lists every subject and its owner, and each unrecorded one is contested.
   Plugin packages are discovered in code point order, not the filesystem's.
 - `syncPluginRoles(manager.declarations)` stores them as `<plugin id>:<role id>`, from the plugin's
   code at every start and every change: the plugin owns its roles. A stored plugin role that no

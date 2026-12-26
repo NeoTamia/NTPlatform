@@ -1191,6 +1191,71 @@ describe("authorization declarations", () => {
     expect((await run(manager => manager.register(thief))).state).toBe("registered");
   });
 
+  test("a claimant of several owners' subjects is refused for each, and each contest ends when it goes", async () => {
+    const notes = definePlugin({ id: "notes", name: "Notes", subjects: ["Note"], roles: [role] });
+    const draftRole = { id: "writer", name: "Writer", rules: [{ action: "create", subject: "Draft" }] };
+    const drafts = definePlugin({ id: "drafts", name: "Drafts", subjects: ["Draft"], roles: [draftRole] });
+    const { run } = await managerWith([notes, drafts]);
+    const contested = () => run(manager => manager.contestedSubjects).then(set => [...set].sort());
+    const thief = definePlugin({ id: "thief", name: "Thief", subjects: ["Note", "Own", "Draft"] });
+    const error = await run(manager => Effect.flip(manager.register(thief)));
+    expect(error).toMatchObject({
+      id: "thief",
+      reason: 'the subject "Note" belongs to "notes"; the subject "Draft" belongs to "drafts"',
+    });
+    expect(await contested()).toEqual(["Draft", "Note"]);
+    // Both owners keep their subjects and roles.
+    expect([...(await run(manager => manager.declarations))]).toEqual([
+      ["notes", { subjects: ["Note"], roles: [role] }],
+      ["drafts", { subjects: ["Draft"], roles: [draftRole] }],
+    ]);
+    // Its package went away: neither subject is contested any more.
+    await run(manager => manager.withdrawClaims("thief"));
+    expect(await contested()).toEqual([]);
+  });
+
+  test("a claimant refused by a record and by a registered owner contests only the latter", async () => {
+    const manager = await Effect.runPromise(
+      makePluginManager({ logger: () => silent, subjectOwner: subject => (subject === "Note" ? "notes" : undefined) })
+    );
+    const run = <A, E>(operation: (m: PluginManagerShape) => Effect.Effect<A, E>) =>
+      Effect.runPromise(operation(manager));
+    await run(m => m.register(definePlugin({ id: "drafts", name: "Drafts", subjects: ["Draft"] })));
+    const error = await run(m =>
+      Effect.flip(m.register(definePlugin({ id: "thief", name: "Thief", subjects: ["Note", "Draft"] })))
+    );
+    expect(error).toMatchObject({
+      reason: 'the subject "Note" belongs to "notes"; the subject "Draft" belongs to "drafts"',
+    });
+    expect([...(await run(m => m.contestedSubjects))]).toEqual(["Draft"]);
+    // A new attempt refused before its subjects are read claims nothing either. A discovered
+    // package may hand anything over: the assertion stands for a hand-written definition.
+    const malformed = {
+      ...definePlugin({ id: "thief", name: "Thief", subjects: ["Draft"] }),
+      name: 1,
+    } as unknown as PluginDefinition;
+    await run(m => Effect.flip(m.register(malformed)));
+    expect((await run(m => m.contestedSubjects)).size).toBe(0);
+  });
+
+  test("a plugin the record names is refused a subject another registered plugin holds, without a contest", async () => {
+    const owners = new Map<string, string>();
+    const manager = await Effect.runPromise(
+      makePluginManager({ logger: () => silent, subjectOwner: subject => owners.get(subject) })
+    );
+    const run = <A, E>(operation: (m: PluginManagerShape) => Effect.Effect<A, E>) =>
+      Effect.runPromise(operation(manager));
+    // Registered before the record existed.
+    await run(m => m.register(definePlugin({ id: "squatter", name: "Squatter", subjects: ["Note"] })));
+    owners.set("Note", "notes");
+    const error = await run(m =>
+      Effect.flip(m.register(definePlugin({ id: "notes", name: "Notes", subjects: ["Note"] })))
+    );
+    expect(error).toMatchObject({ reason: 'the subject "Note" belongs to "squatter"' });
+    // The record already denies the squatter's roles on `Note`: nothing to contest.
+    expect((await run(m => m.contestedSubjects)).size).toBe(0);
+  });
+
   test("let a new version of a plugin keep its own subjects", async () => {
     const notes = definePlugin({ id: "notes", name: "Notes", subjects: ["Note"] });
     const { run } = await managerWith([notes]);
