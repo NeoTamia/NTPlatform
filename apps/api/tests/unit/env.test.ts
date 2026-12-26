@@ -158,15 +158,13 @@ describe("API environment", () => {
     }
   });
 
-  test("rejects an unknown backend, a missing or invalid Redis URL and an invalid prefix or bound", async () => {
+  test("rejects an unknown backend, a missing or invalid Redis URL and an invalid bound", async () => {
     setEnv({ CACHE_BACKEND: "memcached" });
     await expect(loadApiEnv()).rejects.toThrow("CACHE_BACKEND must be memory or redis");
     setEnv({ CACHE_BACKEND: "redis" });
     await expect(loadApiEnv()).rejects.toThrow("REDIS_URL or REDIS_URL_FILE is required");
     setEnv({ CACHE_BACKEND: "redis", REDIS_URL: "http://cache:6379" });
     await expect(loadApiEnv()).rejects.toThrow("REDIS_URL must be");
-    setEnv({ CACHE_BACKEND: "redis", REDIS_URL: "redis://cache", CACHE_KEY_PREFIX: "a:b" });
-    await expect(loadApiEnv()).rejects.toThrow("CACHE_KEY_PREFIX must be");
     setEnv({ CACHE_MAX_ENTRIES: "0" });
     await expect(loadApiEnv()).rejects.toThrow("CACHE_MAX_ENTRIES must be a positive integer");
     setEnv({ CACHE_MAX_BYTES: "1.5" });

@@ -52,7 +52,11 @@ export interface RedisCacheOptions {
 /** Key prefix when `keyPrefix` is not given. */
 export const DEFAULT_KEY_PREFIX = "ntplatform";
 
-const KEY_PREFIX_PATTERN = /^[A-Za-z0-9._-]{1,64}$/u;
+/**
+ * What a key prefix may be: 1 to 64 letters, digits, `.`, `_` or `-`. No `:`, so that two hosts'
+ * namespaces cannot overlap.
+ */
+export const KEY_PREFIX_PATTERN = /^[A-Za-z0-9._-]{1,64}$/u;
 
 /** Where the keys of one namespace live. */
 interface Layout {

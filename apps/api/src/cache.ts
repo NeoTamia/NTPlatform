@@ -18,9 +18,13 @@ import type { CacheStore } from "@neotamia/ntplatform-sdk/cache";
 import type { Layer } from "effect";
 import type { CacheEnv } from "./env";
 
+/** @throws Error when `CACHE_KEY_PREFIX` is not a key prefix the Redis backend accepts. */
 export async function loadCacheStore(env: CacheEnv): Promise<Layer.Layer<CacheStore, unknown>> {
   if (env.backend === "redis") {
-    const { redisCacheStore } = await import("@neotamia/ntplatform-cache-redis");
+    const { KEY_PREFIX_PATTERN, redisCacheStore } = await import("@neotamia/ntplatform-cache-redis");
+    if (!KEY_PREFIX_PATTERN.test(env.keyPrefix)) {
+      throw new Error("CACHE_KEY_PREFIX must be 1 to 64 letters, digits, '.', '_' or '-'");
+    }
     return redisCacheStore({ url: env.url, keyPrefix: env.keyPrefix });
   }
   const { memoryCacheStore } = await import("@neotamia/ntplatform-cache-memory");

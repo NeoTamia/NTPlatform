@@ -118,6 +118,17 @@ describe("host cache", () => {
     await expect(start({ cache: broken })).rejects.toThrow("unreachable");
   });
 
+  test("refuses a Redis key prefix the backend does not accept, before connecting", async () => {
+    await Promise.all(
+      ["a:b", "", "x".repeat(65)].map(keyPrefix =>
+        expect(loadCacheStore({ backend: "redis", url: "redis://127.0.0.1:1", keyPrefix })).rejects.toThrow(
+          "CACHE_KEY_PREFIX must be"
+        )
+      )
+    );
+    expect(await loadCacheStore({ backend: "redis", url: "redis://127.0.0.1:1", keyPrefix: "staging" })).toBeDefined();
+  });
+
   test("loads the memory backend from the environment's choice", async () => {
     await start({
       cache: await loadCacheStore({ backend: "memory", maxEntries: 10, maxBytes: 1024 }),

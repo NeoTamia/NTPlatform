@@ -132,10 +132,9 @@ export async function loadCacheEnv(): Promise<CacheEnv> {
   if (!REDIS_PROTOCOLS.has(URL.parse(url)?.protocol ?? "")) {
     throw new Error("REDIS_URL must be a redis://, rediss:// or valkey:// URL");
   }
+  // Checked by `loadCacheStore` against the backend's own pattern: importing it here would load
+  // the Redis backend in every host.
   const keyPrefix = process.env.CACHE_KEY_PREFIX?.trim() || "ntplatform";
-  if (!/^[A-Za-z0-9._-]{1,64}$/u.test(keyPrefix)) {
-    throw new Error("CACHE_KEY_PREFIX must be 1 to 64 letters, digits, '.', '_' or '-'");
-  }
   return { backend, url, keyPrefix };
 }
 
