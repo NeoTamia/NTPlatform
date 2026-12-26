@@ -8,7 +8,7 @@
  * @module
  */
 import { sql } from "drizzle-orm";
-import { boolean, index, jsonb, pgSchema, primaryKey, text, timestamp } from "drizzle-orm/pg-core";
+import { bigint, boolean, index, integer, jsonb, pgSchema, primaryKey, text, timestamp } from "drizzle-orm/pg-core";
 import type { PlatformRule } from "@neotamia/ntplatform-sdk/abilities";
 
 /** Postgres schema of the authentication tables. */
@@ -86,6 +86,18 @@ export const verification = authSchema.table(
 );
 
 /**
+ * Better Auth's rate limiter: one counter per client address and path, shared by every instance of
+ * the host (a memory counter would let each replica allow its own quota).
+ */
+export const rateLimit = authSchema.table("rate_limit", {
+  id: text("id").primaryKey(),
+  key: text("key").notNull().unique(),
+  count: integer("count").notNull(),
+  /** Milliseconds since the epoch, as Better Auth writes it. */
+  lastRequest: bigint("last_request", { mode: "number" }).notNull(),
+});
+
+/**
  * A role: rules that grant (or deny) actions on the platform's subjects. Roles that plugins
  * declare are created once under `<plugin id>:<role id>`, with `pluginId` set; operators may
  * change their rules afterwards, which a later start never overwrites.
@@ -120,4 +132,4 @@ export const userRole = authSchema.table(
 );
 
 /** The tables Better Auth's Drizzle adapter reads and writes. */
-export const betterAuthTables = { user, session, account, verification };
+export const betterAuthTables = { user, session, account, verification, rateLimit };

@@ -166,7 +166,12 @@ a CASL ability. Plugins never see the port, only its answer: `Http.context(reque
 Better Auth is imported dynamically, only when chosen: a token host never loads it, and the API
 bundle keeps it in a chunk of its own. It needs `BETTER_AUTH_SECRET` (at least 32 characters, or
 `BETTER_AUTH_SECRET_FILE`) and `BETTER_AUTH_URL`, the API's public origin (`https:` outside
-`localhost`). Its tables live in the `ntplatform_auth` schema, migrated at start under their own
+`localhost`). Sign-ins are rate limited per client address (`AUTH_RATE_LIMIT`, on in production),
+counted in the database so replicas share the counters. Production requires `AUTH_TRUSTED_PROXIES`:
+`none` when clients reach the API directly, else the addresses or CIDR ranges of the reverse
+proxies in front of it (their `AUTH_CLIENT_IP_HEADER`, `x-forwarded-for` by default, is read from
+the right); a request whose client address cannot be known is refused. Its tables live in the
+`ntplatform_auth` schema, migrated at start under their own
 advisory lock. Nobody can sign up unless `AUTH_SIGN_UP=true`; create the first administrator, once,
 with the operator commands (the password is typed hidden, or piped):
 

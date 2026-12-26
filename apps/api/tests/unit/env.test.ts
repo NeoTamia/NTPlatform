@@ -21,6 +21,9 @@ const keys = [
   "BETTER_AUTH_SECRET_FILE",
   "BETTER_AUTH_URL",
   "AUTH_SIGN_UP",
+  "AUTH_TRUSTED_PROXIES",
+  "AUTH_CLIENT_IP_HEADER",
+  "AUTH_RATE_LIMIT",
 ] as const;
 const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]));
 
@@ -54,6 +57,9 @@ describe("authentication backend", () => {
       secret,
       url: "https://api.example.com",
       allowSignUp: false,
+      trustedProxies: "none",
+      clientAddressHeader: "x-forwarded-for",
+      rateLimit: false,
     });
     setEnv({ AUTH_BACKEND: "better-auth", BETTER_AUTH_SECRET: "short", BETTER_AUTH_URL: "https://api.example.com" });
     await expect(loadApiEnv()).rejects.toThrow("BETTER_AUTH_SECRET");
@@ -81,6 +87,31 @@ describe("authentication backend", () => {
     }
     setEnv({ AUTH_BACKEND: "better-auth", BETTER_AUTH_SECRET: secret, BETTER_AUTH_URL: "http://api.example.com" });
     await expect(loadApiEnv()).rejects.toThrow("BETTER_AUTH_URL must use https outside localhost");
+  });
+
+  test("in production, rate limits by client address and needs to know the proxies", async () => {
+    const base = {
+      AUTH_BACKEND: "better-auth",
+      BETTER_AUTH_SECRET: secret,
+      BETTER_AUTH_URL: "https://api.example.com",
+    };
+    setEnv({ ...base, NODE_ENV: "production" });
+    await expect(loadApiEnv()).rejects.toThrow("AUTH_TRUSTED_PROXIES is required in production");
+    setEnv({ ...base, NODE_ENV: "production", AUTH_TRUSTED_PROXIES: "none" });
+    expect((await loadApiEnv()).auth).toMatchObject({ trustedProxies: "none", rateLimit: true });
+    setEnv({
+      ...base,
+      NODE_ENV: "production",
+      AUTH_TRUSTED_PROXIES: "10.0.0.0/8, 172.16.0.1",
+      AUTH_CLIENT_IP_HEADER: "X-Real-IP",
+    });
+    expect((await loadApiEnv()).auth).toMatchObject({
+      trustedProxies: ["10.0.0.0/8", "172.16.0.1"],
+      clientAddressHeader: "x-real-ip",
+      rateLimit: true,
+    });
+    setEnv({ ...base, AUTH_CLIENT_IP_HEADER: "x forwarded" });
+    await expect(loadApiEnv()).rejects.toThrow("AUTH_CLIENT_IP_HEADER must be a header name");
   });
 
   test("reads the secret from BETTER_AUTH_SECRET_FILE", async () => {

@@ -28,6 +28,12 @@ export type AuthEnv =
       url: string;
       /** Whether anyone may create an account. */
       allowSignUp: boolean;
+      /** `none` (clients reach the API directly) or the reverse proxies' addresses and ranges. */
+      trustedProxies: "none" | string[];
+      /** Header the trusted proxies set. */
+      clientAddressHeader: string;
+      /** Whether sign-ins and Better Auth's other routes are rate limited per client address. */
+      rateLimit: boolean;
     };
 
 export interface ApiEnv {
@@ -109,7 +115,33 @@ async function loadAuthEnv(): Promise<AuthEnv> {
   if (parsed.protocol === "http:" && !isLocalHost(parsed.hostname)) {
     throw new Error("BETTER_AUTH_URL must use https outside localhost");
   }
-  return { backend, secret, url: parsed.origin, allowSignUp: flag("AUTH_SIGN_UP", false) };
+  // The rate limiter counts per client address: behind a proxy it must know which hops to trust,
+  // or every client would share the proxy's counter. Production says so explicitly.
+  const production = process.env.NODE_ENV === "production";
+  const proxies = process.env.AUTH_TRUSTED_PROXIES?.trim();
+  if (!proxies && production) {
+    throw new Error(
+      "AUTH_TRUSTED_PROXIES is required in production: `none` when clients reach the API directly, else the proxies' addresses"
+    );
+  }
+  const trustedProxies =
+    !proxies || proxies === "none"
+      ? ("none" as const)
+      : proxies
+          .split(",")
+          .map(entry => entry.trim())
+          .filter(Boolean);
+  const clientAddressHeader = process.env.AUTH_CLIENT_IP_HEADER?.trim().toLowerCase() || "x-forwarded-for";
+  if (!/^[a-z0-9-]+$/.test(clientAddressHeader)) throw new Error("AUTH_CLIENT_IP_HEADER must be a header name");
+  return {
+    backend,
+    secret,
+    url: parsed.origin,
+    allowSignUp: flag("AUTH_SIGN_UP", false),
+    trustedProxies,
+    clientAddressHeader,
+    rateLimit: flag("AUTH_RATE_LIMIT", production),
+  };
 }
 
 /**

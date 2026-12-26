@@ -73,8 +73,18 @@ export class PluginReloadFailed extends Data.TaggedError("PluginReloadFailed")<{
 export interface HostRoute {
   /** An Elysia path, such as `/api/auth/*`. Never under `/api/v1` or `/api/plugins`. */
   readonly path: string;
-  /** `requestId` is the one the host answers with, in `x-request-id`: for problem documents. */
-  readonly handle: (request: Request, context: { readonly requestId: string }) => Response | Promise<Response>;
+  readonly handle: (request: Request, context: HostRouteContext) => Response | Promise<Response>;
+}
+
+/** What the host knows about a request it hands a host route. */
+export interface HostRouteContext {
+  /** The one the host answers with, in `x-request-id`: for problem documents. */
+  readonly requestId: string;
+  /**
+   * Address of the socket's peer: the client, or the reverse proxy in front of the host. Undefined
+   * when the request did not come through a listener (`app.handle` in tests).
+   */
+  readonly socketAddress: string | undefined;
 }
 
 export interface HttpAppOptions {
@@ -128,6 +138,11 @@ const toContract = (status: ManagerStatus): PluginStatus => status;
 const callerOf = (request: Request) => RequestAbilities.use(abilities => abilities.forRequest(request));
 const abilityOf = (request: Request) => Effect.map(callerOf(request), caller => caller.ability);
 
+/** What a host route reads from the listener: the socket's peer. */
+interface SocketInfo {
+  readonly requestIP: (request: Request) => { readonly address: string } | null;
+}
+
 /** Paths a host route may not take: the admin API and the plugin gate answer there. */
 const reservedPath = /^\/api\/(?:v1|plugins)(?:[/*]|$)/;
 
@@ -139,8 +154,11 @@ function hostRoutesOf(routes: readonly HostRoute[], idOf: (request: Request) => 
     // Elysia registers the route on the instance itself; the type of the instance stays plain, so
     // that Eden's type of the host does not depend on which backend the host chose.
     // The handler reads the body: Elysia must not consume it.
-    app.all(route.path, { parse: "none" }, ({ request }: { readonly request: Request }) =>
-      route.handle(request, { requestId: idOf(request) })
+    app.all(
+      route.path,
+      { parse: "none" },
+      ({ request, server }: { readonly request: Request; readonly server: SocketInfo | null }) =>
+        route.handle(request, { requestId: idOf(request), socketAddress: server?.requestIP(request)?.address })
     );
   }
   return app;

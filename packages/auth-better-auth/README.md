@@ -42,6 +42,23 @@ lock of their own and records them in `ntplatform_migrations.ntplatform_auth`. B
 A user's ability is the union of the rules of their roles, in role id order: CASL lets a later
 rule win, so a denial in one role overrides a grant of a role sorted before it. Prefer grants.
 
+## Rate limiting
+
+Better Auth limits its routes per client and path (3 sign-ins every 10 seconds, for instance),
+counted in `ntplatform_auth.rate_limit` so that every replica shares the counters (`rateLimit`, on
+by default). Better Auth only reads client addresses from headers; the backend resolves the address
+itself and hands Better Auth that single value in a header of its own, removed from every incoming
+request:
+
+- `clientAddress: { trustedProxies: "none" }`: clients reach the API directly, the socket's peer is
+  the client (the host's `HostRouteContext.socketAddress`).
+- `clientAddress: { trustedProxies: ["10.0.0.0/8"], header: "x-forwarded-for" }`: the proxies' header
+  is read from the right, and the first hop that is not a trusted proxy is the client. A client may
+  write any hop on the left, never the one a trusted proxy appends.
+
+A request whose address cannot be known (no listener, or a chain that is not made of addresses) is
+refused with `503 CLIENT_ADDRESS_UNKNOWN` instead of sharing one counter with everybody.
+
 ## Sessions and requests
 
 - Sign-in at `POST /api/auth/sign-in/email`; sign-up stays closed unless `allowSignUp`.

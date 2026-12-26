@@ -26,7 +26,7 @@
   "scripts": {
     "db:generate": "drizzle-kit generate",
     "test:coverage": "bun test --coverage tests/unit",
-    "test:integration": "bun test tests/integration",
+    "test:integration": "bun test tests/integration && NODE_ENV=production bun test tests/integration/rate-limit.integration.test.ts",
     "test:unit": "bun test tests/unit",
     "typecheck": "bun check"
   },

@@ -24,6 +24,7 @@ export {
   UnknownApiVersion,
   createHttpApp,
   type HostRoute,
+  type HostRouteContext,
   type HttpApp,
   type HttpAppOptions,
 } from "./app";

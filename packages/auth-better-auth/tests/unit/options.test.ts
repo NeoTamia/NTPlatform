@@ -5,7 +5,8 @@ const options = {
   databaseUrl: "postgres://app:app@127.0.0.1:1/app_test",
   secret: "a-better-auth-secret-of-32-characters",
   trustedOrigins: [],
-};
+  clientAddress: { trustedProxies: "none" },
+} as const;
 
 describe("backend options", () => {
   test("the base URL is an origin, checked in linear time whatever its length", () => {

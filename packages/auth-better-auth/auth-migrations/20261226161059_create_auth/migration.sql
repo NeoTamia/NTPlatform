@@ -16,6 +16,13 @@ CREATE TABLE "ntplatform_auth"."account" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
+CREATE TABLE "ntplatform_auth"."rate_limit" (
+	"id" text PRIMARY KEY,
+	"key" text NOT NULL UNIQUE,
+	"count" integer NOT NULL,
+	"last_request" bigint NOT NULL
+);
+--> statement-breakpoint
 CREATE TABLE "ntplatform_auth"."role" (
 	"id" text PRIMARY KEY,
 	"name" text NOT NULL,

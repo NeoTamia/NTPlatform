@@ -2,17 +2,30 @@
   "type": "base",
   "version": "10",
   "dialect": "postgres",
-  "id": "0fab972a-763d-4029-9e45-31af614f7418",
-  "prevIds": ["00000000-0000-0000-0000-000000000000"],
+  "id": "ca9860b6-654c-47f8-8f4e-0920b2f1074f",
+  "prevIds": [
+    "00000000-0000-0000-0000-000000000000"
+  ],
   "footprints": [
     {
       "statementType": "create_schema",
-      "statementTarget": ["schema", "ntplatform_auth"],
-      "writes": ["s|sch|ntplatform_auth", "n|sch|ntplatform_auth", "e|sch|ntplatform_auth"]
+      "statementTarget": [
+        "schema",
+        "ntplatform_auth"
+      ],
+      "writes": [
+        "s|sch|ntplatform_auth",
+        "n|sch|ntplatform_auth",
+        "e|sch|ntplatform_auth"
+      ]
     },
     {
       "statementType": "create_table",
-      "statementTarget": ["table", "ntplatform_auth", "account"],
+      "statementTarget": [
+        "table",
+        "ntplatform_auth",
+        "account"
+      ],
       "writes": [
         "s|tbl|ntplatform_auth.account",
         "n|tbl|ntplatform_auth.account",
@@ -21,11 +34,37 @@
         "n|type|ntplatform_auth.account",
         "n|rel|ntplatform_auth.account_pkey"
       ],
-      "reads": ["n|sch|ntplatform_auth"]
+      "reads": [
+        "n|sch|ntplatform_auth"
+      ]
     },
     {
       "statementType": "create_table",
-      "statementTarget": ["table", "ntplatform_auth", "role"],
+      "statementTarget": [
+        "table",
+        "ntplatform_auth",
+        "rate_limit"
+      ],
+      "writes": [
+        "s|tbl|ntplatform_auth.rate_limit",
+        "n|tbl|ntplatform_auth.rate_limit",
+        "e|tbl|ntplatform_auth.rate_limit",
+        "n|rel|ntplatform_auth.rate_limit",
+        "n|type|ntplatform_auth.rate_limit",
+        "n|rel|ntplatform_auth.rate_limit_pkey",
+        "n|rel|ntplatform_auth.rate_limit_key_key"
+      ],
+      "reads": [
+        "n|sch|ntplatform_auth"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "ntplatform_auth",
+        "role"
+      ],
       "writes": [
         "s|tbl|ntplatform_auth.role",
         "n|tbl|ntplatform_auth.role",
@@ -34,11 +73,17 @@
         "n|type|ntplatform_auth.role",
         "n|rel|ntplatform_auth.role_pkey"
       ],
-      "reads": ["n|sch|ntplatform_auth"]
+      "reads": [
+        "n|sch|ntplatform_auth"
+      ]
     },
     {
       "statementType": "create_table",
-      "statementTarget": ["table", "ntplatform_auth", "session"],
+      "statementTarget": [
+        "table",
+        "ntplatform_auth",
+        "session"
+      ],
       "writes": [
         "s|tbl|ntplatform_auth.session",
         "n|tbl|ntplatform_auth.session",
@@ -48,11 +93,17 @@
         "n|rel|ntplatform_auth.session_pkey",
         "n|rel|ntplatform_auth.session_token_key"
       ],
-      "reads": ["n|sch|ntplatform_auth"]
+      "reads": [
+        "n|sch|ntplatform_auth"
+      ]
     },
     {
       "statementType": "create_table",
-      "statementTarget": ["table", "ntplatform_auth", "user"],
+      "statementTarget": [
+        "table",
+        "ntplatform_auth",
+        "user"
+      ],
       "writes": [
         "s|tbl|ntplatform_auth.user",
         "n|tbl|ntplatform_auth.user",
@@ -62,11 +113,17 @@
         "n|rel|ntplatform_auth.user_pkey",
         "n|rel|ntplatform_auth.user_email_key"
       ],
-      "reads": ["n|sch|ntplatform_auth"]
+      "reads": [
+        "n|sch|ntplatform_auth"
+      ]
     },
     {
       "statementType": "create_table",
-      "statementTarget": ["table", "ntplatform_auth", "user_role"],
+      "statementTarget": [
+        "table",
+        "ntplatform_auth",
+        "user_role"
+      ],
       "writes": [
         "s|tbl|ntplatform_auth.user_role",
         "n|tbl|ntplatform_auth.user_role",
@@ -75,11 +132,17 @@
         "n|type|ntplatform_auth.user_role",
         "n|rel|ntplatform_auth.user_role_pkey"
       ],
-      "reads": ["n|sch|ntplatform_auth"]
+      "reads": [
+        "n|sch|ntplatform_auth"
+      ]
     },
     {
       "statementType": "create_table",
-      "statementTarget": ["table", "ntplatform_auth", "verification"],
+      "statementTarget": [
+        "table",
+        "ntplatform_auth",
+        "verification"
+      ],
       "writes": [
         "s|tbl|ntplatform_auth.verification",
         "n|tbl|ntplatform_auth.verification",
@@ -88,44 +151,78 @@
         "n|type|ntplatform_auth.verification",
         "n|rel|ntplatform_auth.verification_pkey"
       ],
-      "reads": ["n|sch|ntplatform_auth"]
+      "reads": [
+        "n|sch|ntplatform_auth"
+      ]
     },
     {
       "statementType": "create_index",
-      "statementTarget": ["index", "ntplatform_auth", "account", "account_user_id_idx"],
+      "statementTarget": [
+        "index",
+        "ntplatform_auth",
+        "account",
+        "account_user_id_idx"
+      ],
       "writes": [
         "s|idx|ntplatform_auth.account_user_id_idx",
         "n|idx|ntplatform_auth.account_user_id_idx",
         "e|idx|ntplatform_auth.account_user_id_idx",
         "n|rel|ntplatform_auth.account_user_id_idx"
       ],
-      "reads": ["n|tbl|ntplatform_auth.account", "n|sch|ntplatform_auth", "n|col|ntplatform_auth.account.user_id"]
+      "reads": [
+        "n|tbl|ntplatform_auth.account",
+        "n|sch|ntplatform_auth",
+        "n|col|ntplatform_auth.account.user_id"
+      ]
     },
     {
       "statementType": "create_index",
-      "statementTarget": ["index", "ntplatform_auth", "session", "session_user_id_idx"],
+      "statementTarget": [
+        "index",
+        "ntplatform_auth",
+        "session",
+        "session_user_id_idx"
+      ],
       "writes": [
         "s|idx|ntplatform_auth.session_user_id_idx",
         "n|idx|ntplatform_auth.session_user_id_idx",
         "e|idx|ntplatform_auth.session_user_id_idx",
         "n|rel|ntplatform_auth.session_user_id_idx"
       ],
-      "reads": ["n|tbl|ntplatform_auth.session", "n|sch|ntplatform_auth", "n|col|ntplatform_auth.session.user_id"]
+      "reads": [
+        "n|tbl|ntplatform_auth.session",
+        "n|sch|ntplatform_auth",
+        "n|col|ntplatform_auth.session.user_id"
+      ]
     },
     {
       "statementType": "create_index",
-      "statementTarget": ["index", "ntplatform_auth", "user_role", "user_role_role_id_idx"],
+      "statementTarget": [
+        "index",
+        "ntplatform_auth",
+        "user_role",
+        "user_role_role_id_idx"
+      ],
       "writes": [
         "s|idx|ntplatform_auth.user_role_role_id_idx",
         "n|idx|ntplatform_auth.user_role_role_id_idx",
         "e|idx|ntplatform_auth.user_role_role_id_idx",
         "n|rel|ntplatform_auth.user_role_role_id_idx"
       ],
-      "reads": ["n|tbl|ntplatform_auth.user_role", "n|sch|ntplatform_auth", "n|col|ntplatform_auth.user_role.role_id"]
+      "reads": [
+        "n|tbl|ntplatform_auth.user_role",
+        "n|sch|ntplatform_auth",
+        "n|col|ntplatform_auth.user_role.role_id"
+      ]
     },
     {
       "statementType": "create_index",
-      "statementTarget": ["index", "ntplatform_auth", "verification", "verification_identifier_idx"],
+      "statementTarget": [
+        "index",
+        "ntplatform_auth",
+        "verification",
+        "verification_identifier_idx"
+      ],
       "writes": [
         "s|idx|ntplatform_auth.verification_identifier_idx",
         "n|idx|ntplatform_auth.verification_identifier_idx",
@@ -140,7 +237,11 @@
     },
     {
       "statementType": "create_fk",
-      "statementTarget": ["table", "ntplatform_auth", "account"],
+      "statementTarget": [
+        "table",
+        "ntplatform_auth",
+        "account"
+      ],
       "writes": [
         "s|fk|ntplatform_auth.account.account_user_id_user_id_fkey",
         "n|fk|ntplatform_auth.account.account_user_id_user_id_fkey",
@@ -159,7 +260,11 @@
     },
     {
       "statementType": "create_fk",
-      "statementTarget": ["table", "ntplatform_auth", "session"],
+      "statementTarget": [
+        "table",
+        "ntplatform_auth",
+        "session"
+      ],
       "writes": [
         "s|fk|ntplatform_auth.session.session_user_id_user_id_fkey",
         "n|fk|ntplatform_auth.session.session_user_id_user_id_fkey",
@@ -178,7 +283,11 @@
     },
     {
       "statementType": "create_fk",
-      "statementTarget": ["table", "ntplatform_auth", "user_role"],
+      "statementTarget": [
+        "table",
+        "ntplatform_auth",
+        "user_role"
+      ],
       "writes": [
         "s|fk|ntplatform_auth.user_role.user_role_user_id_user_id_fkey",
         "n|fk|ntplatform_auth.user_role.user_role_user_id_user_id_fkey",
@@ -197,7 +306,11 @@
     },
     {
       "statementType": "create_fk",
-      "statementTarget": ["table", "ntplatform_auth", "user_role"],
+      "statementTarget": [
+        "table",
+        "ntplatform_auth",
+        "user_role"
+      ],
       "writes": [
         "s|fk|ntplatform_auth.user_role.user_role_role_id_role_id_fkey",
         "n|fk|ntplatform_auth.user_role.user_role_role_id_role_id_fkey",
@@ -223,6 +336,12 @@
     {
       "schema": "ntplatform_auth",
       "name": "account",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "ntplatform_auth",
+      "name": "rate_limit",
       "isRlsEnabled": false,
       "entityType": "tables"
     },
@@ -421,6 +540,58 @@
       "notNull": true,
       "dimensions": 0,
       "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "ntplatform_auth",
+      "table": "rate_limit",
+      "name": "id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "ntplatform_auth",
+      "table": "rate_limit",
+      "name": "key",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "ntplatform_auth",
+      "table": "rate_limit",
+      "name": "count",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "ntplatform_auth",
+      "table": "rate_limit",
+      "name": "last_request",
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
       "generated": null,
       "identity": null,
       "entityType": "columns"
@@ -913,10 +1084,14 @@
       "table": "account",
       "name": "account_user_id_user_id_fkey",
       "nameExplicit": false,
-      "columns": ["user_id"],
+      "columns": [
+        "user_id"
+      ],
       "schemaTo": "ntplatform_auth",
       "tableTo": "user",
-      "columnsTo": ["id"],
+      "columnsTo": [
+        "id"
+      ],
       "onUpdate": "NO ACTION",
       "onDelete": "CASCADE",
       "entityType": "fks"
@@ -926,10 +1101,14 @@
       "table": "session",
       "name": "session_user_id_user_id_fkey",
       "nameExplicit": false,
-      "columns": ["user_id"],
+      "columns": [
+        "user_id"
+      ],
       "schemaTo": "ntplatform_auth",
       "tableTo": "user",
-      "columnsTo": ["id"],
+      "columnsTo": [
+        "id"
+      ],
       "onUpdate": "NO ACTION",
       "onDelete": "CASCADE",
       "entityType": "fks"
@@ -939,10 +1118,14 @@
       "table": "user_role",
       "name": "user_role_user_id_user_id_fkey",
       "nameExplicit": false,
-      "columns": ["user_id"],
+      "columns": [
+        "user_id"
+      ],
       "schemaTo": "ntplatform_auth",
       "tableTo": "user",
-      "columnsTo": ["id"],
+      "columnsTo": [
+        "id"
+      ],
       "onUpdate": "NO ACTION",
       "onDelete": "CASCADE",
       "entityType": "fks"
@@ -952,10 +1135,14 @@
       "table": "user_role",
       "name": "user_role_role_id_role_id_fkey",
       "nameExplicit": false,
-      "columns": ["role_id"],
+      "columns": [
+        "role_id"
+      ],
       "schemaTo": "ntplatform_auth",
       "tableTo": "role",
-      "columnsTo": ["id"],
+      "columnsTo": [
+        "id"
+      ],
       "onUpdate": "NO ACTION",
       "onDelete": "CASCADE",
       "entityType": "fks"
@@ -964,7 +1151,10 @@
       "schema": "ntplatform_auth",
       "table": "user_role",
       "name": "user_role_pkey",
-      "columns": ["user_id", "role_id"],
+      "columns": [
+        "user_id",
+        "role_id"
+      ],
       "nameExplicit": false,
       "entityType": "pks"
     },
@@ -972,7 +1162,19 @@
       "schema": "ntplatform_auth",
       "table": "account",
       "name": "account_pkey",
-      "columns": ["id"],
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "ntplatform_auth",
+      "table": "rate_limit",
+      "name": "rate_limit_pkey",
+      "columns": [
+        "id"
+      ],
       "nameExplicit": false,
       "entityType": "pks"
     },
@@ -980,7 +1182,9 @@
       "schema": "ntplatform_auth",
       "table": "role",
       "name": "role_pkey",
-      "columns": ["id"],
+      "columns": [
+        "id"
+      ],
       "nameExplicit": false,
       "entityType": "pks"
     },
@@ -988,7 +1192,9 @@
       "schema": "ntplatform_auth",
       "table": "session",
       "name": "session_pkey",
-      "columns": ["id"],
+      "columns": [
+        "id"
+      ],
       "nameExplicit": false,
       "entityType": "pks"
     },
@@ -996,7 +1202,9 @@
       "schema": "ntplatform_auth",
       "table": "user",
       "name": "user_pkey",
-      "columns": ["id"],
+      "columns": [
+        "id"
+      ],
       "nameExplicit": false,
       "entityType": "pks"
     },
@@ -1004,16 +1212,31 @@
       "schema": "ntplatform_auth",
       "table": "verification",
       "name": "verification_pkey",
-      "columns": ["id"],
+      "columns": [
+        "id"
+      ],
       "nameExplicit": false,
       "entityType": "pks"
+    },
+    {
+      "schema": "ntplatform_auth",
+      "table": "rate_limit",
+      "name": "rate_limit_key_key",
+      "nameExplicit": false,
+      "columns": [
+        "key"
+      ],
+      "nullsNotDistinct": false,
+      "entityType": "uniques"
     },
     {
       "schema": "ntplatform_auth",
       "table": "session",
       "name": "session_token_key",
       "nameExplicit": false,
-      "columns": ["token"],
+      "columns": [
+        "token"
+      ],
       "nullsNotDistinct": false,
       "entityType": "uniques"
     },
@@ -1022,7 +1245,9 @@
       "table": "user",
       "name": "user_email_key",
       "nameExplicit": false,
-      "columns": ["email"],
+      "columns": [
+        "email"
+      ],
       "nullsNotDistinct": false,
       "entityType": "uniques"
     }

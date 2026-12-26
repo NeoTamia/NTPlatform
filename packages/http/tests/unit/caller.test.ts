@@ -104,6 +104,25 @@ describe("host routes", () => {
     expect(other.headers.get("access-control-allow-origin")).toBeNull();
   });
 
+  test("get the socket's peer from a listener, and nothing without one", async () => {
+    const peer = {
+      path: "/api/auth/*",
+      handle: (_request: Request, { socketAddress }: { readonly socketAddress: string | undefined }) =>
+        Response.json({ socketAddress: socketAddress ?? null }),
+    };
+    const { app, request } = makeHost({ hostRoutes: [peer] });
+    expect(await (await request("/api/auth/peer")).json()).toEqual({ socketAddress: null });
+    const { promise: listening, resolve } = Promise.withResolvers<number>();
+    app.listen({ hostname: "127.0.0.1", port: 0 }, server => resolve(server.port ?? 0));
+    try {
+      const port = await listening;
+      const answer = await fetch(`http://127.0.0.1:${port}/api/auth/peer`);
+      expect(((await answer.json()) as { socketAddress: string }).socketAddress).toMatch(/127\.0\.0\.1$/);
+    } finally {
+      await app.stop(true);
+    }
+  });
+
   test("never take the platform API's paths", () => {
     for (const path of ["/api/v1/*", "/api/v1", "/api/plugins/*"]) {
       expect(() => makeHost({ hostRoutes: [{ ...echo, path }] })).toThrow("overlaps the platform API");

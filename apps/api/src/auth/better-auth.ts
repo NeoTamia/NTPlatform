@@ -23,6 +23,8 @@ export async function openBetterAuth(env: ApiEnv, auth: BetterAuthEnv, log: Log)
     baseURL: auth.url,
     trustedOrigins: env.corsOrigins,
     allowSignUp: auth.allowSignUp,
+    clientAddress: { trustedProxies: auth.trustedProxies, header: auth.clientAddressHeader },
+    rateLimit: auth.rateLimit,
     log: (level, event) => log(level, event),
   });
   await backend.ensurePlatformRoles();
