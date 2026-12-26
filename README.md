@@ -437,11 +437,12 @@ bun add @neotamia/ntplatform-sdk 'effect@^4.2.2'
 
 An API can compose `@neotamia/ntplatform-core`, `@neotamia/ntplatform-http` and
 `@neotamia/ntplatform-database`, plus the cache backend it chose (`@neotamia/ntplatform-cache-memory`
-or `@neotamia/ntplatform-cache-redis`), the jobs backend it chose (`@neotamia/ntplatform-jobs-postgres`
-or `@neotamia/ntplatform-jobs-bullmq`) and, for accounts and roles,
-`@neotamia/ntplatform-auth-better-auth`. For a Nuxt application, extend
+or `@neotamia/ntplatform-cache-redis`), the jobs backend it chose
+(`@neotamia/ntplatform-jobs-postgres` or `@neotamia/ntplatform-jobs-bullmq`) and, for accounts and
+roles, `@neotamia/ntplatform-auth-better-auth`. For a Nuxt application, extend
 [`@neotamia/ntplatform-dashboard`](packages/dashboard/README.md), preceded by the authentication
-layer `@neotamia/ntplatform-auth-better-auth/dashboard` when the API runs Better Auth. The host client and shared
+layer `@neotamia/ntplatform-auth-better-auth/dashboard` when the API runs Better Auth. The host
+client and shared
 schemas are available as `@neotamia/ntplatform-api-client` and `@neotamia/ntplatform-contracts`.
 
 Install the shared peers in the host so plugins use the same runtime. The dashboard shares
