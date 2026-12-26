@@ -19,6 +19,10 @@ describe("the session cookie", () => {
     expect(cookiesUsable(request("POST", { origin: "https://evil.test" }), trusted)).toBe(false);
     expect(cookiesUsable(request("POST", { origin: "https://web.example.test.evil.test" }), trusted)).toBe(false);
     expect(cookiesUsable(request("POST", { origin: "null" }), trusted)).toBe(false);
+    // `Origin: null` is a refusal: a trusted `Referer` does not stand in for it.
+    expect(cookiesUsable(request("POST", { origin: "null", referer: "https://web.example.test/" }), trusted)).toBe(
+      false
+    );
     expect(cookiesUsable(request("PUT"), trusted)).toBe(false);
   });
 

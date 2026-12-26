@@ -14,10 +14,14 @@ const safeMethods: ReadonlySet<string> = new Set(["GET", "HEAD", "OPTIONS"]);
 export const isAllowedOrigin = (origin: string, allowed: readonly OriginMatcher[]): boolean =>
   allowed.some(matcher => (typeof matcher === "string" ? matcher === origin : matcher.test(origin)));
 
-/** The origin a browser says the request comes from: its `Origin`, or its `Referer`'s origin. */
+/**
+ * The origin a browser says the request comes from: its `Origin`, or without one its `Referer`'s
+ * origin. `Origin: null` (a sandboxed frame, a `data:` page, some redirects) names no origin, and
+ * no `Referer` can stand in for it.
+ */
 export function requestOrigin(request: Request): string | undefined {
   const origin = request.headers.get("origin");
-  if (origin !== null && origin !== "null") return origin;
+  if (origin !== null) return origin === "null" ? undefined : origin;
   const referer = URL.parse(request.headers.get("referer") ?? "");
   return referer?.origin === undefined || referer.origin === "null" ? undefined : referer.origin;
 }
