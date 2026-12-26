@@ -16,6 +16,12 @@ const keys = [
   "PLUGINS_ALLOW_PATHS",
   "PLUGINS_WATCH",
   "PLUGINS_RETRY_SECONDS",
+  "CACHE_BACKEND",
+  "CACHE_MAX_ENTRIES",
+  "CACHE_MAX_BYTES",
+  "CACHE_KEY_PREFIX",
+  "REDIS_URL",
+  "REDIS_URL_FILE",
 ] as const;
 const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]));
 
@@ -127,5 +133,44 @@ describe("API environment", () => {
     await expect(loadApiEnv()).rejects.toThrow("PLUGINS_WATCH must be true or false");
     setEnv({ PLUGINS_RETRY_SECONDS: "0.5" });
     await expect(loadApiEnv()).rejects.toThrow("PLUGINS_RETRY_SECONDS must be at least 1");
+  });
+
+  test("uses the memory cache unless CACHE_BACKEND chooses redis", async () => {
+    setEnv({});
+    expect((await loadApiEnv()).cache).toEqual({ backend: "memory", maxEntries: 10_000, maxBytes: 67_108_864 });
+    setEnv({ CACHE_MAX_ENTRIES: "50", CACHE_MAX_BYTES: "4194304" });
+    expect((await loadApiEnv()).cache).toEqual({ backend: "memory", maxEntries: 50, maxBytes: 4_194_304 });
+    setEnv({ CACHE_BACKEND: "redis", REDIS_URL: "redis://cache:6379/2", CACHE_KEY_PREFIX: "staging" });
+    expect((await loadApiEnv()).cache).toEqual({ backend: "redis", url: "redis://cache:6379/2", keyPrefix: "staging" });
+
+    const directory = await mkdtemp(join(tmpdir(), "ntplatform-env-"));
+    try {
+      const file = join(directory, "redis-url");
+      await writeFile(file, "rediss://cache.example:6380\n");
+      setEnv({ CACHE_BACKEND: "redis", REDIS_URL_FILE: file });
+      expect((await loadApiEnv()).cache).toEqual({
+        backend: "redis",
+        url: "rediss://cache.example:6380",
+        keyPrefix: "ntplatform",
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("rejects an unknown backend, a missing or invalid Redis URL and an invalid bound", async () => {
+    setEnv({ CACHE_BACKEND: "memcached" });
+    await expect(loadApiEnv()).rejects.toThrow("CACHE_BACKEND must be memory or redis");
+    setEnv({ CACHE_BACKEND: "redis" });
+    await expect(loadApiEnv()).rejects.toThrow("REDIS_URL or REDIS_URL_FILE is required");
+    setEnv({ CACHE_BACKEND: "redis", REDIS_URL: "http://cache:6379" });
+    await expect(loadApiEnv()).rejects.toThrow("REDIS_URL must be");
+    setEnv({ CACHE_MAX_ENTRIES: "0" });
+    await expect(loadApiEnv()).rejects.toThrow("CACHE_MAX_ENTRIES must be a positive integer");
+    for (const bytes of ["1.5", "4194303", "2097152"]) {
+      setEnv({ CACHE_MAX_BYTES: bytes });
+      // oxlint-disable-next-line no-await-in-loop -- one environment at a time.
+      await expect(loadApiEnv()).rejects.toThrow("CACHE_MAX_BYTES must be an integer of at least 4194304");
+    }
   });
 });

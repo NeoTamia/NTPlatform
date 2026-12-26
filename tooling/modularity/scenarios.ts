@@ -1,0 +1,121 @@
+/**
+ * What the modularity test runs. A backend a host did not choose must be neither installed nor
+ * loaded: each scenario starts a host process with `record.ts` preloaded and checks the packages
+ * it resolved and loaded (and, for a packed project, installed) against `forbidden`.
+ *
+ * To cover a new optional backend, add its packages to {@link OPTIONAL_BACKENDS} (or a pattern),
+ * then add scenarios: one where the host does not choose it (it must not show up), and a control
+ * where it does (it must show up in `required`, which proves the recorder sees it).
+ *
+ * @module
+ */
+
+/**
+ * Packages of optional backends. No host loads them unless it chose them. Each optional backend
+ * package of NTPlatform (`-redis`, `-bullmq`, an auth provider...) must match one of these.
+ */
+export const OPTIONAL_BACKENDS: readonly RegExp[] = [
+  /^(bullmq|ioredis|redis)$/u,
+  /^@redis\//u,
+  /^@neotamia\/ntplatform-[a-z0-9-]+-(redis|bullmq)$/u,
+];
+
+/** The repository's own workspace, or a temporary project that installs packed archives. */
+export type Project =
+  | { readonly kind: "workspace"; /** Working directory, relative to the repository. */ readonly cwd: string }
+  | {
+      readonly kind: "packed";
+      /**
+       * The project depends on every archive of `dist/npm` but those whose package matches one of
+       * these: a package of the core that declares an optional backend brings it in, and fails.
+       */
+      readonly except: readonly RegExp[];
+      /** Its other dependencies; `catalog:` takes the root catalog's version. */
+      readonly dependencies: Readonly<Record<string, string>>;
+    };
+
+export interface ScenarioContext {
+  /** `TEST_DATABASE_URL`, checked to name a test database. Throws when it is not set. */
+  readonly testDatabaseUrl: () => string;
+  /** A TCP port free when the scenario starts. */
+  readonly port: number;
+}
+
+export interface Scenario {
+  readonly name: string;
+  readonly project: Project;
+  /** Script to run: relative to `cwd` for the workspace, to `consumer/` for a packed project. */
+  readonly entry: string;
+  /** Runs first, in the scenario's working directory: the API's build, for its bundle. */
+  readonly prepare?: readonly string[];
+  /** Its environment, on top of `PATH`, `HOME` and `NODE_ENV=test`. */
+  readonly env?: (context: ScenarioContext) => Readonly<Record<string, string>>;
+  /**
+   * Output that says the host is up: the process gets SIGTERM once it prints it, and must have
+   * printed it. Without it, the process runs until it exits by itself.
+   */
+  readonly readyWhen?: string;
+  /** Whether the process must exit with 0 (after SIGTERM, with `readyWhen`). */
+  readonly mustSucceed: boolean;
+  /** Packages that must not be resolved, loaded or installed. */
+  readonly forbidden: readonly RegExp[];
+  /** Packages that must be resolved: shows the process went far enough, or that the recorder works. */
+  readonly required: readonly string[];
+}
+
+/** The API on the test database, serving the example plugin, until it logs that it listens. */
+const api = (context: ScenarioContext) => ({
+  DATABASE_URL: context.testDatabaseUrl(),
+  API_HOST: "127.0.0.1",
+  API_PORT: String(context.port),
+  PLUGINS_DIR: "../../plugins",
+  PLUGINS_ALLOW_IDS: "example",
+  PLUGINS_WATCH: "false",
+});
+
+export const scenarios: readonly Scenario[] = [
+  {
+    name: "the API on the memory cache serves without loading Redis code",
+    project: { kind: "workspace", cwd: "apps/api" },
+    entry: "src/index.ts",
+    env: context => ({ ...api(context), CACHE_BACKEND: "memory" }),
+    readyWhen: '"event":"server.started"',
+    mustSucceed: true,
+    forbidden: OPTIONAL_BACKENDS,
+    // The example plugin loads inside `createHost`, after the migrations: the whole startup ran.
+    required: ["@neotamia/ntplatform-cache-memory", "@neotamia/ntplatform-plugin-example"],
+  },
+  {
+    name: "the API bundle on the memory cache serves without loading Redis code",
+    project: { kind: "workspace", cwd: "apps/api" },
+    prepare: ["bun", "run", "build"],
+    entry: "dist/index.js",
+    env: context => ({ ...api(context), CACHE_BACKEND: "memory" }),
+    readyWhen: '"event":"server.started"',
+    mustSucceed: true,
+    forbidden: OPTIONAL_BACKENDS,
+    required: ["@neotamia/ntplatform-plugin-example"],
+  },
+  {
+    name: "control: the API entry point on Redis loads the Redis backend",
+    project: { kind: "workspace", cwd: "apps/api" },
+    entry: "src/index.ts",
+    // Nothing listens on these ports: the startup fails once the backend module is loaded.
+    env: () => ({
+      DATABASE_URL: "postgres://modularity:modularity@127.0.0.1:1/modularity_test",
+      CACHE_BACKEND: "redis",
+      REDIS_URL: "redis://127.0.0.1:1",
+    }),
+    mustSucceed: false,
+    forbidden: [],
+    required: ["@neotamia/ntplatform-cache-redis"],
+  },
+  {
+    name: "an npm project on every package but the optional backends installs and loads none of them",
+    project: { kind: "packed", except: OPTIONAL_BACKENDS, dependencies: { effect: "catalog:" } },
+    entry: "host.ts",
+    mustSucceed: true,
+    forbidden: OPTIONAL_BACKENDS,
+    required: ["@neotamia/ntplatform-core", "@neotamia/ntplatform-cache-memory"],
+  },
+];

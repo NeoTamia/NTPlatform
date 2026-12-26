@@ -18,6 +18,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./abilities": "./src/abilities.ts",
+    "./cache": "./src/cache/index.ts",
     "./database": "./src/database.ts",
     "./http": "./src/http/index.ts",
     "./manifest": "./src/manifest.ts",
