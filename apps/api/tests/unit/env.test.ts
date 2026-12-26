@@ -189,7 +189,7 @@ describe("API environment", () => {
     setEnv({ JOBS_BACKEND: "bullmq" });
     await expect(loadApiEnv()).rejects.toThrow("JOBS_BACKEND=bullmq requires REDIS_URL or REDIS_URL_FILE");
     setEnv({ JOBS_BACKEND: "bullmq", REDIS_URL: "http://localhost:6379" });
-    await expect(loadApiEnv()).rejects.toThrow("REDIS_URL must be a redis:// or rediss:// URL");
+    await expect(loadApiEnv()).rejects.toThrow("REDIS_URL must be a redis://, rediss:// or valkey:// URL");
     setEnv({ JOBS_BACKEND: "bullmq", REDIS_URL: "redis://localhost:6379", JOBS_REDIS_PREFIX: "a:b" });
     await expect(loadApiEnv()).rejects.toThrow("JOBS_REDIS_PREFIX may only hold");
     setEnv({ JOBS_BACKEND: "bullmq", REDIS_URL: "rediss://cache.internal:6380/2" });

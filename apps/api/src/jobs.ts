@@ -7,7 +7,7 @@
  * @module
  */
 import type { JobsBackend } from "@neotamia/ntplatform-sdk/jobs";
-import type { Effect, Scope } from "effect";
+import { Data, type Effect, type Scope } from "effect";
 import type { JobsEnv } from "./env";
 
 /** How to open the chosen backend in the host's scope, once its storage is ready. */
@@ -19,11 +19,16 @@ export const JOBS_PACKAGES = {
   bullmq: "@neotamia/ntplatform-jobs-bullmq",
 } as const;
 
-/** `JOBS_BACKEND` names a backend whose package this host did not install. */
-export class JobsBackendMissing extends Error {
-  constructor(readonly backend: keyof typeof JOBS_PACKAGES) {
-    super(`JOBS_BACKEND=${backend} needs ${JOBS_PACKAGES[backend]}, which is not installed`);
-    this.name = "JobsBackendMissing";
+/**
+ * `JOBS_BACKEND` chose a backend whose package is not installed: the production image ships only
+ * the backends of its `JOBS_BACKENDS` build argument.
+ */
+export class JobsBackendNotInstalled extends Data.TaggedError("JobsBackendNotInstalled")<{
+  readonly backend: keyof typeof JOBS_PACKAGES;
+  readonly packageName: string;
+}> {
+  override get message(): string {
+    return `JOBS_BACKEND=${this.backend} needs ${this.packageName}, which is not installed`;
   }
 }
 
@@ -39,12 +44,14 @@ function isMissing(error: unknown, specifier: string): boolean {
   );
 }
 
-/** Imports a backend's package, or fails with {@link JobsBackendMissing} when it is not installed. */
+/** Imports a backend's package, or fails with {@link JobsBackendNotInstalled} when it is not installed. */
 export async function importBackend<A>(backend: keyof typeof JOBS_PACKAGES, load: () => Promise<A>): Promise<A> {
   try {
     return await load();
   } catch (error) {
-    if (isMissing(error, JOBS_PACKAGES[backend])) throw new JobsBackendMissing(backend);
+    if (isMissing(error, JOBS_PACKAGES[backend])) {
+      throw new JobsBackendNotInstalled({ backend, packageName: JOBS_PACKAGES[backend] });
+    }
     throw error;
   }
 }
@@ -53,7 +60,7 @@ export async function importBackend<A>(backend: keyof typeof JOBS_PACKAGES, load
  * Loads the chosen backend's package and prepares its storage (the PostgreSQL backend's migrations,
  * under their advisory lock). `undefined` for `none`.
  *
- * @throws JobsBackendMissing when the chosen backend's package is not installed.
+ * @throws JobsBackendNotInstalled when the chosen backend's package is not installed.
  */
 export async function loadJobsBackend(env: JobsEnv, databaseUrl: string): Promise<JobsLayer | undefined> {
   switch (env.backend) {

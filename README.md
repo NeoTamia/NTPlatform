@@ -268,13 +268,13 @@ The API reads:
 | Variable            | Default                     | Meaning                                                                                                    |
 | ------------------- | --------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | `JOBS_BACKEND`      | `postgres`                  | `postgres` (on `DATABASE_URL`), `bullmq` (on `REDIS_URL`) or `none` (no `Jobs` service: such plugins wait) |
-| `REDIS_URL`         | none, required for `bullmq` | `redis://` or `rediss://` URL; `REDIS_URL_FILE` reads it from a file                                       |
+| `REDIS_URL`         | none, required for `bullmq` | The cache's Redis URL (above); `REDIS_URL_FILE` reads it from a file                                       |
 | `JOBS_REDIS_PREFIX` | `ntplatform`                | First part of every BullMQ key (`<prefix>:<plugin id>:<job>`): one per host group sharing a Redis          |
 
 `postgres` is the default because the API needs PostgreSQL anyway: plugins get their jobs without
 another service. The API imports the chosen backend only, with a dynamic import: under `postgres`
 or `none`, nothing of BullMQ is loaded. A host whose chosen backend is not installed stops at
-startup with the `jobs.backend.missing` event.
+startup with the `jobs.backend.not_installed` event.
 
 Install only the backend you use. In a host of your own, `bun add @neotamia/ntplatform-jobs-postgres`,
 or `bun add @neotamia/ntplatform-jobs-bullmq` for BullMQ (with Effect as their peer). This
@@ -289,6 +289,11 @@ those of its `JOBS_BACKENDS` build argument (`postgres` by default, see
   queue and per poll.
 - `@neotamia/ntplatform-jobs-bullmq` runs BullMQ on Bun's built-in Redis client, so neither
   `ioredis` nor another Redis driver is installed.
+
+`bun run test:modularity` covers the jobs backends too: the API on `postgres` (from its sources
+and from its bundle) and on `none` resolves no BullMQ code, an npm project on
+`@neotamia/ntplatform-jobs-postgres` installs none, and the controls on `bullmq` show BullMQ
+without any Redis driver.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

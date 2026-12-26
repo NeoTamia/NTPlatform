@@ -6,7 +6,7 @@ import { Duration } from "effect";
 import { CacheBackendNotInstalled, loadCacheStore } from "./cache";
 import { loadApiEnv } from "./env";
 import { createHost, type Host } from "./host";
-import { JobsBackendMissing, loadJobsBackend } from "./jobs";
+import { JobsBackendNotInstalled, loadJobsBackend } from "./jobs";
 
 const env = await loadApiEnv();
 if (!env.adminToken) log("warn", "admin.disabled");
@@ -52,7 +52,7 @@ try {
   // Fixed events an operator can search for: the image lacks the package of CACHE_BACKEND, or of
   // JOBS_BACKEND.
   if (error instanceof CacheBackendNotInstalled) log("error", "cache.backend.not_installed");
-  if (error instanceof JobsBackendMissing) log("error", "jobs.backend.missing", { backend: error.backend });
+  if (error instanceof JobsBackendNotInstalled) log("error", "jobs.backend.not_installed");
   log("error", "startup.failed", { errorType: errorType(error) });
   await host?.runtime.dispose();
   await client.end();

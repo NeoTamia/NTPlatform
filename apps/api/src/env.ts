@@ -164,9 +164,9 @@ async function loadJobsEnv(): Promise<JobsEnv> {
   if (backend !== "bullmq") throw new Error("JOBS_BACKEND must be none, postgres or bullmq");
   const redisUrl = await readSecret("REDIS_URL");
   if (!redisUrl) throw new Error("JOBS_BACKEND=bullmq requires REDIS_URL or REDIS_URL_FILE");
-  const parsed = URL.parse(redisUrl);
-  if (!parsed || !["redis:", "rediss:"].includes(parsed.protocol) || !parsed.hostname) {
-    throw new Error("REDIS_URL must be a redis:// or rediss:// URL");
+  // The same URLs as the cache's: Bun's Redis client, which the BullMQ backend runs on, reads them.
+  if (!REDIS_PROTOCOLS.has(URL.parse(redisUrl)?.protocol ?? "")) {
+    throw new Error("REDIS_URL must be a redis://, rediss:// or valkey:// URL");
   }
   const prefix = process.env.JOBS_REDIS_PREFIX?.trim() || "ntplatform";
   // BullMQ separates its keys with `:`, and a queue name may hold none.
