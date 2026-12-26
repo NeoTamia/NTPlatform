@@ -4,6 +4,11 @@
 
 `docker/Dockerfile` builds the production `api` and `web` targets from the repository root, for example `docker build -f docker/Dockerfile --target api .`. Both run as the unprivileged `bun` user and install dependencies with the frozen lockfile and without lifecycle scripts.
 
+The `api` image bundles the API but not the jobs backends: it ships both packages, with their
+production dependencies, and imports the one `JOBS_BACKEND` chooses (see the README). The default,
+`postgres`, needs nothing more than the database; `bullmq` also needs `REDIS_URL` or
+`REDIS_URL_FILE`.
+
 `docker/Dockerfile.dev` builds the development image used by `compose.yaml` and the devcontainer. It contains Bun, Git and curl but no source code: the repository is bind-mounted at `/workspace`.
 
 ## Local stack
