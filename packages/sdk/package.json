@@ -20,6 +20,7 @@
     "./abilities": "./src/abilities.ts",
     "./database": "./src/database.ts",
     "./http": "./src/http/index.ts",
+    "./jobs": "./src/jobs.ts",
     "./manifest": "./src/manifest.ts",
     "./schema": "./src/schema.ts"
   },
