@@ -94,6 +94,9 @@ create-user --email <email> --name <name>    an account without any role
 roles                                        the roles and their rules
 define-role <id> --name <name> --rules <file.json> [--description <text>]
 grant <email> <role> / revoke <email> <role> / user-roles <email>
+disable-user <email> / enable-user <email>   a disabled account cannot sign in; its sessions end
+revoke-sessions <email>                      end every session of an account
+set-password <email>                         a new password, and the account's sessions end
 ```
 
 ## Dashboard

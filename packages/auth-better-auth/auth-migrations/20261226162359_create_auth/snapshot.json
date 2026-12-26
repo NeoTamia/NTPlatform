@@ -2,7 +2,7 @@
   "type": "base",
   "version": "10",
   "dialect": "postgres",
-  "id": "ca9860b6-654c-47f8-8f4e-0920b2f1074f",
+  "id": "52be3191-5e23-4a22-998a-6810227037d1",
   "prevIds": [
     "00000000-0000-0000-0000-000000000000"
   ],
@@ -848,6 +848,19 @@
       "table": "user",
       "name": "image",
       "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "ntplatform_auth",
+      "table": "user",
+      "name": "disabled_at",
+      "type": "timestamp with time zone",
       "typeSchema": null,
       "notNull": false,
       "dimensions": 0,

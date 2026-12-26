@@ -20,6 +20,13 @@ function fakeBackend(overrides: Partial<Backend> = {}) {
     revokeRole: record("revokeRole"),
     listRoles: async () => [{ id: "platform-admin", name: "Admin", description: null, rules: [], pluginId: null }],
     rolesOfUser: async () => ["notes:editor"],
+    disableUser: record("disableUser"),
+    enableUser: record("enableUser"),
+    revokeSessions: async (...args: unknown[]) => {
+      calls.push(["revokeSessions", ...args]);
+      return 2;
+    },
+    setPassword: record("setPassword"),
     ...overrides,
   } satisfies Pick<BetterAuthBackend, keyof Backend>;
   return { backend, calls };
@@ -106,5 +113,29 @@ describe("operator commands", () => {
     const unknown = io();
     expect(await runAuthCli(["frobnicate"], backend, unknown.io)).toBe(2);
     expect(unknown.err[0]).toBe("Unknown command: frobnicate");
+  });
+
+  test("disable and enable an account, end its sessions, and set its password from the input", async () => {
+    const { backend, calls } = fakeBackend();
+    const streams = io();
+    for (const args of [
+      ["disable-user", "a@example.test"],
+      ["enable-user", "a@example.test"],
+      ["revoke-sessions", "a@example.test"],
+      ["set-password", "a@example.test"],
+    ]) {
+      // One command after the other, as an operator types them.
+      // oxlint-disable-next-line no-await-in-loop
+      expect(await runAuthCli(args, backend, streams.io)).toBe(0);
+    }
+    expect(calls).toEqual([
+      ["disableUser", "a@example.test"],
+      ["enableUser", "a@example.test"],
+      ["revokeSessions", "a@example.test"],
+      ["setPassword", "a@example.test", "a-long-enough-password"],
+    ]);
+    expect(streams.prompts).toEqual(["New password for a@example.test: "]);
+    expect(streams.out).toContain("2 session(s) of a@example.test ended.");
+    expect(await runAuthCli(["disable-user"], backend, io().io)).toBe(1);
   });
 });

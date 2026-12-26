@@ -20,6 +20,10 @@ export const AUTH_CLI_USAGE = `Usage: auth <command>
   grant <email> <role>                         Give a role to a user.
   revoke <email> <role>                        Take a role away from a user.
   user-roles <email>                           List the roles of a user.
+  disable-user <email>                         Disable an account and end its sessions.
+  enable-user <email>                          Let a disabled account sign in again.
+  revoke-sessions <email>                      End every session of an account.
+  set-password <email>                         Set an account's password and end its sessions.
 
 Passwords are read from the standard input: typed (hidden) in a terminal, or piped.`;
 
@@ -34,7 +38,17 @@ export interface CliIO {
 
 type Backend = Pick<
   BetterAuthBackend,
-  "createFirstAdmin" | "createUser" | "listRoles" | "defineRole" | "grantRole" | "revokeRole" | "rolesOfUser"
+  | "createFirstAdmin"
+  | "createUser"
+  | "listRoles"
+  | "defineRole"
+  | "grantRole"
+  | "revokeRole"
+  | "rolesOfUser"
+  | "disableUser"
+  | "enableUser"
+  | "revokeSessions"
+  | "setPassword"
 >;
 
 /** Runs one command; resolves with the process exit code. */
@@ -98,6 +112,27 @@ export async function runAuthCli(argv: readonly string[], backend: Backend, io: 
         if (command === "grant") await backend.grantRole(email, role);
         else await backend.revokeRole(email, role);
         io.out(command === "grant" ? `${email} now holds ${role}.` : `${email} no longer holds ${role}.`);
+        return 0;
+      }
+      case "disable-user":
+      case "enable-user": {
+        const email = positional(0, "email");
+        if (command === "disable-user") await backend.disableUser(email);
+        else await backend.enableUser(email);
+        io.out(
+          command === "disable-user" ? `${email} is disabled; its sessions ended.` : `${email} may sign in again.`
+        );
+        return 0;
+      }
+      case "revoke-sessions": {
+        const email = positional(0, "email");
+        io.out(`${await backend.revokeSessions(email)} session(s) of ${email} ended.`);
+        return 0;
+      }
+      case "set-password": {
+        const email = positional(0, "email");
+        await backend.setPassword(email, await io.readPassword(`New password for ${email}: `));
+        io.out(`Password of ${email} set; its sessions ended.`);
         return 0;
       }
       case "user-roles":
