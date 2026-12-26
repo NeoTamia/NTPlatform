@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { resolve } from "node:path";
 import { isPluginId } from "@neotamia/ntplatform-sdk";
 
@@ -131,6 +132,16 @@ export function authMethods(env: Pick<ApiEnv, "auth" | "adminToken">): string {
   return methods.length ? methods.join(",") : "none";
 }
 
+/** An IP address, or a CIDR range (`10.0.0.0/8`, `2001:db8::/32`). */
+function isAddressOrRange(entry: string): boolean {
+  const [address = "", prefix, ...rest] = entry.split("/");
+  const family = isIP(address);
+  if (family === 0 || rest.length > 0) return false;
+  if (prefix === undefined) return true;
+  const bits = Number(prefix);
+  return /^\d{1,3}$/.test(prefix) && bits <= (family === 6 ? 128 : 32);
+}
+
 async function loadAuthEnv(): Promise<AuthEnv> {
   const backend = process.env.AUTH_BACKEND?.trim() || "token";
   if (backend === "token") return { backend };
@@ -173,6 +184,13 @@ async function loadAuthEnv(): Promise<AuthEnv> {
           .split(",")
           .map(entry => entry.trim())
           .filter(Boolean);
+  // Checked here, before the migrations, rather than when the backend starts.
+  const invalidProxy = trustedProxies === "none" ? undefined : trustedProxies.find(entry => !isAddressOrRange(entry));
+  if (invalidProxy !== undefined) {
+    throw new Error(
+      `AUTH_TRUSTED_PROXIES contains an entry that is neither an IP address nor a CIDR range: ${invalidProxy}`
+    );
+  }
   const clientAddressHeader = process.env.AUTH_CLIENT_IP_HEADER?.trim().toLowerCase() || "x-forwarded-for";
   if (!/^[a-z0-9-]+$/.test(clientAddressHeader)) throw new Error("AUTH_CLIENT_IP_HEADER must be a header name");
   return {

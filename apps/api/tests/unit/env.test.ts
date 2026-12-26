@@ -118,6 +118,13 @@ describe("authentication backend", () => {
       clientAddressHeader: "x-real-ip",
       rateLimit: true,
     });
+    for (const entry of ["proxy.internal", "10.0.0.0/33", "10.0.0.0/", "10.0.0.0/8/1", "::1/129"]) {
+      setEnv({ ...base, AUTH_TRUSTED_PROXIES: `10.0.0.1, ${entry}` });
+      // oxlint-disable-next-line no-await-in-loop
+      await expect(loadApiEnv()).rejects.toThrow(`neither an IP address nor a CIDR range: ${entry}`);
+    }
+    setEnv({ ...base, AUTH_TRUSTED_PROXIES: "10.0.0.0/8, 2001:db8::/32, 172.16.0.1" });
+    expect((await loadApiEnv()).auth).toMatchObject({ trustedProxies: ["10.0.0.0/8", "2001:db8::/32", "172.16.0.1"] });
     setEnv({ ...base, AUTH_CLIENT_IP_HEADER: "x forwarded" });
     await expect(loadApiEnv()).rejects.toThrow("AUTH_CLIENT_IP_HEADER must be a header name");
   });
