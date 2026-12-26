@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   DuplicatePlugin,
+  InvalidPlugin,
   PluginManager,
   ServiceConflict,
   makePluginManager,
@@ -1098,5 +1099,28 @@ describe("third review", () => {
     );
     for (const message of messages) expect(message).toContain("the id must be a kebab-case string");
     expect(await run(m => m.list)).toEqual([]);
+  });
+});
+
+describe("declared roles", () => {
+  const role = { id: "editor", name: "Editor", rules: [{ action: "read", subject: "Plugin" }] };
+
+  test("lists the roles of the registered plugins that declare some", async () => {
+    const { run } = await managerWith([
+      definePlugin({ id: "notes", name: "Notes", roles: [role] }),
+      definePlugin({ id: "bare", name: "Bare" }),
+    ]);
+    expect([...(await run(manager => manager.roles))]).toEqual([["notes", [role]]]);
+    await run(manager => manager.unregister("notes"));
+    expect((await run(manager => manager.roles)).size).toBe(0);
+  });
+
+  test("refuses a hand-written definition whose roles are malformed", async () => {
+    const { run } = await managerWith([]);
+    // A discovered package may hand anything over: here, the same role twice.
+    const definition = { ...definePlugin({ id: "notes", name: "Notes" }), roles: [role, role] };
+    const error = await run(manager => Effect.flip(manager.register(definition)));
+    expect(error).toBeInstanceOf(InvalidPlugin);
+    expect(error).toMatchObject({ id: "notes", reason: 'the role "editor" is declared twice' });
   });
 });

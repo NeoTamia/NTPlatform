@@ -101,6 +101,25 @@ interface EverySubjectRule extends RuleBase {
 /** A rule as a role defines it or the API sends it, checked against the subjects' fields. */
 export type PlatformRule = SubjectRule | SubjectsRule | EverySubjectRule;
 
+/** A role as a plugin declares it, its rules checked against the platform's subjects. */
+export interface PlatformRole {
+  /** Kebab-case, unique within the plugin. */
+  readonly id: string;
+  readonly name: string;
+  readonly description?: string;
+  readonly rules: readonly PlatformRule[];
+}
+
+/**
+ * The roles a plugin offers, for `definePlugin({ roles })`. Only the type changes: the compiler
+ * checks each rule's actions and conditions against the subjects they name.
+ *
+ * ```ts
+ * roles: defineRoles([{ id: "editor", name: "Note editor", rules: [{ action: ["read", "create"], subject: "Note" }] }])
+ * ```
+ */
+export const defineRoles = (roles: readonly PlatformRole[]): readonly PlatformRole[] => roles;
+
 /** Builds an ability from rules, as the API sends them or as a role defines them. */
 export const createPlatformAbility = (rules: readonly PlatformRule[] = []): PlatformAbility =>
   // `PlatformRule` is a stricter view of CASL's raw rule (actions tied to their subject, typed

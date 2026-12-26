@@ -28,7 +28,15 @@
  * @module
  */
 import { isAbsolute } from "node:path";
-import { Plugin, isPluginId, pluginSchemaName, type Logger, type PluginDefinition } from "@neotamia/ntplatform-sdk";
+import {
+  Plugin,
+  isPluginId,
+  pluginRolesProblem,
+  pluginSchemaName,
+  type Logger,
+  type PluginDefinition,
+  type PluginRole,
+} from "@neotamia/ntplatform-sdk";
 import {
   Cause,
   Clock,
@@ -258,6 +266,11 @@ export interface RetryFailedOptions {
 
 export interface PluginManagerShape {
   readonly list: Effect.Effect<readonly PluginStatus[]>;
+  /**
+   * The roles that registered plugins declare (`definePlugin({ roles })`), by plugin id, for the
+   * host's authentication backend. A plugin that declares none is left out.
+   */
+  readonly roles: Effect.Effect<ReadonlyMap<string, readonly PluginRole[]>>;
   /**
    * The plugin's status. Its `failure` is the manager's own object, returned as is until the
    * plugin changes state, and each failure is a new one: a caller tells one failure from the next
@@ -1000,6 +1013,8 @@ export const makePluginManager = <HostServices = never>(
           }
         }
         if (!Effect.isEffect(definition.enable)) return yield* invalid("enable must be an Effect");
+        const rolesProblem = definition.roles === undefined ? undefined : pluginRolesProblem(definition.roles);
+        if (rolesProblem !== undefined) return yield* invalid(rolesProblem);
         const { migrations } = definition;
         if (migrations !== undefined && (typeof migrations !== "string" || !isAbsolute(migrations))) {
           return yield* invalid("migrations must be an absolute path");
@@ -1035,6 +1050,14 @@ export const makePluginManager = <HostServices = never>(
 
     return {
       list: Effect.sync(() => [...entries.values()].map(toStatus)),
+      roles: Effect.sync(
+        () =>
+          new Map(
+            [...entries.values()].flatMap(({ definition }) =>
+              definition.roles?.length ? [[definition.id, definition.roles] as const] : []
+            )
+          )
+      ),
       status: id => find(id).pipe(Effect.map(toStatus)),
       register: definition =>
         serialized(() =>
