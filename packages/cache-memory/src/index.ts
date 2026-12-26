@@ -162,6 +162,10 @@ export function makeMemoryCacheStore(options: MemoryCacheOptions = {}): CacheSto
           if (namespace.entries.size <= namespaceEntries && namespace.bytes <= namespaceBytes) break;
           remove(oldest);
         }
+        // Expired entries go before any live one: a sweep, only when the cache is over a bound.
+        if (recency.size > maxEntries || bytes > maxBytes) {
+          for (const held of recency) if (held.expiresAt !== undefined && held.expiresAt <= now) remove(held);
+        }
         for (const oldest of recency) {
           if (recency.size <= maxEntries && bytes <= maxBytes) break;
           remove(oldest);

@@ -24,6 +24,22 @@ describe("memory cache store", () => {
     );
   });
 
+  test("drops expired entries before evicting a live one", async () => {
+    const store = makeMemoryCacheStore({ maxEntries: 3, maxEntriesPerNamespace: 3 });
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* store.set("b", "short", "1", { ttlMillis: 1, tags: [] });
+        yield* store.set("a", "old", "2", entry);
+        yield* store.set("a", "other", "3", entry);
+        // `short` is now the most recently used entry, and expires.
+        yield* store.get("b", "short");
+        yield* Effect.sleep(5);
+        yield* store.set("a", "new", "4", entry);
+        expect(yield* store.get("a", "old")).toEqual(Option.some("2"));
+      })
+    );
+  });
+
   test("an evicted entry leaves its tags", async () => {
     const store = makeMemoryCacheStore({ maxEntries: 1, maxEntriesPerNamespace: 1 });
     await Effect.runPromise(
