@@ -10,6 +10,13 @@
  * What BullMQ stores of a failure is the type the core's `errorType` reads, never its message: the
  * error handed to BullMQ carries the type as its message and stack.
  *
+ * A rate limit with a key of its own (a quota shared by several queues) is counted in a key of its
+ * own, `<prefix>:<plugin id>:rate-limit:<key>`, with the same fixed window as BullMQ's limiter: a
+ * worker that finds it full gives the job back and pauses until the window ends.
+ *
+ * A worker that cannot renew a job's lock (another worker took the job after the lock expired, or
+ * Redis did not answer in time) interrupts the handler, and records nothing.
+ *
  * @module
  */
 import { errorType } from "@neotamia/ntplatform-core";
@@ -19,12 +26,14 @@ import {
   InvalidSchedule,
   JobsUnavailable,
   WorkerAlreadyRunning,
+  backoffDelay,
   decodeResult,
   encodeFlow,
   encodePayload,
   isJobName,
   type AnyJob,
   type ChildJobFailed,
+  type JobInterrupted,
   type EncodedFlowNode,
   type JobClient,
   type JobContext,
@@ -42,6 +51,7 @@ import {
   Job,
   Queue,
   UnrecoverableError,
+  RateLimitError,
   WaitingError,
   Worker,
   createBunRedisClient,
@@ -75,6 +85,34 @@ export interface BullmqJobsOptions {
 /** Error types the backend records itself. */
 const CHILD_FAILED: ChildJobFailed["_tag"] = "ChildJobFailed";
 const STALLED: JobStalled["_tag"] = "JobStalled";
+const INTERRUPTED: JobInterrupted["_tag"] = "JobInterrupted";
+
+/** The backoff type of the jobs: the worker computes it from the job's definition. */
+const BACKOFF = "ntplatform";
+
+/**
+ * Counts a start in a fixed window: `0` when it fits, or the milliseconds until the window ends.
+ * The window opens with its first start, as BullMQ's limiter does.
+ */
+const RATE_LIMIT_SCRIPT = `
+local count = redis.call('INCR', KEYS[1])
+if count == 1 then redis.call('PEXPIRE', KEYS[1], ARGV[1]) end
+if count > tonumber(ARGV[2]) then
+  local ttl = redis.call('PTTL', KEYS[1])
+  if ttl < 1 then return 1 end
+  return ttl
+end
+return 0`;
+
+/** Waits for a promise at most `millis`; `false` when it did not settle in time. */
+const within = (promise: Promise<unknown>, millis: number): Promise<boolean> =>
+  Promise.race([
+    promise.then(
+      () => true,
+      () => true
+    ),
+    Bun.sleep(Math.max(0, millis)).then(() => false),
+  ]);
 
 /** A type as `errorType` returns it: anything else in `failedReason` was written by BullMQ. */
 const ERROR_TYPE = /^[A-Z][A-Za-z0-9]{0,47}$/u;
@@ -117,13 +155,18 @@ export const makeBullmqJobs = (options: BullmqJobsOptions): Effect.Effect<JobsBa
     );
     const maxStalls = options.maxStalls ?? 1;
     const keep = { removeOnComplete: { age: retentionSeconds }, removeOnFail: { age: retentionSeconds } };
+    const raw = new RedisClient(options.url);
     const connection = yield* Effect.acquireRelease(
-      Effect.sync(() => createBunRedisClient(new RedisClient(options.url))),
-      client => Effect.promise(() => client.quit().catch(() => client.disconnect()))
+      Effect.sync(() => createBunRedisClient(raw)),
+      // Bounded: a Redis that does not answer must not hold the host's shutdown.
+      client =>
+        Effect.promise(async () => {
+          if (!(await within(client.quit(), graceMs))) client.disconnect();
+        })
     );
     const jobOptions = (job: AnyJob, key: string | undefined): JobsOptions => ({
       attempts: job.settings.attempts,
-      backoff: { type: job.settings.backoff.type, delay: Duration.toMillis(job.settings.backoff.delay) },
+      backoff: { type: BACKOFF, delay: Duration.toMillis(job.settings.backoff.delay) },
       ...keep,
       ...(key === undefined ? {} : { jobId: keyId(key) }),
     });
@@ -154,7 +197,9 @@ export const makeBullmqJobs = (options: BullmqJobsOptions): Effect.Effect<JobsBa
         return flows;
       };
       yield* Effect.addFinalizer(() =>
-        Effect.promise(() => Promise.allSettled([...[...queues.values()].map(queue => queue.close()), flows?.close()]))
+        Effect.promise(() =>
+          within(Promise.allSettled([...[...queues.values()].map(queue => queue.close()), flows?.close()]), graceMs)
+        )
       );
 
       const flowJob = (node: EncodedFlowNode, onFailure: "fail" | "ignore" | undefined): FlowJob => ({
@@ -273,61 +318,139 @@ export const makeBullmqJobs = (options: BullmqJobsOptions): Effect.Effect<JobsBa
 
       const startWorker = (job: AnyJob, context: Context.Context<unknown>) =>
         Effect.gen(function* () {
-          const running = new Set<Fiber.Fiber<Json, unknown>>();
+          /** Jobs running here, by id; `renewedAt` is when their lock was last known renewed. */
+          const running = new Map<
+            string,
+            { readonly fiber: Fiber.Fiber<Json, unknown>; renewedAt: number; lost?: "refused" | "expired" }
+          >();
+          let closing = false;
           const { concurrency, rateLimit } = job.settings;
+          // A queue's own limit is BullMQ's limiter; a shared quota is counted by the processor.
+          const shared = rateLimit !== undefined && rateLimit.key !== job.name ? rateLimit : undefined;
+          const limiterKey = shared === undefined ? "" : `${prefix}:rate-limit:${shared.key}`;
+          let worker: Worker | undefined;
           const processor = async (stored: Job, token?: string): Promise<Json> => {
+            const id = stored.id ?? "";
+            if (shared !== undefined && worker !== undefined) {
+              const wait = Number(
+                await raw.send("EVAL", [
+                  RATE_LIMIT_SCRIPT,
+                  "1",
+                  limiterKey,
+                  String(Duration.toMillis(shared.interval)),
+                  String(shared.limit),
+                ])
+              );
+              if (wait > 0) {
+                await worker.rateLimit(wait);
+                throw new RateLimitError();
+              }
+            }
             const fiber = Effect.runForkWith(context)(Effect.scoped(job.process(stored.data, contextOf(job, stored))));
-            running.add(fiber);
-            const exit = await Effect.runPromise(Fiber.await(fiber)).finally(() => running.delete(fiber));
+            const entry: { fiber: typeof fiber; renewedAt: number; lost?: "refused" | "expired" } = {
+              fiber,
+              renewedAt: Date.now(),
+            };
+            running.set(id, entry);
+            const exit = await Effect.runPromise(Fiber.await(fiber)).finally(() => running.delete(id));
+            // Another worker has the job: nothing of this attempt is recorded.
+            if (entry.lost !== undefined) {
+              log.warn("job lease lost", { job: job.name, id, reason: entry.lost });
+              throw new WaitingError();
+            }
             if (Exit.isSuccess(exit)) return exit.value;
-            if (Cause.hasInterruptsOnly(exit.cause)) {
+            const interrupted = Cause.hasInterruptsOnly(exit.cause);
+            if (interrupted && closing) {
               // The plugin stops: the job waits again, its attempt not counted.
               await stored.moveToWait(token);
               throw new WaitingError();
             }
             const failure = Cause.findError(exit.cause);
             const error = Result.isSuccess(failure) ? failure.success : Cause.squash(exit.cause);
-            const type = errorType(error);
-            const retry = Result.isSuccess(failure) ? job.isRetryable(error) : true;
+            const type = interrupted ? INTERRUPTED : errorType(error);
+            const retry = interrupted || !Result.isSuccess(failure) || job.isRetryable(error);
+            const final = !retry || stored.attemptsMade + 1 >= (stored.opts.attempts ?? 1);
             log.warn("job attempt failed", {
               job: job.name,
-              id: stored.id,
+              id,
               attempt: stored.attemptsMade + 1,
               errorType: type,
-              final: !retry || stored.attemptsMade + 1 >= (stored.opts.attempts ?? 1),
+              final,
             });
             throw typedError(type, retry);
           };
-          const worker = new Worker(job.name, processor, {
+          /** Interrupts the handlers of jobs whose lock this worker lost. */
+          const drop = (ids: Iterable<string>, reason: "refused" | "expired") => {
+            for (const id of ids) {
+              const entry = running.get(id);
+              if (!entry || entry.lost) continue;
+              entry.lost = reason;
+              Effect.runFork(Fiber.interrupt(entry.fiber));
+            }
+          };
+          worker = new Worker(job.name, processor, {
             connection,
             prefix,
             concurrency,
             lockDuration: leaseMs,
             stalledInterval: Math.max(1_000, leaseMs / 2),
             maxStalledCount: maxStalls,
-            ...(rateLimit === undefined
+            settings: {
+              backoffStrategy: (attemptsMade: number) =>
+                Duration.toMillis(backoffDelay(job.settings.backoff, attemptsMade)),
+            },
+            ...(rateLimit === undefined || shared !== undefined
               ? {}
               : { limiter: { max: rateLimit.limit, duration: Duration.toMillis(rateLimit.interval) } }),
             autorun: false,
           });
           worker.on("error", reportError("jobs worker error", job.name));
+          worker.on("lockRenewalFailed", (ids: string[]) => drop(ids, "refused"));
+          worker.on("locksRenewed", ({ jobIds }: { jobIds: string[] }) => {
+            const now = Date.now();
+            for (const id of jobIds) {
+              const entry = running.get(id);
+              if (entry) entry.renewedAt = now;
+            }
+          });
+          // A lock not renewed in time (Redis did not answer) may be another worker's already.
+          const expiry = setInterval(() => {
+            const expired = Date.now() - leaseMs * 0.9;
+            drop(
+              [...running].filter(([, entry]) => entry.renewedAt <= expired).map(([id]) => id),
+              "expired"
+            );
+          }, leaseMs / 3);
+          // A child that fails its parent cancels the siblings that have not started.
+          worker.on("failed", (stored: Job | undefined, error: Error) => {
+            const parent = stored?.parent;
+            if (!stored || parent?.id === undefined || !stored.opts.failParentOnFailure) return;
+            const final = error instanceof UnrecoverableError || stored.attemptsMade >= (stored.opts.attempts ?? 1);
+            if (!final) return;
+            const parentQueue = parent.queueKey.slice(prefix.length + 1);
+            void Job.fromId(queueOf(parentQueue), parent.id)
+              .then(found => found?.removeUnprocessedChildren())
+              .catch(reportError("jobs flow error", job.name));
+          });
           workers.add(worker);
           if (!halted) void worker.run().catch(reportError("jobs worker error", job.name));
+          const started = worker;
           yield* Effect.addFinalizer(() =>
             Effect.promise(async () => {
+              closing = true;
               const deadline = Date.now() + graceMs;
               // Stops taking jobs, and waits for the running ones.
-              const closed = worker.close();
-              const fibers = [...running];
-              await Promise.race([
-                Effect.runPromise(Fiber.awaitAll(fibers)),
-                Bun.sleep(Math.max(0, deadline - Date.now())),
-              ]);
+              const closed = started.close();
+              await within(
+                Effect.runPromise(Fiber.awaitAll([...running.values()].map(each => each.fiber))),
+                deadline - Date.now()
+              );
               // Interrupted jobs move back to their queue before their processor returns.
-              await Effect.runPromise(Fiber.interruptAll([...running]));
-              const done = await Promise.race([closed.then(() => true), Bun.sleep(graceMs).then(() => false)]);
-              if (!done) await worker.close(true);
-              workers.delete(worker);
+              await Effect.runPromise(Fiber.interruptAll([...running.values()].map(each => each.fiber)));
+              // Bounded, as every wait on Redis here: one that does not answer is left behind.
+              if (!(await within(closed, graceMs))) await within(started.close(true), graceMs);
+              clearInterval(expiry);
+              workers.delete(started);
               working.delete(job.name);
             })
           );

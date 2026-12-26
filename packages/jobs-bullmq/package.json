@@ -21,7 +21,8 @@
   "scripts": {
     "test:coverage": "bun test --coverage tests/integration",
     "test:integration": "bun test tests/integration",
-    "typecheck": "bun check"
+    "typecheck": "bun check",
+    "test:unit": "bun test tests/unit"
   },
   "dependencies": {
     "@neotamia/ntplatform-core": "workspace:*",

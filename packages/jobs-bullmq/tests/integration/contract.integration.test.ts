@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { jobsContract } from "@neotamia/ntplatform-test-utils/jobs-contract";
 import { RedisClient } from "bun";
 import { makeBullmqJobs } from "../../src";
@@ -11,6 +12,18 @@ const prefix = `ntplatform-test-${crypto.randomUUID()}`;
 jobsContract({
   name: "bullmq",
   make: ({ gracePeriod, lease }) => makeBullmqJobs({ url, prefix, gracePeriod, lease }),
+  // The lock gone, the holder can no longer renew it, and another worker's stall check takes the job.
+  expireLease: async (plugin, job, id) => {
+    const client = new RedisClient(url);
+    try {
+      await client.send("DEL", [`${prefix}:${plugin}:${job}:${id}:lock`]);
+    } finally {
+      client.close();
+    }
+  },
+  holderLease: "2 seconds",
+  crashHost: fileURLToPath(new URL("crash-host.ts", import.meta.url)),
+  crashHostEnv: { CONTRACT_PREFIX: prefix },
   cleanup: async () => {
     const client = new RedisClient(url);
     try {

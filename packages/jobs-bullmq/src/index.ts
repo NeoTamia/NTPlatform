@@ -9,3 +9,4 @@
  * @module
  */
 export { makeBullmqJobs, type BullmqJobsOptions } from "./backend";
+export { purgePluginJobs } from "./purge";
