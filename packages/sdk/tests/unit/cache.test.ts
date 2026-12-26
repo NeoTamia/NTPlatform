@@ -1,0 +1,73 @@
+import { describe, expect, test } from "bun:test";
+import { Effect, Option, Schema } from "effect";
+import { Plugin } from "@/index";
+import { CacheUnavailable, MAX_CACHE_TAGS, makeCache, type CacheStoreShape } from "@/cache";
+
+/** A store that records what the service asks of it and holds nothing. */
+function recordingStore() {
+  const calls: unknown[][] = [];
+  const store: CacheStoreShape = {
+    get: (...args) => Effect.sync(() => (calls.push(["get", ...args]), Option.none())),
+    set: (...args) => Effect.sync(() => void calls.push(["set", ...args])),
+    delete: (...args) => Effect.sync(() => (calls.push(["delete", ...args]), false)),
+    deletePrefix: (...args) => Effect.sync(() => (calls.push(["deletePrefix", ...args]), 0)),
+    deleteTag: (...args) => Effect.sync(() => (calls.push(["deleteTag", ...args]), 0)),
+  };
+  return { calls, store };
+}
+
+const asPlugin = <A, E>(effect: Effect.Effect<A, E, Plugin>) =>
+  Effect.runPromise(Effect.provideService(effect, Plugin, { id: "notes", log: { info() {}, warn() {}, error() {} } }));
+
+describe("cache service", () => {
+  test("works in the calling plugin's namespace", async () => {
+    const { calls, store } = recordingStore();
+    const cache = makeCache(store);
+    await asPlugin(cache.get("k", Schema.String));
+    await asPlugin(cache.delete("k"));
+    await asPlugin(cache.invalidatePrefix("p"));
+    await asPlugin(cache.invalidateTag("t"));
+    expect(calls).toEqual([
+      ["get", "notes", "k"],
+      ["delete", "notes", "k"],
+      ["deletePrefix", "notes", "p"],
+      ["deleteTag", "notes", "t"],
+    ]);
+  });
+
+  test("hands the backend the JSON value, the TTL in whole milliseconds and each tag once", async () => {
+    const { calls, store } = recordingStore();
+    const cache = makeCache(store);
+    const At = Schema.Struct({ at: Schema.Date });
+    await asPlugin(cache.set("k", At, { at: new Date(0) }, { ttl: "1500 micros", tags: ["a", "b", "a"] }));
+    await asPlugin(cache.set("k", Schema.String, "v", { ttl: "Infinity" }));
+    await asPlugin(cache.set("k", Schema.String, "v"));
+    expect(calls).toEqual([
+      ["set", "notes", "k", '{"at":"1970-01-01T00:00:00.000Z"}', { ttlMillis: 2, tags: ["a", "b"] }],
+      ["set", "notes", "k", '"v"', { tags: [] }],
+      ["set", "notes", "k", '"v"', { tags: [] }],
+    ]);
+  });
+
+  test("refuses too many tags, and a TTL that is not a duration, before reaching the backend", async () => {
+    const { calls, store } = recordingStore();
+    const cache = makeCache(store);
+    const tags = Array.from({ length: MAX_CACHE_TAGS + 1 }, (_, index) => `t${index}`);
+    expect(await asPlugin(Effect.flip(cache.set("k", Schema.String, "v", { tags })))).toMatchObject({
+      argument: "tag",
+    });
+    // Untyped code may pass anything.
+    const ttl: unknown = "soon";
+    expect(await asPlugin(Effect.flip(cache.set("k", Schema.String, "v", { ttl: ttl as "1 second" })))).toMatchObject({
+      argument: "ttl",
+    });
+    expect(calls).toEqual([]);
+  });
+
+  test("passes a backend failure on", async () => {
+    const { store } = recordingStore();
+    const failing = { ...store, get: () => Effect.fail(new CacheUnavailable({ operation: "get" })) };
+    const error = await asPlugin(Effect.flip(makeCache(failing).get("k", Schema.String)));
+    expect(error).toBeInstanceOf(CacheUnavailable);
+  });
+});
