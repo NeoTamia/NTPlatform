@@ -19,10 +19,11 @@
  * indexed queries per `pollInterval` (the claim, and the next due job), plus the lease and stall
  * checks while it holds jobs.
  *
- * A job whose lease expired while its handler still ran (the host was stuck, or the database
- * unreachable) may be taken by another host: the first one notices at its next renewal, or when it
- * could not renew in time, and interrupts the handler. Until then both run: keep handlers
- * idempotent, and the lease well above the longest pause a host may take.
+ * A host that cannot renew a lease (the database does not answer) interrupts the handler at half of
+ * the lease, by its own clock, before another host may take the job. A host that finds its lease
+ * taken (it was stuck past it) interrupts the handler at its next renewal: until then both run.
+ * Keep handlers idempotent, and the lease well above the longest pause a host's event loop may
+ * take.
  *
  * @module
  */
@@ -148,6 +149,15 @@ function makeSignal(): Signal {
       }),
   };
 }
+
+/**
+ * Share of the lease after which a job whose lease was not renewed is interrupted. The check runs
+ * every twentieth of the lease, so the interruption comes by 0.55 of the lease after the last
+ * renewal: before another host may take the job (once the lease ended), with the renewal period
+ * (a third, BullMQ: a quarter, of the lease) to spare for when that renewal was. A healthy lease,
+ * renewed every period, stays below unless a renewal takes longer than a sixth of the lease.
+ */
+const EXPIRY_SHARE = 0.5;
 
 /** How long recording the outcome of an attempt may take, in milliseconds. */
 const RECORD_TIMEOUT_MS = 5_000;
@@ -937,20 +947,20 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
               })
             );
           });
+          // Bounded: a database that does not answer must not hold the next renewal.
           const heartbeat = renew.pipe(
+            Effect.timeout(Duration.millis(leaseMs / 3)),
             recover(log, "jobs lease renewal failed", fields, 0),
-            Effect.andThen(
-              Effect.sync(() => {
-                // A margin of a tenth of the lease for the clocks and the query's own time.
-                const expired = Date.now() - leaseMs * 0.9;
-                drop(
-                  [...running].filter(([, entry]) => entry.renewedAt <= expired).map(([token]) => token),
-                  "expired"
-                );
-              })
-            ),
             Effect.repeat(Schedule.spaced(Duration.millis(leaseMs / 3)))
           );
+          /** Interrupts the jobs whose lease this host could not renew in time: on its own schedule. */
+          const expiry = Effect.sync(() => {
+            const expired = Date.now() - leaseMs * EXPIRY_SHARE;
+            drop(
+              [...running].filter(([, entry]) => entry.renewedAt <= expired).map(([token]) => token),
+              "expired"
+            );
+          }).pipe(Effect.repeat(Schedule.spaced(Duration.millis(leaseMs / 20))));
 
           /** Gives back, or fails, the jobs of the queue whose holder went away. */
           const sweep = query("work", () =>
@@ -1002,7 +1012,7 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
 
           const loopFiber = yield* Effect.forkDetach(loop);
           const helpers = yield* Effect.forkDetach(
-            Effect.all([heartbeat, sweep], { concurrency: "unbounded", discard: true })
+            Effect.all([heartbeat, expiry, sweep], { concurrency: "unbounded", discard: true })
           );
           yield* Effect.addFinalizer(() =>
             Effect.gen(function* () {

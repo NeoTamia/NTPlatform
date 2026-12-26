@@ -22,6 +22,7 @@ const slowPolling: JobsContractTarget = {
   make: ({ gracePeriod, lease }) =>
     makePostgresJobs({ databaseUrl, gracePeriod, lease, pollInterval: "10 seconds" }).pipe(Effect.orDie),
   expireLease: () => Promise.resolve(),
+  upstream: { hostname: "", port: 0 },
   crashHost: "",
 };
 

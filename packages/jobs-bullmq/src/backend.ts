@@ -105,6 +105,15 @@ if count > tonumber(ARGV[2]) then
 end
 return 0`;
 
+/**
+ * Share of the lease after which a job whose lease was not renewed is interrupted. The check runs
+ * every twentieth of the lease, so the interruption comes by 0.55 of the lease after the last
+ * renewal: before another host may take the job (once the lease ended), with the renewal period
+ * (a third, BullMQ: a quarter, of the lease) to spare for when that renewal was. A healthy lease,
+ * renewed every period, stays below unless a renewal takes longer than a sixth of the lease.
+ */
+const EXPIRY_SHARE = 0.5;
+
 /** Waits for a promise at most `millis`; `false` when it did not settle in time. */
 const within = (promise: Promise<unknown>, millis: number): Promise<boolean> =>
   Promise.race([
@@ -398,6 +407,8 @@ export const makeBullmqJobs = (options: BullmqJobsOptions): Effect.Effect<JobsBa
             prefix,
             concurrency,
             lockDuration: leaseMs,
+            // A quarter of the lock, not BullMQ's half: a healthy lock stays clear of EXPIRY_SHARE.
+            lockRenewTime: leaseMs / 4,
             stalledInterval: Math.max(1_000, leaseMs / 2),
             maxStalledCount: maxStalls,
             settings: {
@@ -417,12 +428,12 @@ export const makeBullmqJobs = (options: BullmqJobsOptions): Effect.Effect<JobsBa
           });
           // A lock not renewed in time (Redis did not answer) may be another worker's already.
           const expiry = setInterval(() => {
-            const expired = Date.now() - leaseMs * 0.9;
+            const expired = Date.now() - leaseMs * EXPIRY_SHARE;
             drop(
               [...running].filter(([, entry]) => entry.renewedAt <= expired).map(([id]) => id),
               "expired"
             );
-          }, leaseMs / 3);
+          }, leaseMs / 20);
           // A child that fails its parent cancels the siblings that have not started.
           worker.on("failed", (stored: Job | undefined, error: Error) => {
             const parent = stored?.parent;

@@ -6,12 +6,22 @@ import { makeBullmqJobs } from "../../src";
 const url = process.env.TEST_REDIS_URL;
 if (!url) throw new Error("TEST_REDIS_URL is required");
 
+/** The Redis URL, through a local port when one is given. */
+function via(port: number | undefined): string {
+  if (port === undefined) return url ?? "";
+  const through = new URL(url ?? "");
+  through.hostname = "127.0.0.1";
+  through.port = String(port);
+  return through.href;
+}
+
 // A prefix of this run only: the cleanup deletes nothing else.
 const prefix = `ntplatform-test-${crypto.randomUUID()}`;
 
 jobsContract({
   name: "bullmq",
-  make: ({ gracePeriod, lease }) => makeBullmqJobs({ url, prefix, gracePeriod, lease }),
+  make: ({ gracePeriod, lease, through }) => makeBullmqJobs({ url: via(through), prefix, gracePeriod, lease }),
+  upstream: { hostname: new URL(url).hostname, port: Number(new URL(url).port || "6379") },
   // The lock gone, the holder can no longer renew it, and another worker's stall check takes the job.
   expireLease: async (plugin, job, id) => {
     const client = new RedisClient(url);

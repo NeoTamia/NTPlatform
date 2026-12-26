@@ -21,6 +21,7 @@ import {
   type JobsBackend,
 } from "@neotamia/ntplatform-sdk/jobs";
 import { Data, Duration, Effect, Exit, Option, Schema, Scope } from "effect";
+import { freezableProxy } from "./freezable-proxy";
 import { CRASH_JOB } from "./jobs-contract-host";
 
 /** Settings every backend accepts, shortened for tests. */
@@ -29,6 +30,8 @@ export interface ContractBackendOptions {
   readonly gracePeriod: Duration.Input;
   /** How long a job taken by a host stays its own without a renewal. */
   readonly lease: Duration.Input;
+  /** A local port to reach the backend's server through, instead of its own (a proxy). */
+  readonly through?: number;
 }
 
 export interface JobsContractTarget {
@@ -43,6 +46,8 @@ export interface JobsContractTarget {
    * renewals and outcome no longer count.
    */
   readonly expireLease: (plugin: string, job: string, id: string) => Promise<void>;
+  /** The backend's server, which a proxy may stand in front of (see `through`). */
+  readonly upstream: { readonly hostname: string; readonly port: number };
   /** Absolute path of a script that calls `runCrashHost` with this backend (`jobs-contract-host`). */
   readonly crashHost: string;
   /**
@@ -828,13 +833,57 @@ export function jobsContract(target: JobsContractTarget): void {
           await b.run(b.jobs.work(takenOver));
           expect(await settled(b, takenOver, job)).toEqual({ id: job, state: "completed", result: "b" });
           await eventually(() => (interruptedAt > 0 ? true : undefined), { what: "the holder's interruption" });
-          // Within a renewal (a third of the 2-second lease), plus room for slow machines.
+          // Within a renewal (a third, or a quarter, of the 2-second lease), plus room for slow
+          // machines.
           expect(interruptedAt - expiredAt).toBeLessThan(2_000);
           // Noticed at a renewal the backend refused, before the holder's own lease ran out.
           const lost = a.logs.find(line => line.message === "job lease lost");
           expect((lost?.data as { reason?: string } | undefined)?.reason).toBe("refused");
         } finally {
           await Promise.all([holder.close(), taker.close()]);
+        }
+      }, 30_000);
+
+      test("interrupt the handler of a host cut from the backend before another host takes its job", async () => {
+        const proxy = freezableProxy(target.upstream);
+        const holder = await openHost(target, { through: proxy.port });
+        const taker = await openHost(target);
+        try {
+          const id = testPluginId();
+          const [a, b] = await Promise.all([holder.plugin(id), taker.plugin(id)]);
+          let interruptedAt = 0;
+          let takenAt = 0;
+          const cut = defineJob({
+            name: "cut",
+            payload: Empty,
+            handler: () =>
+              Effect.never.pipe(Effect.onInterrupt(() => Effect.sync(() => (interruptedAt = performance.now())))),
+          });
+          const takeOver = defineJob({
+            name: "cut",
+            payload: Empty,
+            handler: () => Effect.sync(() => (takenAt = performance.now())),
+          });
+          await a.run(a.jobs.work(cut));
+          const job = await a.run(a.jobs.enqueue(cut, {}));
+          await settled(a, cut, job, ["active"]);
+          // The holder's connections stay open, and nothing goes through them any more.
+          proxy.freeze();
+          const frozenAt = performance.now();
+          await b.run(b.jobs.work(takeOver));
+          expect((await settled(b, takeOver, job, ["completed", "failed"], 20_000)).state).toBe("completed");
+          // Interrupted by its own clock before the lease ended. The last renewal was within a period
+          // (a third of the 2-second lease at most) before the freeze, so the lease ended no sooner
+          // than 1333 ms after it: never two handlers at once.
+          expect(interruptedAt).toBeGreaterThan(0);
+          expect(interruptedAt - frozenAt).toBeLessThan(1_300);
+          expect(interruptedAt).toBeLessThan(takenAt);
+          const lost = a.logs.find(line => line.message === "job lease lost");
+          expect((lost?.data as { reason?: string } | undefined)?.reason).toBe("expired");
+        } finally {
+          proxy.thaw();
+          await Promise.all([holder.close(), taker.close()]);
+          proxy.stop();
         }
       }, 30_000);
 

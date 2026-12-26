@@ -9,10 +9,20 @@ const databaseUrl = testDatabaseUrl();
 await runJobsMigrations(databaseUrl);
 const { client } = createDatabase(databaseUrl);
 
+/** The database URL, through a local port when one is given. */
+function via(port: number | undefined): string {
+  if (port === undefined) return databaseUrl;
+  const url = new URL(databaseUrl);
+  url.hostname = "127.0.0.1";
+  url.port = String(port);
+  return url.href;
+}
+
 jobsContract({
   name: "postgres",
-  make: ({ gracePeriod, lease }) =>
-    makePostgresJobs({ databaseUrl, gracePeriod, lease, pollInterval: "100 millis" }).pipe(Effect.orDie),
+  make: ({ gracePeriod, lease, through }) =>
+    makePostgresJobs({ databaseUrl: via(through), gracePeriod, lease, pollInterval: "100 millis" }).pipe(Effect.orDie),
+  upstream: { hostname: new URL(databaseUrl).hostname, port: Number(new URL(databaseUrl).port || "5432") },
   // What another host's stall check does once the lease expired: the job waits again, unlocked.
   expireLease: async (plugin, job, id) => {
     await client.unsafe(

@@ -7,7 +7,8 @@
     ".": "./src/index.ts",
     "./cache": "./src/cache.ts",
     "./jobs-contract": "./src/jobs-contract.ts",
-    "./jobs-contract-host": "./src/jobs-contract-host.ts"
+    "./jobs-contract-host": "./src/jobs-contract-host.ts",
+    "./freezable-proxy": "./src/freezable-proxy.ts"
   },
   "scripts": {
     "typecheck": "bun check"
