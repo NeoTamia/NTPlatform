@@ -5,13 +5,11 @@ import { sql } from "drizzle-orm";
 import { Duration } from "effect";
 import { CacheBackendNotInstalled, loadCacheStore } from "./cache";
 import { authMethods, loadApiEnv } from "./env";
+import { AuthBackendNotInstalled, loadBetterAuth } from "./auth/load";
 import { createHost, type Host, type HostAuth } from "./host";
 import { JobsBackendNotInstalled, loadJobsBackend } from "./jobs";
 
 const env = await loadApiEnv();
-// Imported only when chosen, before anything else can fail: a host with the admin token never
-// loads Better Auth, and one that chose it finds out at once if the package is missing.
-const betterAuth = env.auth.backend === "better-auth" ? await import("./auth/better-auth") : undefined;
 if (env.auth.backend === "token" && !env.adminToken) log("warn", "admin.disabled");
 if (!env.plugins.directory) log("warn", "plugins.directory.unset");
 const { client, db } = createDatabase(env.databaseUrl);
@@ -20,8 +18,10 @@ let host: Host | undefined;
 let closeAuth = async (): Promise<void> => {};
 
 try {
-  // Before the migrations: a backend package that does not load fails the startup at once.
+  // Before the migrations: a backend package that does not load fails the startup at once. Each
+  // one is imported only when chosen: a host with the admin token never loads Better Auth.
   const cache = await loadCacheStore(env.cache, { warn: event => log("warn", event) });
+  const betterAuth = env.auth.backend === "better-auth" ? await loadBetterAuth() : undefined;
   log("info", "migrations.started");
   await runMigrations(env.databaseUrl);
   log("info", "migrations.completed");
@@ -62,10 +62,10 @@ try {
     log("info", "server.started", { host: env.host, port: env.port })
   );
 } catch (error) {
-  // Fixed events an operator can search for: the image lacks the package of CACHE_BACKEND, or of
-  // JOBS_BACKEND.
+  // Fixed events an operator can search for: the image lacks the package of the chosen backend.
   if (error instanceof CacheBackendNotInstalled) log("error", "cache.backend.not_installed");
   if (error instanceof JobsBackendNotInstalled) log("error", "jobs.backend.not_installed");
+  if (error instanceof AuthBackendNotInstalled) log("error", "auth.backend.not_installed");
   log("error", "startup.failed", { errorType: errorType(error) });
   await host?.runtime.dispose();
   await closeAuth();

@@ -315,8 +315,12 @@ a CASL ability. Plugins never see the port, only its answer: `Http.context(reque
 | `token` (default) | The bearer of `ADMIN_TOKEN` may do anything, as nobody in particular; anyone else nothing. The dashboard sends the token in development.                                                                                                                                  |
 | `better-auth`     | [`@neotamia/ntplatform-auth-better-auth`](packages/auth-better-auth/README.md): accounts, cookie sessions, roles as CASL rules. A request with an `Authorization` header is still checked against `ADMIN_TOKEN` when set (machine clients), any other one by its session. |
 
-Better Auth is imported dynamically, only when chosen: a token host never loads it, and the API
-bundle keeps it in a chunk of its own. It needs `BETTER_AUTH_SECRET` (at least 32 characters, or
+Better Auth is imported dynamically, only when chosen: a token host never loads it. The API bundle
+leaves the package out (`--external`): the repository's workspace installs it, the API image only
+with `--build-arg AUTH_BACKENDS=token,better-auth` (the default, `token`, does not contain it), and
+the web image adds the layer only with `--build-arg AUTH_BACKEND=better-auth` (it never contains
+`better-auth` itself). An API started with `AUTH_BACKEND=better-auth` without the package stops at
+once with the event `auth.backend.not_installed`. It needs `BETTER_AUTH_SECRET` (at least 32 characters, or
 `BETTER_AUTH_SECRET_FILE`) and `BETTER_AUTH_URL`, the API's public origin (`https:` outside
 `localhost`). Sign-ins are rate limited per client address (`AUTH_RATE_LIMIT`, on in production),
 counted in the database so replicas share the counters. Production requires `AUTH_TRUSTED_PROXIES`:
@@ -347,13 +351,13 @@ methods are refused from an untrusted origin.
 A project derived from this template that keeps the admin token removes Better Auth altogether:
 
 - `apps/api`: the `@neotamia/ntplatform-auth-better-auth` dependency, `src/auth/` and
-  `src/auth-cli.ts`, the `better-auth` lines of `src/index.ts` (the `import("./auth/better-auth")`
-  and the block that opens the backend), the `auth` script, and `src/auth-cli.ts` and
-  `auth-migrations` in the `build` script;
+  `src/auth-cli.ts`, the `better-auth` lines of `src/index.ts` (the `loadBetterAuth` import and
+  call, and the block that opens the backend), the `auth` script, and `src/auth-cli.ts` and the
+  `--external` in the `build` script;
 - `apps/web`: the dependency, `authLayers` in `nuxt.config.ts`, the layer's path in `tsconfig.json`,
   and the second half of the `typecheck` script;
 - the root `auth` script, `playwright.auth.config.ts`, `apps/web/tests/e2e-auth/`, the API's
-  `e2e-*` fixtures and the `auth-migrations` line of `docker/Dockerfile`; then `bun install`.
+  `e2e-*` fixtures and the `AUTH_BACKENDS` lines of `docker/Dockerfile`; then `bun install`.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -431,16 +435,11 @@ bun add @neotamia/ntplatform-sdk 'effect@^4.2.2'
 
 An API can compose `@neotamia/ntplatform-core`, `@neotamia/ntplatform-http` and
 `@neotamia/ntplatform-database`, plus the cache backend it chose (`@neotamia/ntplatform-cache-memory`
-or `@neotamia/ntplatform-cache-redis`) and the jobs backend it chose (`@neotamia/ntplatform-jobs-postgres`
-or `@neotamia/ntplatform-jobs-bullmq`). For a Nuxt application, extend
-
-`@neotamia/ntplatform-database`, plus the cache backend it chose: `@neotamia/ntplatform-cache-memory`
-or `@neotamia/ntplatform-cache-redis`. For a Nuxt application, extend
-
-`@neotamia/ntplatform-database`, and `@neotamia/ntplatform-auth-better-auth` for accounts and
-roles (its dashboard layer is `@neotamia/ntplatform-auth-better-auth/dashboard`). For a Nuxt
-application, extend
-[`@neotamia/ntplatform-dashboard`](packages/dashboard/README.md). The host client and shared
+or `@neotamia/ntplatform-cache-redis`), the jobs backend it chose (`@neotamia/ntplatform-jobs-postgres`
+or `@neotamia/ntplatform-jobs-bullmq`) and, for accounts and roles,
+`@neotamia/ntplatform-auth-better-auth`. For a Nuxt application, extend
+[`@neotamia/ntplatform-dashboard`](packages/dashboard/README.md), preceded by the authentication
+layer `@neotamia/ntplatform-auth-better-auth/dashboard` when the API runs Better Auth. The host client and shared
 schemas are available as `@neotamia/ntplatform-api-client` and `@neotamia/ntplatform-contracts`.
 
 Install the shared peers in the host so plugins use the same runtime. The dashboard shares

@@ -15,8 +15,8 @@ import { AUTH_SCHEMA } from "./schema";
 export const AUTH_MIGRATIONS_LOCK = 734812907;
 
 /**
- * Where drizzle-kit writes the migrations. `auth-migrations`, not `migrations`: a host that bundles
- * its code (the API image) copies them next to its bundle, beside the host's own `migrations`.
+ * Where drizzle-kit writes the migrations, resolved relative to this module: a host that bundles
+ * its code keeps this package out of the bundle (`--external`), so that it finds them here.
  */
 export const AUTH_MIGRATIONS_FOLDER = fileURLToPath(new URL("../auth-migrations", import.meta.url));
 
