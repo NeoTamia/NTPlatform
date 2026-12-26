@@ -45,4 +45,5 @@ export {
   type HeldRole,
   type PluginDeclaration,
 } from "./roles";
+export { logEventOf, type LogLevel } from "./log-events";
 export { AUTH_SCHEMA } from "./schema";
