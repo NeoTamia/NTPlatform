@@ -3,7 +3,7 @@ import { errorType } from "@neotamia/ntplatform-core";
 import { log } from "@neotamia/ntplatform-http";
 import { sql } from "drizzle-orm";
 import { Duration } from "effect";
-import { loadCacheStore } from "./cache";
+import { CacheBackendNotInstalled, loadCacheStore } from "./cache";
 import { loadApiEnv } from "./env";
 import { createHost, type Host } from "./host";
 
@@ -45,6 +45,8 @@ try {
     log("info", "server.started", { host: env.host, port: env.port })
   );
 } catch (error) {
+  // A fixed event an operator can search for: the image lacks the package of CACHE_BACKEND.
+  if (error instanceof CacheBackendNotInstalled) log("error", "cache.backend.not_installed");
   log("error", "startup.failed", { errorType: errorType(error) });
   await host?.runtime.dispose();
   await client.end();

@@ -4,7 +4,7 @@ import { PluginManager } from "@neotamia/ntplatform-core";
 import { definePlugin, type Logger, type PluginDefinition } from "@neotamia/ntplatform-sdk";
 import { Cache, CacheStore } from "@neotamia/ntplatform-sdk/cache";
 import { Effect, Layer, Option, Schema } from "effect";
-import { loadCacheStore } from "@/cache";
+import { CacheBackendNotInstalled, REDIS_CACHE_PACKAGE, loadCacheStore } from "@/cache";
 import { createHost, type Host, type HostOptions } from "@/host";
 
 let host: Host | undefined;
@@ -127,6 +127,28 @@ describe("host cache", () => {
       )
     );
     expect(await loadCacheStore({ backend: "redis", url: "redis://127.0.0.1:1", keyPrefix: "staging" })).toBeDefined();
+  });
+
+  test("says which backend is not installed, and passes any other import failure on", async () => {
+    const env = { backend: "redis", url: "redis://127.0.0.1:1", keyPrefix: "ntplatform" } as const;
+    // Bun's failed import of a package that is not installed: its code, and the specifier itself.
+    // (The Docker image check sees the real one.)
+    const resolveError = { name: "ResolveMessage", code: "ERR_MODULE_NOT_FOUND", specifier: REDIS_CACHE_PACKAGE };
+    const notInstalled = await loadCacheStore(env, { importRedis: () => Promise.reject(resolveError) }).catch(
+      (error: unknown) => error
+    );
+    expect(notInstalled).toBeInstanceOf(CacheBackendNotInstalled);
+    expect(notInstalled).toMatchObject({ backend: "redis", packageName: REDIS_CACHE_PACKAGE });
+    // A real failed import of another package (what the backend itself imports): a broken
+    // install, not a missing backend.
+    await expect(
+      loadCacheStore(env, { importRedis: () => import(`${REDIS_CACHE_PACKAGE}-dependency`) })
+    ).rejects.toMatchObject({
+      code: "ERR_MODULE_NOT_FOUND",
+    });
+    await expect(
+      loadCacheStore(env, { importRedis: () => Promise.reject(new TypeError("broken")) })
+    ).rejects.toBeInstanceOf(TypeError);
   });
 
   test("loads the memory backend from the environment's choice", async () => {
