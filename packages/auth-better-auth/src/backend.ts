@@ -14,7 +14,20 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { betterAuth } from "better-auth/minimal";
 import { and, eq, sql } from "drizzle-orm";
 import { Effect, Layer } from "effect";
-import { cookiesUsable, isAllowedOrigin, requestOrigin, withProblemErrors, type OriginMatcher } from "./http";
+import {
+  CLIENT_ADDRESS_HEADER,
+  resolveClientAddress,
+  trustedProxyList,
+  type ClientAddressOptions,
+} from "./client-address";
+import {
+  cookiesUsable,
+  isAllowedOrigin,
+  problemResponse,
+  requestOrigin,
+  withProblemErrors,
+  type OriginMatcher,
+} from "./http";
 import { PLATFORM_ADMIN_ROLE, isRoleId, pluginRoleId, pluginRoleProblem, rulesOfRoles, rulesProblem } from "./roles";
 import { betterAuthTables, role, user, userRole } from "./schema";
 
@@ -53,6 +66,17 @@ export interface BetterAuthBackendOptions {
   readonly sessionExpiresIn?: number;
   /** How often using a session pushes its expiry back, in seconds. Defaults to a day. */
   readonly sessionUpdateAge?: number;
+  /**
+   * How the backend tells clients apart, for the rate limiter: see {@link ClientAddressOptions}.
+   * Behind a reverse proxy, list it in `trustedProxies`: otherwise every client counts as the proxy.
+   */
+  readonly clientAddress: ClientAddressOptions;
+  /**
+   * Limits sign-in attempts and other requests per client address and path (Better Auth's rules,
+   * such as 3 sign-ins every 10 seconds), counted in the database so that replicas share them.
+   * On by default. A request whose client address cannot be known is then refused.
+   */
+  readonly rateLimit?: boolean;
   /** Connections of the backend's pool. Defaults to 5. */
   readonly maxConnections?: number;
   /** Where Better Auth's own messages go: a level and an event, never their text (it may echo a request). */
@@ -107,6 +131,9 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
   if (sameSite === "none" && !secure) throw new Error("SameSite=None cookies need an https base URL");
   if (options.secret.length < 32) throw new Error("The Better Auth secret must be at least 32 characters");
   const log = options.log ?? (() => {});
+  const rateLimited = options.rateLimit ?? true;
+  const { clientAddress } = options;
+  const proxies = clientAddress.trustedProxies === "none" ? undefined : trustedProxyList(clientAddress.trustedProxies);
   const trusted: readonly OriginMatcher[] = [baseURL.origin, ...options.trustedOrigins];
   const { client, db } = createDatabase(options.databaseUrl, { max: options.maxConnections ?? 5 });
 
@@ -139,10 +166,14 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
       // accepts: they stay on whatever the environment.
       disableOriginCheck: false,
       disableCSRFCheck: false,
+      ipAddress: { ipAddressHeaders: [CLIENT_ADDRESS_HEADER] },
       cookiePrefix: "ntplatform",
       useSecureCookies: secure,
       defaultCookieAttributes: { httpOnly: true, sameSite, secure, path: "/" },
     },
+    // Counted per address in the database. Better Auth reads the address from a header only: the
+    // backend resolves it and sets that header itself (see `routes`).
+    rateLimit: { enabled: rateLimited, storage: "database" },
     telemetry: { enabled: false },
     logger: {
       level: "warn",
@@ -234,7 +265,19 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
     routes: [
       {
         path: `${AUTH_BASE_PATH}/*`,
-        handle: async (request, { requestId }) => withProblemErrors(await auth.handler(request), requestId),
+        handle: async (request, { requestId, socketAddress }) => {
+          const address = resolveClientAddress(request, socketAddress, clientAddress, proxies);
+          if (address === undefined && rateLimited) {
+            // Without an address every client would share one counter: one stranger's failed
+            // sign-ins would lock everybody out, or rotating headers would never be counted.
+            log("error", "auth.rate_limit.no_ip");
+            return problemResponse(503, "CLIENT_ADDRESS_UNKNOWN", requestId);
+          }
+          const headers = new Headers(request.headers);
+          headers.delete(CLIENT_ADDRESS_HEADER);
+          if (address !== undefined) headers.set(CLIENT_ADDRESS_HEADER, address);
+          return withProblemErrors(await auth.handler(new Request(request, { headers })), requestId);
+        },
       },
     ] satisfies readonly HostRoute[],
 

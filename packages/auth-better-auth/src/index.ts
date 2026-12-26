@@ -24,6 +24,13 @@ export {
   type RoleSync,
   type StoredRole,
 } from "./backend";
+export {
+  CLIENT_ADDRESS_HEADER,
+  resolveClientAddress,
+  trustedProxyList,
+  type ClientAddressOptions,
+  type TrustedProxies,
+} from "./client-address";
 export { cookiesUsable, isAllowedOrigin, requestOrigin, withProblemErrors, type OriginMatcher } from "./http";
 export { AUTH_MIGRATIONS_FOLDER, AUTH_MIGRATIONS_LOCK, migrateAuth, type AuthMigrationOptions } from "./migrations";
 export {

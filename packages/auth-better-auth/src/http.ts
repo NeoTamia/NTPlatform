@@ -69,13 +69,23 @@ export async function withProblemErrors(response: Response, requestId: string | 
           : "HTTP_ERROR";
   const headers = new Headers(response.headers);
   for (const name of ["content-length", "content-encoding", "transfer-encoding"]) headers.delete(name);
+  return problemResponse(response.status, code, requestId, headers);
+}
+
+/** A problem document with a stable code, its slug as `type` and one title per code. */
+export function problemResponse(
+  status: number,
+  code: string,
+  requestId: string | undefined,
+  headers: Headers = new Headers()
+): Response {
   headers.set("content-type", "application/problem+json");
   const problem = {
     type: code.toLowerCase().replaceAll("_", "-"),
     code,
     title: code === "INTERNAL_ERROR" ? "Internal server error" : titleOf(code),
-    status: response.status,
+    status,
     requestId,
   };
-  return new Response(JSON.stringify(problem), { status: response.status, statusText: response.statusText, headers });
+  return new Response(JSON.stringify(problem), { status, headers });
 }

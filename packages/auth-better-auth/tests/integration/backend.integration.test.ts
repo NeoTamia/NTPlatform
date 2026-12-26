@@ -102,8 +102,11 @@ beforeAll(async () => {
   await sql`drop schema if exists ntplatform_auth cascade`;
   await sql`drop table if exists ntplatform_migrations.ntplatform_auth`;
   await migrateAuth(databaseUrl);
-  backend = createBetterAuthBackend({ databaseUrl, secret, baseURL: api, trustedOrigins: [dashboard] });
+  // Sign-ins follow each other quickly here: rate limiting has its own tests.
+  const common = { clientAddress: { trustedProxies: "none" }, rateLimit: false } as const;
+  backend = createBetterAuthBackend({ ...common, databaseUrl, secret, baseURL: api, trustedOrigins: [dashboard] });
   signUpBackend = createBetterAuthBackend({
+    ...common,
     databaseUrl,
     secret,
     baseURL: api,
