@@ -1,0 +1,14 @@
+/**
+ * PostgreSQL backend of the NTPlatform jobs port (`@neotamia/ntplatform-sdk/jobs`): no Redis.
+ *
+ * ```ts
+ * await runJobsMigrations(databaseUrl);
+ * const backend = yield* makePostgresJobs({ databaseUrl });
+ * // Give `backend.jobs` to plugins as the `Jobs` service, and call `backend.halt` when stopping.
+ * ```
+ *
+ * @module
+ */
+export { makePostgresJobs, type PostgresJobsOptions } from "./backend";
+export { JOBS_MIGRATIONS_LOCK, runJobsMigrations, type JobsMigrationOptions } from "./migrations";
+export { JOBS_SCHEMA } from "./schema";
