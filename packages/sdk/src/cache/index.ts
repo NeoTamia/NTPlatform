@@ -16,6 +16,7 @@ export {
   MAX_CACHE_KEY_LENGTH,
   MAX_CACHE_TAG_LENGTH,
   MAX_CACHE_TAGS,
+  MAX_CACHE_VALUE_BYTES,
   makeCache,
   type CacheSchema,
   type CacheSetOptions,

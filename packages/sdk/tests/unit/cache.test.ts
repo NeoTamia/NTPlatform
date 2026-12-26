@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Effect, Option, Schema } from "effect";
 import { Plugin } from "@/index";
-import { CacheUnavailable, MAX_CACHE_TAGS, makeCache, type CacheStoreShape } from "@/cache";
+import { CacheUnavailable, MAX_CACHE_TAGS, MAX_CACHE_VALUE_BYTES, makeCache, type CacheStoreShape } from "@/cache";
 
 /** A store that records what the service asks of it and holds nothing. */
 function recordingStore() {
@@ -62,6 +62,19 @@ describe("cache service", () => {
       argument: "ttl",
     });
     expect(calls).toEqual([]);
+  });
+
+  test("refuses a value larger than MAX_CACHE_VALUE_BYTES of JSON, counted in UTF-8 bytes", async () => {
+    const { calls, store } = recordingStore();
+    const cache = makeCache(store);
+    // Mostly 3-byte characters, padded so that its JSON (2 quotes added) is exactly the limit.
+    const euros = "€".repeat(Math.floor((MAX_CACHE_VALUE_BYTES - 2) / 3));
+    const exact = euros + "a".repeat(MAX_CACHE_VALUE_BYTES - 2 - Buffer.byteLength(euros));
+    await asPlugin(cache.set("fits", Schema.String, exact));
+    expect(await asPlugin(Effect.flip(cache.set("big", Schema.String, `${exact}a`)))).toMatchObject({
+      argument: "value",
+    });
+    expect(calls.map(([operation, , key]) => `${operation} ${key}`)).toEqual(["set fits"]);
   });
 
   test("passes a backend failure on", async () => {

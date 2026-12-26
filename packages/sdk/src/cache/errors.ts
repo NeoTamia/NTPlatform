@@ -17,9 +17,9 @@ export class CacheUnavailable extends Data.TaggedError("CacheUnavailable")<{
   }
 }
 
-/** A key, prefix, tag or TTL the cache refuses. The calling code is wrong, not the backend. */
+/** A key, prefix, tag, TTL or value the cache refuses. The calling code is wrong, not the backend. */
 export class InvalidCacheArgument extends Data.TaggedError("InvalidCacheArgument")<{
-  readonly argument: "key" | "prefix" | "tag" | "ttl";
+  readonly argument: "key" | "prefix" | "tag" | "ttl" | "value";
   readonly reason: string;
 }> {
   override get message(): string {

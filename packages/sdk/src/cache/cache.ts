@@ -15,6 +15,8 @@ export const MAX_CACHE_KEY_LENGTH = 1024;
 export const MAX_CACHE_TAG_LENGTH = 256;
 /** Most tags one entry carries. */
 export const MAX_CACHE_TAGS = 32;
+/** Largest encoded value, in UTF-8 bytes of its JSON: 1 MiB. A cache holds many small values. */
+export const MAX_CACHE_VALUE_BYTES = 1024 * 1024;
 
 /**
  * A schema whose values can be cached: it needs no services, and `Schema.toCodecJson` derives its
@@ -143,6 +145,10 @@ export function makeCache(store: CacheStoreShape): CacheShape {
         const encoded = yield* Schema.encodeEffect(codecOf(schema))(value).pipe(
           Effect.mapError(cause => new CacheValueInvalid({ cause }))
         );
+        // A UTF-16 unit takes at most 3 bytes: only a long string needs counting.
+        if (encoded.length * 3 > MAX_CACHE_VALUE_BYTES && Buffer.byteLength(encoded) > MAX_CACHE_VALUE_BYTES) {
+          return yield* invalid("value", `must encode to at most ${MAX_CACHE_VALUE_BYTES} bytes of JSON`);
+        }
         const { id } = yield* Plugin;
         yield* store.set(id, key, encoded, ttl === undefined ? { tags } : { ttlMillis: ttl, tags });
       }),
