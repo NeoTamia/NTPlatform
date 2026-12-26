@@ -236,17 +236,22 @@ export function makeRedisCacheStore(
         }),
       deleteTag: (namespace, tag) =>
         within(namespace, keys => {
-          // One script per batch: a large tag never holds the server, or one timeout.
-          const batch = (removed: number): Effect.Effect<number, CacheUnavailable> =>
+          // One script per batch: a large tag never holds the server, or one timeout. As many
+          // batches as the index held when the call started, and one more: writers that keep
+          // tagging entries meanwhile cannot hold the call forever. Entries they tag after it
+          // started may survive it.
+          const batch = (removed: number, left: number): Effect.Effect<number, CacheUnavailable> =>
             Effect.gen(function* () {
               const reply = yield* command("invalidateTag", () =>
                 evaluate(scripts.deleteTag, [keys.tags + tag], [tag, keys.tags, tagBatchSize])
               );
               const [deleted, handled] = Array.isArray(reply) ? reply.map(count) : [0, 0];
               const total = removed + (deleted ?? 0);
-              return (handled ?? 0) < tagBatchSize ? total : yield* batch(total);
+              return (handled ?? 0) < tagBatchSize || left <= 1 ? total : yield* batch(total, left - 1);
             });
-          return batch(0);
+          return command("invalidateTag", () => client.send("ZCARD", [keys.tags + tag])).pipe(
+            Effect.flatMap(members => batch(0, Math.floor(count(members) / tagBatchSize) + 1))
+          );
         }),
     };
     return store;

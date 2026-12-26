@@ -145,6 +145,43 @@ describe("redis cache store", () => {
     }
   });
 
+  test("bounds the batches of invalidateTag while writers keep tagging", { timeout: 10_000 }, async () => {
+    const index = `${keyPrefix}:busy:z:t`;
+    const writer = new RedisClient(url);
+    const writes = { stop: false, rounds: 0 };
+    // 50 members a command on its own connection, against one a batch: without its bound, the
+    // invalidation would never catch up, and never return.
+    const writing = (async () => {
+      while (!writes.stop) {
+        const members = Array.from({ length: 50 }, (_, member) => [
+          "+inf",
+          `${keyPrefix}:busy:v:${writes.rounds}-${member}`,
+        ]);
+        // oxlint-disable-next-line no-await-in-loop -- one burst after the other, until told to stop.
+        await writer.send("ZADD", [index, ...members.flat()]);
+        writes.rounds++;
+      }
+    })();
+    try {
+      await Bun.sleep(5);
+      const removed = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const cache = makeCache(yield* makeRedisCacheStore({ url, keyPrefix, tagBatchSize: 1 }));
+            return yield* asPlugin("busy", cache.invalidateTag("t"));
+          })
+        )
+      );
+      // Members without an entry are dropped, not counted.
+      expect(removed).toBe(0);
+      expect(Number(await admin.send("ZCARD", [index]))).toBeGreaterThan(0);
+    } finally {
+      writes.stop = true;
+      await writing;
+      writer.close();
+    }
+  });
+
   test("invalidates a tag in batches", async () => {
     await Effect.runPromise(
       Effect.scoped(
