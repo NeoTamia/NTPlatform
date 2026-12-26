@@ -1154,6 +1154,19 @@ describe("authorization declarations", () => {
     expect((await run(m => m.contestedSubjects)).size).toBe(0);
   });
 
+  test("reports every change of the registry, a refused registration included", async () => {
+    let changes = 0;
+    const manager = await Effect.runPromise(
+      makePluginManager({ logger: () => silent, onRegistryChange: () => void changes++ })
+    );
+    await Effect.runPromise(manager.register(definePlugin({ id: "notes", name: "Notes", subjects: ["Note"] })));
+    await Effect.runPromise(
+      Effect.flip(manager.register(definePlugin({ id: "thief", name: "Thief", subjects: ["Note"] })))
+    );
+    await Effect.runPromise(manager.unregister("notes"));
+    expect(changes).toBe(3);
+  });
+
   test("a subject two plugins claim with no record is contested", async () => {
     const { run } = await managerWith([definePlugin({ id: "notes", name: "Notes", subjects: ["Note"] })]);
     await run(manager =>

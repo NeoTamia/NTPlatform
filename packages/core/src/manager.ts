@@ -210,6 +210,12 @@ export interface PluginManagerOptions<HostServices = never> {
    */
   readonly subjectOwner?: (subject: string) => string | undefined;
   /**
+   * Called after each `register`, `replace` and `unregister`, whether it succeeded or not (a
+   * refused plugin may have contested a subject): what plugins declare may have changed. The host
+   * stores the plugins' roles again then, instead of waiting for its next periodic sync.
+   */
+  readonly onRegistryChange?: () => void;
+  /**
    * Logger of each plugin. Defaults to JSON lines on the console, where an `Error` among the
    * fields, tagged or not, is written as `{ errorType }` (see `withoutErrors`), and the host's
    * fields (`time`, `level`, `plugin`, `message`) win over the plugin's. A host that gives its own
@@ -456,6 +462,8 @@ export const makePluginManager = <HostServices = never>(
       ...(options.references ?? [])
     )(yield* Effect.context<never>());
     const entries = new Map<string, Entry>();
+    /** Tells the host that what plugins declare may have changed (see `onRegistryChange`). */
+    const registryChanged = Effect.sync(() => options.onRegistryChange?.());
     /** Subjects a second plugin claimed while no record named an owner (see `contestedSubjects`). */
     const contested = new Set<string>();
     const cleanups = new Set<Cleanup>();
@@ -1109,7 +1117,7 @@ export const makePluginManager = <HostServices = never>(
             entries.set(definition.id, entry);
             return toStatus(entry);
           })
-        ),
+        ).pipe(Effect.ensuring(registryChanged)),
       replace: (id, definition) =>
         serialized(() =>
           Effect.gen(function* () {
@@ -1198,7 +1206,7 @@ export const makePluginManager = <HostServices = never>(
             yield* startWaiting(op);
             return toStatus(entry);
           })
-        ),
+        ).pipe(Effect.ensuring(registryChanged)),
       unregister: id =>
         serialized(() =>
           Effect.gen(function* () {
@@ -1206,7 +1214,7 @@ export const makePluginManager = <HostServices = never>(
             yield* disableEntry(entry, { explicit: true });
             entries.delete(id);
           })
-        ),
+        ).pipe(Effect.ensuring(registryChanged)),
       enable: (id, { unlessDisabled = false } = {}) =>
         serialized(op =>
           Effect.gen(function* () {

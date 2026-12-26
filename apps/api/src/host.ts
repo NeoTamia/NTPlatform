@@ -29,7 +29,7 @@ import { Cache, CacheStore, makeCache } from "@neotamia/ntplatform-sdk/cache";
 import { PluginDatabase, type PluginDatabaseShape } from "@neotamia/ntplatform-sdk/database";
 import { Http } from "@neotamia/ntplatform-sdk/http";
 import { Jobs, type JobsBackend } from "@neotamia/ntplatform-sdk/jobs";
-import { Context, Duration, Effect, Exit, Layer, ManagedRuntime, Option, Schedule, Scope } from "effect";
+import { Context, Duration, Effect, Exit, Layer, ManagedRuntime, Option, Scope } from "effect";
 
 /** Where plugin packages are discovered at boot (see `PluginLoaderOptions`), and whether to watch. */
 export interface HostDiscovery extends PluginLoaderOptions {
@@ -162,6 +162,13 @@ export async function createHost(options: HostOptions) {
   const services = jobs ? Context.add(withDatabase, Jobs, jobs.jobs) : withDatabase;
   // The backend is provided below the manager: it is built first and released last, once every
   // plugin stopped. A backend that cannot start (Redis unreachable) fails the host's startup.
+  // The plugin manager reports each change of its registry; the role sync below waits for it.
+  let registryPending = false;
+  let wakeRegistry: (() => void) | undefined;
+  const registryChanged = () => {
+    registryPending = true;
+    wakeRegistry?.();
+  };
   const managerLayer = Layer.unwrap(
     Effect.map(Effect.serviceOption(CacheStore), store =>
       PluginManager.layer({
@@ -170,6 +177,7 @@ export async function createHost(options: HostOptions) {
           onSome: backend => Context.add(services, Cache, makeCache(backend)),
         }),
         ...(options.auth?.subjectOwner ? { subjectOwner: options.auth.subjectOwner } : {}),
+        onRegistryChange: registryChanged,
         ...timeouts,
       })
     )
@@ -228,7 +236,19 @@ export async function createHost(options: HostOptions) {
             );
           });
           yield* sync;
-          yield* Effect.forkIn(Effect.repeat(sync, Schedule.spaced(options.retryInterval ?? "30 seconds")), background);
+          // Again on every change of the plugin registry (an install, an upgrade, an uninstall),
+          // and periodically as a safety net.
+          const interval = Duration.fromInputUnsafe(options.retryInterval ?? "30 seconds");
+          const changed = Effect.callback<void>(resume => {
+            if (registryPending) return resume(Effect.void);
+            wakeRegistry = () => resume(Effect.void);
+            return Effect.sync(() => void (wakeRegistry = undefined));
+          });
+          const nextSync = Effect.race(Effect.sleep(interval), changed).pipe(
+            Effect.andThen(Effect.sync(() => void ((registryPending = false), (wakeRegistry = undefined)))),
+            Effect.andThen(sync)
+          );
+          yield* Effect.forkIn(Effect.forever(nextSync), background);
         }
       })
     )

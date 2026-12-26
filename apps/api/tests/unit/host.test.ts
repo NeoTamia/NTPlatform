@@ -483,7 +483,8 @@ describe("authentication backend", () => {
     const request = await start({
       discovery: { allow: {}, logger: silent },
       plugins: [definePlugin({ id: "drafts", name: "Drafts", subjects: ["Draft"] })],
-      retryInterval: "50 millis",
+      // Far away: only the registry change can trigger the sync in time.
+      retryInterval: "1 hour",
       auth: {
         abilities: RequestAbilities.bearerToken(adminToken),
         syncPluginRoles: async (_declarations, contested) => void synced.push(contested),
@@ -497,6 +498,22 @@ describe("authentication backend", () => {
     expect((await request("/api/v1/plugins", { headers: admin })).status).toBe(200);
     await eventually(async () => synced.some(set => set.has("Draft")));
     expect(synced.map(set => Array.from(set))).toEqual([[], ["Draft"]]);
+  });
+
+  test("stores the roles of a plugin registered while the host runs, at once", async () => {
+    const synced: string[][] = [];
+    await start({
+      discovery: { allow: {}, logger: silent },
+      retryInterval: "1 hour",
+      auth: {
+        abilities: RequestAbilities.bearerToken(adminToken),
+        syncPluginRoles: async declarations => void synced.push(Array.from(declarations.keys())),
+      },
+    });
+    await host?.runtime.runPromise(PluginManager.use(manager => manager.register(readers)));
+    await eventually(async () => synced.some(ids => ids.includes("readers")));
+    await host?.runtime.runPromise(PluginManager.use(manager => manager.unregister("readers")));
+    await eventually(async () => synced.at(-1)?.length === 0);
   });
 
   test("a failed role sync is logged, and the host serves anyway", async () => {
