@@ -872,6 +872,8 @@ setInterval(() => writeFileSync(new URL("../cache.js", import.meta.url), "export
     expect(said("plugin upgraded")).toBe(0);
     await writeFile(part, `export const part = "fixed";`);
     await eventually(async () => (await state("logged")) === "enabled");
+    // The plugin is enabled before the loader logs the upgrade, under its lock: wait for the lock.
+    await run(loader => loader.discover);
     expect(said("plugin upgraded")).toBe(1);
   });
 
