@@ -12,7 +12,7 @@ paths=$(jq -er '.packages | keys[] | select(startswith("packages/"))' release-pl
 # Hosts and plugins must share these runtimes. Only widen the pins in the staging
 # workspace. For release candidates, stop before the untested stable release.
 peers=$(jq -ce '.workspaces.catalog |
-  {effect, "@casl/ability", "@casl/vue", "drizzle-orm", elysia, vue, "vue-router", nuxt} |
+  {effect, "@casl/ability", "@casl/vue", "drizzle-orm", elysia, vue, "vue-router", nuxt, "@nuxt/ui", tailwindcss} |
   map_values(if contains("-") then ">=\(.) <\(split("-")[0])" else "^\(.)" end)
 ' package.json)
 

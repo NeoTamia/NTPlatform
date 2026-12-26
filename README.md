@@ -223,8 +223,9 @@ An API can compose `@neotamia/ntplatform-core`, `@neotamia/ntplatform-http` and
 schemas are available as `@neotamia/ntplatform-api-client` and `@neotamia/ntplatform-contracts`.
 
 Install the shared peers in the host so plugins use the same runtime. The dashboard shares
-Nuxt, Vue, Vue Router, Effect, `@casl/ability` and `@casl/vue` with its host. Check each
-package's `peerDependencies` for compatible versions, especially for Elysia and Drizzle RCs.
+Nuxt, `@nuxt/ui`, `tailwindcss`, Vue, Vue Router, Effect, `@casl/ability` and `@casl/vue` with
+its host. Check each package's `peerDependencies` for compatible versions, especially for
+Elysia and Drizzle RCs.
 
 The packages ship TypeScript sources for Bun and Nuxt. Your project's `tsconfig` applies
 to imported sources, so stricter options such as `exactOptionalPropertyTypes` can surface
