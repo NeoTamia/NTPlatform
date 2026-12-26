@@ -85,6 +85,25 @@ describe("cache service", () => {
     expect(calls).toEqual([["delete", "notes", "k", { ifValue: '"written by an older version"' }]]);
   });
 
+  test("refuses tags that are not an array, and keys, prefixes or tags with a lone surrogate", async () => {
+    const { calls, store } = recordingStore();
+    const cache = makeCache(store);
+    const tags: unknown = "users";
+    const refusal = <A, E>(effect: Effect.Effect<A, E, Plugin>) => asPlugin(Effect.flip(effect));
+    expect(await refusal(cache.set("k", Schema.String, "v", { tags: tags as string[] }))).toMatchObject({
+      argument: "tag",
+      reason: "tags must be an array",
+    });
+    const lone = "user:\uD800";
+    expect(await refusal(cache.get(lone, Schema.String))).toMatchObject({ argument: "key" });
+    expect(await refusal(cache.invalidatePrefix(lone))).toMatchObject({ argument: "prefix" });
+    expect(await refusal(cache.set("k", Schema.String, "v", { tags: [lone] }))).toMatchObject({ argument: "tag" });
+    expect(await refusal(cache.invalidateTag(lone))).toMatchObject({ argument: "tag" });
+    // Astral characters are well formed: a surrogate pair is one character.
+    await asPlugin(cache.set("user:😀", Schema.String, "v", { tags: ["😀"] }));
+    expect(calls.map(([operation]) => operation)).toEqual(["set"]);
+  });
+
   test("passes a backend failure on", async () => {
     const { store } = recordingStore();
     const failing = { ...store, get: () => Effect.fail(new CacheUnavailable({ operation: "get" })) };

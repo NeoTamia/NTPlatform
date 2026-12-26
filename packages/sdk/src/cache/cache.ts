@@ -94,12 +94,15 @@ function checkKey(argument: "key" | "prefix", key: string): Effect.Effect<void, 
   if (typeof key !== "string") return invalid(argument, "must be a string");
   if (argument === "key" && key.length === 0) return invalid(argument, "must not be empty");
   if (key.length > MAX_CACHE_KEY_LENGTH) return invalid(argument, `must be at most ${MAX_CACHE_KEY_LENGTH} characters`);
+  // A lone surrogate has no UTF-8 form: backends would store a replacement character instead.
+  if (!key.isWellFormed()) return invalid(argument, "must be well-formed Unicode");
   return Effect.void;
 }
 
 function checkTag(tag: string): Effect.Effect<void, InvalidCacheArgument> {
   if (typeof tag !== "string" || tag.length === 0) return invalid("tag", "must be a non-empty string");
   if (tag.length > MAX_CACHE_TAG_LENGTH) return invalid("tag", `must be at most ${MAX_CACHE_TAG_LENGTH} characters`);
+  if (!tag.isWellFormed()) return invalid("tag", "must be well-formed Unicode");
   return Effect.void;
 }
 
@@ -145,6 +148,9 @@ export function makeCache(store: CacheStoreShape): CacheShape {
     set: (key, schema, value, options = {}) =>
       Effect.gen(function* () {
         yield* checkKey("key", key);
+        // Untyped code may pass a string: spread, `"users"` would be the tags u, s, e and r.
+        if (options.tags !== undefined && !Array.isArray(options.tags))
+          return yield* invalid("tag", "tags must be an array");
         const tags = [...new Set(options.tags ?? [])];
         if (tags.length > MAX_CACHE_TAGS) return yield* invalid("tag", `at most ${MAX_CACHE_TAGS} tags per entry`);
         yield* Effect.forEach(tags, checkTag, { discard: true });
