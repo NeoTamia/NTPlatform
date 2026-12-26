@@ -8,6 +8,8 @@ export interface LogFields {
   host?: string;
   port?: number;
   plugin?: string;
+  /** The jobs backend the host chose. */
+  backend?: "none" | "postgres" | "bullmq";
   errorType?: string;
 }
 

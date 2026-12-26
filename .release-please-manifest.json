@@ -7,5 +7,7 @@
   "packages/dashboard": "0.0.0",
   "packages/database": "0.0.0",
   "packages/http": "0.0.0",
+  "packages/jobs-bullmq": "0.0.0",
+  "packages/jobs-postgres": "0.0.0",
   "packages/sdk": "0.0.0"
 }

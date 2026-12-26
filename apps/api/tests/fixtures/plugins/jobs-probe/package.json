@@ -1,0 +1,10 @@
+{
+  "name": "jobs-probe",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "ntplatform": {
+    "id": "jobs-probe",
+    "plugin": "./plugin.ts"
+  }
+}

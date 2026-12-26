@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "bun build src/index.ts --outdir dist --target bun && mkdir -p migrations && cp -R ../../packages/database/migrations/. migrations/",
+    "build": "bun build src/index.ts --outdir dist --target bun --external @neotamia/ntplatform-jobs-postgres --external @neotamia/ntplatform-jobs-bullmq && mkdir -p migrations && cp -R ../../packages/database/migrations/. migrations/",
     "dev": "nook-run -- bun --watch src/index.ts",
     "start": "bun dist/index.js",
     "test:coverage": "bun test --coverage tests/unit tests/integration",
@@ -17,6 +17,8 @@
     "@neotamia/ntplatform-core": "workspace:*",
     "@neotamia/ntplatform-database": "workspace:*",
     "@neotamia/ntplatform-http": "workspace:*",
+    "@neotamia/ntplatform-jobs-bullmq": "workspace:*",
+    "@neotamia/ntplatform-jobs-postgres": "workspace:*",
     "@neotamia/ntplatform-sdk": "workspace:*",
     "drizzle-orm": "catalog:",
     "effect": "catalog:",

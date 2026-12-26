@@ -11,6 +11,8 @@ COPY packages/dashboard/package.json ./packages/dashboard/
 COPY packages/contracts/package.json ./packages/contracts/
 COPY packages/database/package.json ./packages/database/
 COPY packages/http/package.json ./packages/http/
+COPY packages/jobs-bullmq/package.json ./packages/jobs-bullmq/
+COPY packages/jobs-postgres/package.json ./packages/jobs-postgres/
 COPY packages/sdk/package.json ./packages/sdk/
 COPY packages/test-utils/package.json ./packages/test-utils/
 COPY plugins/example/package.json ./plugins/example/
@@ -30,12 +32,18 @@ FROM workspace AS api-build
 RUN bun --filter @neotamia/ntplatform-api build
 
 # The plugins the image ships, with their production dependencies only. The bundled API does not
-# contain them: the loader imports them from PLUGINS_DIR at runtime. What only type checking reads
+# contain them: the loader imports them from PLUGINS_DIR at runtime. Nor does it contain the jobs
+# backends: it imports the one JOBS_BACKEND chooses, from node_modules, where the links below put
+# them (each one finds its migrations next to its own code). What only type checking reads
 # goes: declaration files, source maps, Effect's TypeScript sources, and TypeScript itself (a peer
 # of Elysia that nothing imports at runtime).
 FROM workspace AS api-plugins
 RUN rm -rf node_modules apps/*/node_modules packages/*/node_modules plugins/*/node_modules \
     && bun install --frozen-lockfile --ignore-scripts --production --filter './plugins/*' \
+        --filter @neotamia/ntplatform-jobs-postgres --filter @neotamia/ntplatform-jobs-bullmq \
+    && mkdir -p node_modules/@neotamia \
+    && ln -s ../../packages/jobs-postgres node_modules/@neotamia/ntplatform-jobs-postgres \
+    && ln -s ../../packages/jobs-bullmq node_modules/@neotamia/ntplatform-jobs-bullmq \
     && cd node_modules/.bun \
     && rm -rf typescript@* @typescript+* bun-types@* @types+* effect@*/node_modules/effect/src \
     && find . -type f \( -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' -o -name '*.map' \) -delete
@@ -43,10 +51,15 @@ RUN rm -rf node_modules apps/*/node_modules packages/*/node_modules plugins/*/no
 FROM runtime AS api
 COPY --from=api-build --chown=bun:bun /app/apps/api/dist ./dist
 COPY --from=api-build --chown=bun:bun /app/packages/database/migrations ./migrations
-# The workspace packages the plugins link to (the SDK) and the store their links point to. Owned by
-# root: the API reads the plugins' code and never writes it.
+# The workspace packages the plugins and the jobs backends link to, and the store their links point
+# to. Owned by root: the API reads this code and never writes it.
 COPY --from=api-plugins /app/node_modules ./node_modules
 COPY --from=api-plugins /app/packages/sdk ./packages/sdk
+COPY --from=api-plugins /app/packages/core ./packages/core
+COPY --from=api-plugins /app/packages/contracts ./packages/contracts
+COPY --from=api-plugins /app/packages/database ./packages/database
+COPY --from=api-plugins /app/packages/jobs-postgres ./packages/jobs-postgres
+COPY --from=api-plugins /app/packages/jobs-bullmq ./packages/jobs-bullmq
 COPY --from=api-plugins /app/plugins ./plugins
 # The image trusts the plugins it ships by id: a directory mounted over /app/plugins is not trusted
 # as a whole, only the ids listed (see deploy/README.md). List the ids of your own plugins here.

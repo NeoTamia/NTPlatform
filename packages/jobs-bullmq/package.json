@@ -1,0 +1,41 @@
+{
+  "name": "@neotamia/ntplatform-jobs-bullmq",
+  "version": "0.0.0",
+  "description": "BullMQ and Redis backend of the NTPlatform jobs port, on Bun's built-in Redis client.",
+  "license": "GPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/NeoTamia/NTPlatform.git",
+    "directory": "packages/jobs-bullmq"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "src"
+  ],
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test:coverage": "bun test --coverage tests/integration",
+    "test:integration": "bun test tests/integration",
+    "typecheck": "bun check"
+  },
+  "dependencies": {
+    "@neotamia/ntplatform-core": "workspace:*",
+    "@neotamia/ntplatform-sdk": "workspace:*",
+    "bullmq": "catalog:"
+  },
+  "peerDependencies": {
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@neotamia/ntplatform-config": "workspace:*",
+    "@neotamia/ntplatform-test-utils": "workspace:*",
+    "@types/bun": "catalog:",
+    "effect": "catalog:",
+    "typescript": "catalog:"
+  }
+}

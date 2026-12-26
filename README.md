@@ -148,6 +148,57 @@ A plugin's response stream that fails (an SSE whose upstream broke) cuts the cli
 as any failed stream does; the host logs `plugin stream failed` with the request id and `errorType`
 under the plugin's logger, and the runtime writes nothing of its own.
 
+#### Background jobs
+
+A plugin that lists `Jobs` in `requires` declares its jobs with `defineJob` from
+`@neotamia/ntplatform-sdk/jobs` (payload and result schemas, attempts, exponential or fixed backoff,
+timeout, concurrency per host, rate limit per queue), opens its client with `connectJobs` and
+starts their workers with `work`. It enqueues jobs now, later (`delay`) or once per idempotency
+`key`, flows (a parent that runs once its children are done and reads their results with
+`context.children`) and cron schedules. A plugin only sees its own queues. Disabling the plugin, or
+stopping the host, stops its workers: a running job gets a grace period (5 seconds), is
+interrupted and goes back to its queue without counting as an attempt, and runs again after the
+restart. Delivery is at least once, so handlers must be idempotent. As for `enable`, a handler's
+failure is stored and logged by its type only.
+
+```ts
+const enrich = defineJob({
+  name: "enrich",
+  payload: Schema.Struct({ placeId: Schema.String }),
+  result: Schema.Struct({ rating: Schema.Number }),
+  rateLimit: { limit: 10, interval: "1 second" },
+  handler: ({ placeId }) => places.details(placeId),
+});
+const score = defineJob({
+  name: "score",
+  payload: Schema.Struct({ area: Schema.String }),
+  handler: (_, context) => context.children(enrich).pipe(Effect.flatMap(saveScores)),
+});
+
+// In `enable`:
+const jobs = yield * connectJobs;
+yield * jobs.work(enrich, score);
+yield * jobs.enqueue(score, { area }, { key: area, children: ids.map(placeId => child(enrich, { placeId })) });
+yield * jobs.schedule(score, { name: "nightly", cron: "0 3 * * *", payload: { area } });
+```
+
+The API reads:
+
+| Variable            | Default                     | Meaning                                                                                                    |
+| ------------------- | --------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `JOBS_BACKEND`      | `postgres`                  | `postgres` (on `DATABASE_URL`), `bullmq` (on `REDIS_URL`) or `none` (no `Jobs` service: such plugins wait) |
+| `REDIS_URL`         | none, required for `bullmq` | `redis://` or `rediss://` URL; `REDIS_URL_FILE` reads it from a file                                       |
+| `JOBS_REDIS_PREFIX` | `ntplatform`                | First part of every BullMQ key (`<prefix>:<plugin id>:<job>`): one per host group sharing a Redis          |
+
+`postgres` is the default because the API needs PostgreSQL anyway: plugins get their jobs without
+another service. The API imports the chosen backend only, with a dynamic import: under `postgres`
+or `none`, nothing of BullMQ is loaded. A host of your own installs only the backend it uses:
+`@neotamia/ntplatform-jobs-postgres` keeps its tables in the `ntplatform_jobs` schema, migrated
+under an advisory lock with `runJobsMigrations` before the host serves traffic;
+`@neotamia/ntplatform-jobs-bullmq` runs BullMQ on Bun's built-in Redis client, so neither
+`ioredis` nor another Redis driver is installed. The playground API depends on both to let
+`JOBS_BACKEND` choose.
+
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 ### Uses
@@ -176,8 +227,9 @@ packages/contracts  framework-independent Effect schemas of the admin API
 packages/api-client typed Eden client of the host routes (health, readiness, admin API)
 packages/dashboard  Nuxt layer: dashboard shell, plugin admin pages, plugin layer discovery
 packages/database   Drizzle schema, migrations and repositories
+packages/jobs-*     backends of the SDK's `/jobs` port: `jobs-postgres` (no Redis), `jobs-bullmq`
 packages/config     shared TypeScript configuration
-packages/test-utils reusable test helpers
+packages/test-utils reusable test helpers, and the contract suite every jobs backend passes
 plugins/example     example plugin: a small hexagonal domain, v1 routes and a periodic task
 ```
 
@@ -218,7 +270,8 @@ bun add @neotamia/ntplatform-sdk 'effect@^4.2.2'
 ```
 
 An API can compose `@neotamia/ntplatform-core`, `@neotamia/ntplatform-http` and
-`@neotamia/ntplatform-database`. For a Nuxt application, extend
+`@neotamia/ntplatform-database`, plus one jobs backend: `@neotamia/ntplatform-jobs-postgres` or
+`@neotamia/ntplatform-jobs-bullmq`. For a Nuxt application, extend
 [`@neotamia/ntplatform-dashboard`](packages/dashboard/README.md). The host client and shared
 schemas are available as `@neotamia/ntplatform-api-client` and `@neotamia/ntplatform-contracts`.
 
@@ -308,7 +361,7 @@ Stop it without deleting PostgreSQL data with `docker compose down`. Running
 
 ```sh
 bun run check             # format, lint, types, unit tests and builds (also: bun check)
-bun run test:integration  # requires the test PostgreSQL database
+bun run test:integration  # requires the test PostgreSQL database and TEST_REDIS_URL
 bun run test:e2e          # dashboard browser journeys (the admin API is mocked)
 ```
 

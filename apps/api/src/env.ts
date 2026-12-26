@@ -13,6 +13,15 @@ export interface PluginsEnv {
   retrySeconds: number;
 }
 
+/** Backend of the jobs port, as `JOBS_BACKEND` names it. */
+export type JobsEnv =
+  /** No `Jobs` service: a plugin that requires it waits. */
+  | { readonly backend: "none" }
+  /** On `DATABASE_URL`, in the `ntplatform_jobs` schema. */
+  | { readonly backend: "postgres" }
+  /** On BullMQ: `REDIS_URL`, the keys under `JOBS_REDIS_PREFIX`. */
+  | { readonly backend: "bullmq"; readonly redisUrl: string; readonly prefix: string };
+
 export interface ApiEnv {
   host: string;
   port: number;
@@ -21,6 +30,7 @@ export interface ApiEnv {
   /** Bearer token that grants every permission. Without it, the admin API denies every request. */
   adminToken: string | undefined;
   plugins: PluginsEnv;
+  jobs: JobsEnv;
 }
 
 // A leading `*.` allows any subdomain depth, for example worktree-isolated
@@ -87,6 +97,26 @@ function loadPluginsEnv(): PluginsEnv {
   };
 }
 
+/**
+ * `postgres` by default: the API needs PostgreSQL anyway, so plugins get their jobs without another
+ * service, and nothing of BullMQ is loaded. `bullmq` needs `REDIS_URL` (or `REDIS_URL_FILE`).
+ */
+async function loadJobsEnv(): Promise<JobsEnv> {
+  const backend = process.env.JOBS_BACKEND?.trim() || "postgres";
+  if (backend === "none" || backend === "postgres") return { backend };
+  if (backend !== "bullmq") throw new Error("JOBS_BACKEND must be none, postgres or bullmq");
+  const redisUrl = await readSecret("REDIS_URL");
+  if (!redisUrl) throw new Error("JOBS_BACKEND=bullmq requires REDIS_URL or REDIS_URL_FILE");
+  const parsed = URL.parse(redisUrl);
+  if (!parsed || !["redis:", "rediss:"].includes(parsed.protocol) || !parsed.hostname) {
+    throw new Error("REDIS_URL must be a redis:// or rediss:// URL");
+  }
+  const prefix = process.env.JOBS_REDIS_PREFIX?.trim() || "ntplatform";
+  // BullMQ separates its keys with `:`, and a queue name may hold none.
+  if (!/^[A-Za-z0-9_.-]+$/u.test(prefix)) throw new Error("JOBS_REDIS_PREFIX may only hold letters, digits, _ . and -");
+  return { backend, redisUrl, prefix };
+}
+
 export async function loadApiEnv(): Promise<ApiEnv> {
   const databaseUrl = await readSecret("DATABASE_URL");
   if (!databaseUrl) throw new Error("DATABASE_URL or DATABASE_URL_FILE is required");
@@ -119,5 +149,6 @@ export async function loadApiEnv(): Promise<ApiEnv> {
     databaseUrl,
     adminToken,
     plugins: loadPluginsEnv(),
+    jobs: await loadJobsEnv(),
   };
 }

@@ -5,6 +5,7 @@ import { sql } from "drizzle-orm";
 import { Duration } from "effect";
 import { loadApiEnv } from "./env";
 import { createHost, type Host } from "./host";
+import { loadJobsBackend } from "./jobs";
 
 const env = await loadApiEnv();
 if (!env.adminToken) log("warn", "admin.disabled");
@@ -16,6 +17,8 @@ try {
   log("info", "migrations.started");
   await runMigrations(env.databaseUrl);
   log("info", "migrations.completed");
+  const jobs = await loadJobsBackend(env.jobs, env.databaseUrl);
+  log("info", "jobs.backend", { backend: env.jobs.backend });
   host = await createHost({
     corsOrigins: env.corsOrigins,
     adminToken: env.adminToken,
@@ -26,6 +29,7 @@ try {
     },
     migrator: pluginMigratorLayer(env.databaseUrl),
     database: makePluginDatabase(env.databaseUrl),
+    ...(jobs === undefined ? {} : { jobs }),
     retryInterval: Duration.seconds(env.plugins.retrySeconds),
     isReady: async () => {
       try {

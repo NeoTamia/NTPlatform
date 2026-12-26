@@ -20,6 +20,8 @@ x-workspace: &workspace
     - dashboard-node-modules:/workspace/packages/dashboard/node_modules
     - database-node-modules:/workspace/packages/database/node_modules
     - http-node-modules:/workspace/packages/http/node_modules
+    - jobs-bullmq-node-modules:/workspace/packages/jobs-bullmq/node_modules
+    - jobs-postgres-node-modules:/workspace/packages/jobs-postgres/node_modules
     - sdk-node-modules:/workspace/packages/sdk/node_modules
     - test-utils-node-modules:/workspace/packages/test-utils/node_modules
     - plugin-example-node-modules:/workspace/plugins/example/node_modules
@@ -122,6 +124,8 @@ volumes:
   dashboard-node-modules:
   database-node-modules:
   http-node-modules:
+  jobs-bullmq-node-modules:
+  jobs-postgres-node-modules:
   sdk-node-modules:
   test-utils-node-modules:
   plugin-example-node-modules:

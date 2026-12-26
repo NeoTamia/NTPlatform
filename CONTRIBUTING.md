@@ -68,8 +68,8 @@ Applications, the example plugin, configuration and test helpers stay private.
    Restrict deployments to `dev`.
 2. With this secret present the job runs [npm stage publish](https://docs.npmjs.com/staged-publishing/).
    New names get public placeholders. Review and approve the staged archives on npm in dependency
-   order (sdk, core, contracts, database, http, api-client, dashboard). Remove the secret and
-   revoke the token after bootstrap.
+   order (sdk, core, contracts, database, jobs-postgres, jobs-bullmq, http, api-client, dashboard).
+   Remove the secret and revoke the token after bootstrap.
 3. Before each package's next release, configure its [trusted publisher](https://docs.npmjs.com/trusted-publishers/)
    for GitHub Actions, owner `NeoTamia`, repository `NTPlatform`, workflow `release-please.yaml`,
    environment `release`. Allow direct `npm publish`. Set this up within two days of the first

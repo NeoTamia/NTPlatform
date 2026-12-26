@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./jobs-contract": "./src/jobs-contract.ts"
   },
   "scripts": {
     "typecheck": "bun check"
@@ -13,5 +14,9 @@
     "@neotamia/ntplatform-config": "workspace:*",
     "@types/bun": "catalog:",
     "typescript": "catalog:"
+  },
+  "dependencies": {
+    "@neotamia/ntplatform-sdk": "workspace:*",
+    "effect": "catalog:"
   }
 }
