@@ -4,8 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "bun build src/index.ts --outdir dist --target bun && mkdir -p migrations && cp -R ../../packages/database/migrations/. migrations/",
+    "build": "bun build src/index.ts --outdir dist --target bun --dts && mkdir -p migrations && cp -R ../../packages/database/migrations/. migrations/",
     "dev": "nook-run -- bun --watch src/index.ts",
+    "dev:types": "bun build src/index.ts --outdir dist --target bun --dts --watch --no-clear-screen",
     "start": "bun dist/index.js",
     "test:coverage": "bun test --coverage tests/unit tests/integration",
     "test:integration": "bun test tests/integration",
@@ -19,12 +20,19 @@
     "@neotamia/ntplatform-sdk": "workspace:*",
     "drizzle-orm": "catalog:",
     "effect": "catalog:",
-    "elysia": "catalog:"
+    "elysia": "catalog:",
+    "@elysia/openapi": "catalog:",
+    "typebox": "catalog:"
   },
   "devDependencies": {
     "@neotamia/ntplatform-config": "workspace:*",
     "@neotamia/nook-run": "catalog:",
     "@types/bun": "catalog:",
     "typescript": "catalog:"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts"
+    }
   }
 }

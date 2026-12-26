@@ -9,13 +9,14 @@
     "start": "bun --bun .output/server/index.mjs",
     "test:coverage": "vitest run --coverage",
     "test:unit": "vitest run",
-    "typecheck": "bun --bun nuxt prepare && bun check --runExternalCode"
+    "typecheck": "bun --bun nuxt prepare && bun check --runExternalCode && bun check -p server"
   },
   "dependencies": {
     "@neotamia/ntplatform-dashboard": "workspace:*",
     "nuxt": "catalog:",
     "vue": "catalog:",
-    "vue-router": "catalog:"
+    "vue-router": "catalog:",
+    "@neotamia/NTPlatform-api-client": "workspace:*"
   },
   "devDependencies": {
     "@neotamia/ntplatform-config": "workspace:*",

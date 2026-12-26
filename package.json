@@ -39,7 +39,8 @@
       "typescript": "7.1.2",
       "vitest": "5.1.2",
       "vue": "3.5.48",
-      "vue-router": "5.7.6"
+      "vue-router": "5.7.6",
+      "@elysia/openapi": "2.0.0-rc.2"
     },
     "catalogs": {
       "vue-compiler": {
@@ -54,7 +55,7 @@
     "db:generate": "bun --filter @neotamia/ntplatform-database db:generate",
     "db:migrate": "bun --env-file=.env packages/database/src/migrate.ts",
     "deps:check": "bun tooling/check-duplicates.ts",
-    "dev": "nook-run --runner -- bun --env-file=.env turbo run dev --filter='./apps/*' --env-mode=loose",
+    "dev": "nook-run --runner -- bun --env-file=.env turbo run dev dev:types --filter='./apps/*' --env-mode=loose",
     "format": "bun fmt",
     "format:check": "bun fmt --check",
     "lint": "bun lint --no-script && bun run lint:vue",
