@@ -37,7 +37,7 @@ import {
   type PluginDeclaration,
 } from "./roles";
 import { logEventOf } from "./log-events";
-import { account, betterAuthTables, role, user, userRole } from "./schema";
+import { account, betterAuthTables, role, session, user, userRole } from "./schema";
 
 /** Where Better Auth serves its endpoints, on the API's origin. */
 export const AUTH_BASE_PATH = "/api/auth";
@@ -199,6 +199,21 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
     // backend resolves it and sets that header itself (see `routes`).
     rateLimit: { enabled: rateLimited, storage: "database" },
     telemetry: { enabled: false },
+    // A disabled account signs in no more: its password may be right, its session is refused
+    // (401 FAILED_TO_CREATE_SESSION, the answer of any refused session).
+    databaseHooks: {
+      session: {
+        create: {
+          before: async created => {
+            const [owner] = await db
+              .select({ disabledAt: user.disabledAt })
+              .from(user)
+              .where(eq(user.id, created.userId));
+            return owner?.disabledAt ? false : undefined;
+          },
+        },
+      },
+    },
     logger: {
       level: "info",
       log: (level, message) => {
@@ -419,6 +434,49 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
         .values({ id: input.id, name: input.name, description, rules })
         .onConflictDoUpdate({ target: role.id, set: { name: input.name, description, rules } });
       rolesCache.clear();
+    },
+
+    /** Disables an account: it cannot sign in any more, and its sessions end now. */
+    async disableUser(email: string): Promise<void> {
+      const userId = await userIdOf(email);
+      await db.transaction(async tx => {
+        await tx.update(user).set({ disabledAt: new Date() }).where(eq(user.id, userId));
+        await tx.delete(session).where(eq(session.userId, userId));
+      });
+    },
+
+    /** Lets a disabled account sign in again. */
+    async enableUser(email: string): Promise<void> {
+      const userId = await userIdOf(email);
+      await db.update(user).set({ disabledAt: null }).where(eq(user.id, userId));
+    },
+
+    /** Ends every session of an account, on every device; resolves with how many ended. */
+    async revokeSessions(email: string): Promise<number> {
+      const userId = await userIdOf(email);
+      return (await db.delete(session).where(eq(session.userId, userId)).returning({ id: session.id })).length;
+    },
+
+    /** Sets an account's password, and ends its sessions: whoever knew the old one is signed out. */
+    async setPassword(email: string, password: string): Promise<void> {
+      if (password.length < MIN_PASSWORD_LENGTH || password.length > 128) {
+        throw new AuthAdminError("INVALID_INPUT", `The password needs ${MIN_PASSWORD_LENGTH} to 128 characters`);
+      }
+      const userId = await userIdOf(email);
+      const context = await auth.$context;
+      const hash = await context.password.hash(password);
+      await db.transaction(async tx => {
+        const updated = await tx
+          .update(account)
+          .set({ password: hash })
+          .where(and(eq(account.userId, userId), eq(account.providerId, "credential")))
+          .returning({ id: account.id });
+        if (updated.length === 0) {
+          const id = context.generateId({ model: "account" }) || crypto.randomUUID();
+          await tx.insert(account).values({ id, userId, providerId: "credential", accountId: userId, password: hash });
+        }
+        await tx.delete(session).where(eq(session.userId, userId));
+      });
     },
 
     /** Gives a role to the user with this email. Giving it again changes nothing. */

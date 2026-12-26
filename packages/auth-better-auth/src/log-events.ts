@@ -24,6 +24,8 @@ const known: readonly (readonly [prefix: string, event: string | null, level: Lo
   ["Password not found", "auth.sign_in.failed", "info"],
   ["Sign-up attempt for existing email", "auth.sign_up.existing_email", "info"],
   ["Failed to create user", "auth.user.create_failed", "error"],
+  // A session a hook refused: a disabled account's sign-in.
+  ["Failed to create session", "auth.session.refused", "info"],
   ["[better-auth] Warning: your BETTER_AUTH_SECRET", "auth.secret.weak", "warn"],
   ["[better-auth] Warning: the current secret", "auth.secret.weak", "warn"],
   ["Failed to run background task", "auth.background_task.failed", "error"],

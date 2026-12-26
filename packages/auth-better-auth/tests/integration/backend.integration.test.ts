@@ -412,6 +412,40 @@ describe("Better Auth backend", () => {
     expect(await (await request("/api/v1/me", asUser(cookie))).json()).toMatchObject({ principal: null });
   });
 
+  test("an operator disables an account, ends its sessions and sets its password", async () => {
+    await backend.createUser({ email: "leaver@example.test", name: "Leaver", password });
+    const first = await signIn("leaver@example.test", password);
+    const second = await signIn("leaver@example.test", password);
+    expect(await backend.revokeSessions("leaver@example.test")).toBe(2);
+    for (const cookie of [first, second]) {
+      // oxlint-disable-next-line no-await-in-loop
+      expect(await (await request("/api/v1/me", asUser(cookie))).json()).toMatchObject({ principal: null });
+    }
+    const kept = await signIn("leaver@example.test", password);
+    await backend.disableUser("leaver@example.test");
+    expect(await (await request("/api/v1/me", asUser(kept))).json()).toMatchObject({ principal: null });
+    const refused = await request("/api/auth/sign-in/email", {
+      method: "POST",
+      headers: { origin: dashboard, "content-type": "application/json" },
+      body: JSON.stringify({ email: "leaver@example.test", password }),
+    });
+    expect(refused.status).toBe(401);
+    expect(refused.headers.getSetCookie()).toEqual([]);
+    await backend.enableUser("leaver@example.test");
+    const back = await signIn("leaver@example.test", password);
+    const fresh = "a-brand-new-password-for-tests";
+    await backend.setPassword("leaver@example.test", fresh);
+    expect(await (await request("/api/v1/me", asUser(back))).json()).toMatchObject({ principal: null });
+    const old = await request("/api/auth/sign-in/email", {
+      method: "POST",
+      headers: { origin: dashboard, "content-type": "application/json" },
+      body: JSON.stringify({ email: "leaver@example.test", password }),
+    });
+    expect(old.status).toBe(401);
+    await signIn("leaver@example.test", fresh);
+    await expect(backend.setPassword("leaver@example.test", "short")).rejects.toMatchObject({ code: "INVALID_INPUT" });
+  });
+
   test("sign-up is closed unless the host opens it", async () => {
     const body = JSON.stringify({ email: "new@example.test", password, name: "New" });
     const init = { method: "POST", headers: { origin: dashboard, "content-type": "application/json" }, body };
