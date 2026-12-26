@@ -83,6 +83,14 @@
       "component": "http",
       "release-type": "node"
     },
+    "packages/jobs-bullmq": {
+      "component": "jobs-bullmq",
+      "release-type": "node"
+    },
+    "packages/jobs-postgres": {
+      "component": "jobs-postgres",
+      "release-type": "node"
+    },
     "packages/sdk": {
       "component": "sdk",
       "release-type": "node"
