@@ -5,6 +5,7 @@ import { cacheStoreContract } from "@neotamia/ntplatform-test-utils/cache";
 import { RedisClient } from "bun";
 import { Cause, Effect, Exit, Option, Schema, Scope } from "effect";
 import { makeRedisCacheStore } from "../../src";
+import { SET } from "../../src/scripts";
 
 const url = process.env.TEST_REDIS_URL;
 if (!url) throw new Error("TEST_REDIS_URL is required");
@@ -180,6 +181,18 @@ describe("redis cache store", () => {
       await writing;
       writer.close();
     }
+  });
+
+  test("keeps a tag member whose expiry is the current millisecond", async () => {
+    // The real SET script, with a member scored at its own `now` added to the index first: the
+    // only way to hit the boundary without controlling Redis' clock.
+    const atNow = SET.replace(
+      /^local now = .*$/mu,
+      "$&\nredis.call('ZADD', ARGV[1] .. 'edge', string.format('%.0f', now), 'still-live')"
+    );
+    const tags = `${keyPrefix}:edge:z:`;
+    await admin.send("EVAL", [atNow, 1, `${keyPrefix}:edge:v:k`, tags, '"v"', 0, JSON.stringify(["edge"])]);
+    expect(await admin.send("ZSCORE", [`${tags}edge`, "still-live"])).not.toBeNull();
   });
 
   test("invalidates a tag in batches", async () => {

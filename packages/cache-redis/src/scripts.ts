@@ -78,7 +78,8 @@ if ttl > 0 then
 end
 for _, tag in ipairs(cjson.decode(ARGV[4])) do
   local tagKey = tagPrefix .. tag
-  redis.call('ZREMRANGEBYSCORE', tagKey, '-inf', string.format('%.0f', now))
+  -- Exclusive: Redis expires a key once the clock is past its time, so a score of now lives.
+  redis.call('ZREMRANGEBYSCORE', tagKey, '-inf', '(' .. string.format('%.0f', now))
   redis.call('ZADD', tagKey, score, key)
   refresh(tagKey)
 end
