@@ -30,10 +30,12 @@
     "@neotamia/ntplatform-sdk": "workspace:*"
   },
   "peerDependencies": {
+    "@casl/ability": "catalog:",
     "effect": "catalog:",
     "elysia": "catalog:"
   },
   "devDependencies": {
+    "@casl/ability": "catalog:",
     "@neotamia/ntplatform-config": "workspace:*",
     "@types/bun": "catalog:",
     "effect": "catalog:",

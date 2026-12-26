@@ -29,27 +29,32 @@
     "typecheck": "bun --bun nuxt prepare && bun check --runExternalCode && bun check -p tsconfig.node.json"
   },
   "dependencies": {
-    "@casl/ability": "catalog:",
-    "@casl/vue": "catalog:",
     "@iconify-json/lucide": "catalog:",
     "@neotamia/ntplatform-api-client": "workspace:*",
     "@neotamia/ntplatform-contracts": "workspace:*",
     "@neotamia/ntplatform-sdk": "workspace:*",
     "@nuxt/ui": "catalog:",
+    "tailwindcss": "catalog:"
+  },
+  "peerDependencies": {
+    "@casl/ability": "catalog:",
+    "@casl/vue": "catalog:",
     "effect": "catalog:",
-    "tailwindcss": "catalog:",
+    "nuxt": "catalog:",
     "vue": "catalog:",
     "vue-router": "catalog:"
   },
-  "peerDependencies": {
-    "nuxt": "catalog:"
-  },
   "devDependencies": {
+    "@casl/ability": "catalog:",
+    "@casl/vue": "catalog:",
     "@neotamia/ntplatform-config": "workspace:*",
     "@types/bun": "catalog:",
     "@typescript/native": "catalog:",
     "@vue/content-mapper": "catalog:",
+    "effect": "catalog:",
     "nuxt": "catalog:",
-    "typescript": "catalog:vue-compiler"
+    "typescript": "catalog:vue-compiler",
+    "vue": "catalog:",
+    "vue-router": "catalog:"
   }
 }

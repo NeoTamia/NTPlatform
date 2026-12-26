@@ -214,15 +214,22 @@ After the first release, install the packages your workspace imports. For exampl
 that defines a service, install the SDK and its Effect peer. Match peer versions to the release.
 
 ```sh
-bun add @neotamia/ntplatform-sdk effect
+bun add @neotamia/ntplatform-sdk 'effect@^4.2.2'
 ```
 
 An API can compose `@neotamia/ntplatform-core`, `@neotamia/ntplatform-http` and
 `@neotamia/ntplatform-database`. For a Nuxt application, extend
 [`@neotamia/ntplatform-dashboard`](packages/dashboard/README.md). The host client and shared
 schemas are available as `@neotamia/ntplatform-api-client` and `@neotamia/ntplatform-contracts`.
-The packages ship TypeScript sources for Bun and Nuxt. See the [release guide](CONTRIBUTING.md#npm-releases)
-to inspect a tarball before publication.
+
+Install the shared peers in the host so plugins use the same runtime. The dashboard shares
+Nuxt, Vue, Vue Router, Effect, `@casl/ability` and `@casl/vue` with its host. Check each
+package's `peerDependencies` for compatible versions, especially for Elysia and Drizzle RCs.
+
+The packages ship TypeScript sources for Bun and Nuxt. Your project's `tsconfig` applies
+to imported sources, so stricter options such as `exactOptionalPropertyTypes` can surface
+additional type errors. See the [release guide](CONTRIBUTING.md#npm-releases) to inspect a
+tarball before publication.
 
 ### Installation
 

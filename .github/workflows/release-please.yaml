@@ -92,6 +92,8 @@ jobs:
         with:
           node-version: 26
           package-manager-cache: false
+      - name: Pin npm for staging and trusted publishing
+        run: npm install --global npm@11.21.3 --ignore-scripts --no-audit --no-fund
       - run: bun run pack:npm
       - name: Publish with OIDC or stage the first release for approval
         env:

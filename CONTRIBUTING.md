@@ -51,6 +51,11 @@ workspace versions in a temporary workspace. Each archive carries the root licen
 public files and a manifest without development scripts or dependencies. Keep the package's
 `files` list and the dependency order in `tooling/publish-npm.sh` current when adding a library.
 
+Declare shared runtimes in both `peerDependencies` and `devDependencies` with `catalog:`.
+The packer derives the public peer ranges from the exact catalog pins. Stable peers accept
+compatible updates within the major version. Release candidates accept newer candidates up
+to, but excluding, the stable version. The host apps install the shared runtimes directly.
+
 Release Please uses the `RELEASE_PLEASE_PRIVATE_KEY` organization secret to manage the release PR
 on `dev`. Before merging that PR, check its versions and the refreshed `bun.lock`. The npm job
 checks the release tags against the workflow commit and publishes only released library paths.

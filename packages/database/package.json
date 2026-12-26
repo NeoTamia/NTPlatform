@@ -32,14 +32,18 @@
     "@neotamia/ntplatform-contracts": "workspace:*",
     "@neotamia/ntplatform-core": "workspace:*",
     "@neotamia/ntplatform-sdk": "workspace:*",
-    "drizzle-orm": "catalog:",
-    "effect": "catalog:",
     "postgres": "catalog:"
+  },
+  "peerDependencies": {
+    "drizzle-orm": "catalog:",
+    "effect": "catalog:"
   },
   "devDependencies": {
     "@neotamia/ntplatform-config": "workspace:*",
     "@types/bun": "catalog:",
     "drizzle-kit": "catalog:",
+    "drizzle-orm": "catalog:",
+    "effect": "catalog:",
     "typescript": "catalog:"
   }
 }

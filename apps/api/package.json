@@ -13,6 +13,7 @@
     "typecheck": "bun check"
   },
   "dependencies": {
+    "@casl/ability": "catalog:",
     "@neotamia/ntplatform-core": "workspace:*",
     "@neotamia/ntplatform-database": "workspace:*",
     "@neotamia/ntplatform-http": "workspace:*",

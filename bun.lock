@@ -20,6 +20,7 @@
       "name": "@neotamia/ntplatform-api",
       "version": "0.0.0",
       "dependencies": {
+        "@casl/ability": "catalog:",
         "@neotamia/ntplatform-core": "workspace:*",
         "@neotamia/ntplatform-database": "workspace:*",
         "@neotamia/ntplatform-http": "workspace:*",
@@ -39,7 +40,10 @@
       "name": "@neotamia/ntplatform-web",
       "version": "0.0.0",
       "dependencies": {
+        "@casl/ability": "catalog:",
+        "@casl/vue": "catalog:",
         "@neotamia/ntplatform-dashboard": "workspace:*",
+        "effect": "catalog:",
         "nuxt": "catalog:",
         "vue": "catalog:",
         "vue-router": "catalog:",
@@ -87,14 +91,18 @@
       "name": "@neotamia/ntplatform-contracts",
       "version": "0.0.0",
       "dependencies": {
-        "@casl/ability": "catalog:",
         "@neotamia/ntplatform-sdk": "workspace:*",
-        "effect": "catalog:",
       },
       "devDependencies": {
+        "@casl/ability": "catalog:",
         "@neotamia/ntplatform-config": "workspace:*",
         "@types/bun": "catalog:",
+        "effect": "catalog:",
         "typescript": "catalog:",
+      },
+      "peerDependencies": {
+        "@casl/ability": "catalog:",
+        "effect": "catalog:",
       },
     },
     "packages/core": {
@@ -102,40 +110,48 @@
       "version": "0.0.0",
       "dependencies": {
         "@neotamia/ntplatform-sdk": "workspace:*",
-        "effect": "catalog:",
       },
       "devDependencies": {
         "@neotamia/ntplatform-config": "workspace:*",
         "@types/bun": "catalog:",
+        "effect": "catalog:",
         "typescript": "catalog:",
+      },
+      "peerDependencies": {
+        "effect": "catalog:",
       },
     },
     "packages/dashboard": {
       "name": "@neotamia/ntplatform-dashboard",
       "version": "0.0.0",
       "dependencies": {
-        "@casl/ability": "catalog:",
-        "@casl/vue": "catalog:",
         "@iconify-json/lucide": "catalog:",
         "@neotamia/ntplatform-api-client": "workspace:*",
         "@neotamia/ntplatform-contracts": "workspace:*",
         "@neotamia/ntplatform-sdk": "workspace:*",
         "@nuxt/ui": "catalog:",
-        "effect": "catalog:",
         "tailwindcss": "catalog:",
-        "vue": "catalog:",
-        "vue-router": "catalog:",
       },
       "devDependencies": {
+        "@casl/ability": "catalog:",
+        "@casl/vue": "catalog:",
         "@neotamia/ntplatform-config": "workspace:*",
         "@types/bun": "catalog:",
         "@typescript/native": "catalog:",
         "@vue/content-mapper": "catalog:",
+        "effect": "catalog:",
         "nuxt": "catalog:",
         "typescript": "catalog:vue-compiler",
+        "vue": "catalog:",
+        "vue-router": "catalog:",
       },
       "peerDependencies": {
+        "@casl/ability": "catalog:",
+        "@casl/vue": "catalog:",
+        "effect": "catalog:",
         "nuxt": "catalog:",
+        "vue": "catalog:",
+        "vue-router": "catalog:",
       },
     },
     "packages/database": {
@@ -145,15 +161,19 @@
         "@neotamia/ntplatform-contracts": "workspace:*",
         "@neotamia/ntplatform-core": "workspace:*",
         "@neotamia/ntplatform-sdk": "workspace:*",
-        "drizzle-orm": "catalog:",
-        "effect": "catalog:",
         "postgres": "catalog:",
       },
       "devDependencies": {
         "@neotamia/ntplatform-config": "workspace:*",
         "@types/bun": "catalog:",
         "drizzle-kit": "catalog:",
+        "drizzle-orm": "catalog:",
+        "effect": "catalog:",
         "typescript": "catalog:",
+      },
+      "peerDependencies": {
+        "drizzle-orm": "catalog:",
+        "effect": "catalog:",
       },
     },
     "packages/http": {
@@ -166,6 +186,7 @@
         "@neotamia/ntplatform-sdk": "workspace:*",
       },
       "devDependencies": {
+        "@casl/ability": "catalog:",
         "@neotamia/ntplatform-config": "workspace:*",
         "@types/bun": "catalog:",
         "effect": "catalog:",
@@ -173,6 +194,7 @@
         "typescript": "catalog:",
       },
       "peerDependencies": {
+        "@casl/ability": "catalog:",
         "effect": "catalog:",
         "elysia": "catalog:",
       },

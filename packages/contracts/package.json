@@ -25,13 +25,17 @@
     "typecheck": "bun check"
   },
   "dependencies": {
+    "@neotamia/ntplatform-sdk": "workspace:*"
+  },
+  "peerDependencies": {
     "@casl/ability": "catalog:",
-    "@neotamia/ntplatform-sdk": "workspace:*",
     "effect": "catalog:"
   },
   "devDependencies": {
+    "@casl/ability": "catalog:",
     "@neotamia/ntplatform-config": "workspace:*",
     "@types/bun": "catalog:",
+    "effect": "catalog:",
     "typescript": "catalog:"
   }
 }
