@@ -92,10 +92,14 @@ const anonymous: RequestCaller = { ability: createPlatformAbility(), principal: 
 
 export type BetterAuthBackend = Awaited<ReturnType<typeof createBetterAuthBackend>>;
 
+/** An origin with nothing after it but an optional `/`: no path, query, fragment or credentials. */
+const isBareOrigin = (url: URL): boolean =>
+  url.pathname === "/" && url.search === "" && url.hash === "" && url.username === "" && url.password === "";
+
 /** Creates the backend. Run `migrateAuth` before, so that its tables exist. */
 export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
   const baseURL = new URL(options.baseURL);
-  if (!["http:", "https:"].includes(baseURL.protocol) || baseURL.origin !== options.baseURL.replace(/\/+$/, "")) {
+  if (!["http:", "https:"].includes(baseURL.protocol) || !isBareOrigin(baseURL)) {
     throw new Error("The Better Auth base URL must be an HTTP origin without a path");
   }
   const secure = baseURL.protocol === "https:";

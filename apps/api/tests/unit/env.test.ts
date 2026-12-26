@@ -57,8 +57,12 @@ describe("authentication backend", () => {
     });
     setEnv({ AUTH_BACKEND: "better-auth", BETTER_AUTH_SECRET: "short", BETTER_AUTH_URL: "https://api.example.com" });
     await expect(loadApiEnv()).rejects.toThrow("BETTER_AUTH_SECRET");
-    setEnv({ AUTH_BACKEND: "better-auth", BETTER_AUTH_SECRET: secret, BETTER_AUTH_URL: "https://api.example.com/v1" });
-    await expect(loadApiEnv()).rejects.toThrow("BETTER_AUTH_URL must be the API's public origin");
+    for (const url of ["https://api.example.com/v1", "https://api.example.com/?a=1", "https://user@api.example.com"]) {
+      setEnv({ AUTH_BACKEND: "better-auth", BETTER_AUTH_SECRET: secret, BETTER_AUTH_URL: url });
+      // One case at a time: each one sets the process environment.
+      // oxlint-disable-next-line no-await-in-loop
+      await expect(loadApiEnv()).rejects.toThrow("BETTER_AUTH_URL must be the API's public origin");
+    }
   });
 
   test("Better Auth over plain HTTP only on the machine itself", async () => {

@@ -93,7 +93,16 @@ async function loadAuthEnv(): Promise<AuthEnv> {
   }
   const url = process.env.BETTER_AUTH_URL?.trim() ?? "";
   const parsed = URL.parse(url);
-  if (!parsed || !["http:", "https:"].includes(parsed.protocol) || parsed.origin !== url.replace(/\/+$/, "")) {
+  // Compared on the parsed URL: nothing after the origin but an optional `/`.
+  const bare =
+    parsed?.pathname === "/" &&
+    !parsed.search &&
+    !parsed.hash &&
+    !parsed.username &&
+    !parsed.password &&
+    !url.endsWith("#") &&
+    !url.endsWith("?");
+  if (!parsed || !["http:", "https:"].includes(parsed.protocol) || !bare) {
     throw new Error("BETTER_AUTH_URL must be the API's public origin, without a path");
   }
   // Cookies of a session over plain HTTP are readable on the way: only on the machine itself.
