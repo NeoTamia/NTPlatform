@@ -16,4 +16,5 @@ export {
   runJobsMigrations,
   type JobsMigrationOptions,
 } from "./migrations";
+export { purgePluginJobs } from "./purge";
 export { JOBS_SCHEMA } from "./schema";

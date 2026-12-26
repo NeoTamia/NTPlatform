@@ -7,13 +7,22 @@
  * giving back an attempt is fenced by the token of the lease: a host that lost a job can no longer
  * change it.
  *
- * Rate limits keep their window in `queues`, locked during the claim: every host and worker shares
+ * Rate limits keep their window in `rate_limits`, locked during the claim: every host and worker shares
  * it. Flows keep, on the parent, the count of its children still pending; the last child to finish
  * makes it ready. Cron schedules live in `schedules`; any host working the plugin enqueues the due
  * ones, once each thanks to their key.
  *
- * Workers poll their queue every `pollInterval`, and wake at once for a job enqueued on the same
- * host, or for the next delayed job of the queue.
+ * Workers wake at once when a job of their queue becomes ready, on any host: the backend sends a
+ * `NOTIFY` on the `ntplatform_jobs` channel, which every backend `LISTEN`s to. They also wake for
+ * the next delayed job of the queue, and poll every `pollInterval` in case a notification was
+ * missed (the listening connection was down). At rest, each worker therefore runs two short
+ * indexed queries per `pollInterval` (the claim, and the next due job), plus the lease and stall
+ * checks while it holds jobs.
+ *
+ * A job whose lease expired while its handler still ran (the host was stuck, or the database
+ * unreachable) may be taken by another host: the first one notices at its next renewal, or when it
+ * could not renew in time, and interrupts the handler. Until then both run: keep handlers
+ * idempotent, and the lease well above the longest pause a host may take.
  *
  * @module
  */
@@ -31,6 +40,8 @@ import {
   isJobName,
   type AnyJob,
   type ChildJobFailed,
+  type FlowFailed,
+  type JobInterrupted,
   type EncodedFlowNode,
   type JobClient,
   type JobContext,
@@ -46,7 +57,7 @@ import { and, count, eq, inArray, lt, lte, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { Cause, Context, Cron, Duration, Effect, Exit, Fiber, Option, Result, Schedule, type Scope } from "effect";
 import postgres from "postgres";
-import { jobs, queues, schedules } from "./schema";
+import { jobs, rateLimits, schedules } from "./schema";
 
 export interface PostgresJobsOptions {
   readonly databaseUrl: string;
@@ -63,7 +74,10 @@ export interface PostgresJobsOptions {
   readonly gracePeriod?: Duration.Input;
   /** Stalls a job survives (taken again); the next one fails it with `JobStalled`. Defaults to 1. */
   readonly maxStalls?: number;
-  /** How long finished jobs (and their idempotency keys) are kept. Defaults to 1 day. */
+  /**
+   * How long finished jobs (and their idempotency keys) are kept. One host at a time deletes the
+   * older ones, by batches, every minute. Defaults to 1 day.
+   */
   readonly retention?: Duration.Input;
 }
 
@@ -79,6 +93,7 @@ interface Claimed {
   readonly maxAttempts: number;
   readonly backoffType: string;
   readonly backoffMs: number;
+  readonly maxBackoffMs: number;
   readonly lockToken: string;
 }
 
@@ -87,12 +102,14 @@ interface StoredSettings {
   readonly maxAttempts: number;
   readonly backoffType: "exponential" | "fixed";
   readonly backoffMs: number;
+  readonly maxBackoffMs: number;
 }
 
 const storedSettings = (job: AnyJob): StoredSettings => ({
   maxAttempts: job.settings.attempts,
   backoffType: job.settings.backoff.type,
   backoffMs: Duration.toMillis(job.settings.backoff.delay),
+  maxBackoffMs: Duration.toMillis(job.settings.backoff.maxDelay),
 });
 
 /** Wakes a sleeping loop, or its next sleep when it is not sleeping. */
@@ -140,6 +157,17 @@ const MIN_WAIT_MS = 10;
 /** Error types the backend records itself, as `errorType` reads its own errors. */
 const CHILD_FAILED: ChildJobFailed["_tag"] = "ChildJobFailed";
 const STALLED: JobStalled["_tag"] = "JobStalled";
+const INTERRUPTED: JobInterrupted["_tag"] = "JobInterrupted";
+const FLOW_FAILED: FlowFailed["_tag"] = "FlowFailed";
+
+/** Channel of the notifications that wake the workers of every host. */
+const CHANNEL = "ntplatform_jobs";
+
+/** Finished jobs deleted per statement by the retention. */
+const RETENTION_BATCH = 1_000;
+
+/** Transaction-level advisory lock of the retention: one host deletes at a time. */
+const RETENTION_LOCK = Bun.hash.crc32("ntplatform_jobs:retention") | 0;
 
 /** `now()` plus a number of milliseconds, in SQL. */
 const nowPlus = (millis: number) => sql`now() + ${millis}::double precision * interval '1 millisecond'`;
@@ -266,6 +294,8 @@ async function failForGood(
     .where(and(eq(jobs.id, id), eq(jobs.plugin, plugin), token === undefined ? undefined : eq(jobs.lockToken, token)))
     .returning({ parentId: jobs.parentId });
   if (!failed) return false;
+  // A parent that fails takes down what of its flow has not started yet.
+  if (type === CHILD_FAILED) await cancelDescendants(tx, plugin, id);
   if (failed.parentId === null) return true;
   const [parent] = await tx
     .select({ onChildFailure: jobs.onChildFailure, state: jobs.state })
@@ -276,6 +306,18 @@ async function failForGood(
   if (parent.onChildFailure === "ignore") await childrenDone(tx, plugin, failed.parentId, 1, ready);
   else await failForGood(tx, plugin, failed.parentId, CHILD_FAILED, undefined, ready);
   return true;
+}
+
+/** Fails with `FlowFailed` the descendants of a job that have not started. */
+async function cancelDescendants(tx: Tx, plugin: string, id: number): Promise<void> {
+  await tx.execute(sql`
+    with recursive tree as (
+      select ${jobs.id} as id from ${jobs} where ${jobs.parentId} = ${id} and ${jobs.plugin} = ${plugin}
+      union all
+      select child.id from ${jobs} as child join tree on child.parent_id = tree.id
+    )
+    update ${jobs} set state = 'failed', error_type = ${FLOW_FAILED}, finished_at = now()
+    where ${jobs.id} in (select id from tree) and ${jobs.state} in ('waiting', 'waiting-children')`);
 }
 
 /** The schedule's cron, or {@link InvalidSchedule}. */
@@ -326,26 +368,72 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
       for (const signal of signals.get(signalKey(plugin, queue)) ?? []) signal.notify();
     };
 
-    // Finished root jobs go after the retention, their children with them (`on delete cascade`).
-    yield* Effect.tryPromise(() =>
-      db
-        .delete(jobs)
-        .where(
-          and(
-            sql`${jobs.parentId} is null`,
-            inArray(jobs.state, ["completed", "failed"]),
-            lt(jobs.finishedAt, sql`now() - ${retentionMs}::double precision * interval '1 millisecond'`)
+    // Finished root jobs go after the retention, their children with them (`on delete cascade`), by
+    // batches, so that no statement holds many rows locked; a host that does not get the lock
+    // leaves the round to the one that has it.
+    const purgeBatch = () =>
+      db.transaction(async tx => {
+        const [locked] = await tx.execute<{ locked: boolean }>(
+          sql`select pg_try_advisory_xact_lock(${RETENTION_LOCK}) as locked`
+        );
+        if (!locked?.locked) return 0;
+        const deleted = await tx
+          .delete(jobs)
+          .where(
+            inArray(
+              jobs.id,
+              tx
+                .select({ id: jobs.id })
+                .from(jobs)
+                .where(
+                  and(
+                    sql`${jobs.parentId} is null`,
+                    inArray(jobs.state, ["completed", "failed"]),
+                    lt(jobs.finishedAt, sql`now() - ${retentionMs}::double precision * interval '1 millisecond'`)
+                  )
+                )
+                .limit(RETENTION_BATCH)
+            )
           )
-        )
-    ).pipe(Effect.ignore, Effect.repeat(Schedule.spaced(Duration.minutes(1))), Effect.interruptible, Effect.forkScoped);
+          .returning({ id: jobs.id });
+        return deleted.length;
+      });
+    const purge = Effect.tryPromise(async () => {
+      // oxlint-disable-next-line no-await-in-loop -- one batch after the other, on purpose.
+      while ((await purgeBatch()) === RETENTION_BATCH);
+    });
+    yield* purge.pipe(
+      Effect.ignore,
+      Effect.repeat(Schedule.spaced(Duration.minutes(1))),
+      Effect.interruptible,
+      Effect.forkScoped
+    );
+
+    /** Wakes the workers of these queues on every host, this one included. */
+    const announce = (plugin: string, names: Iterable<string>) => {
+      for (const name of names) {
+        wake(plugin, name);
+        void db.execute(sql`select pg_notify(${CHANNEL}, ${`${plugin} ${name}`})`).catch(() => {});
+      }
+    };
+    /** Listens once a worker runs on this host. A missed notification costs a poll interval. */
+    let listening: Promise<unknown> | undefined;
+    const listen = () => {
+      listening ??= client
+        .listen(CHANNEL, payload => {
+          const [plugin, name] = payload.split(" ");
+          if (plugin !== undefined && name !== undefined) wake(plugin, name);
+        })
+        .catch(() => {
+          listening = undefined;
+        });
+    };
 
     const connect: Effect.Effect<JobClient, never, Plugin | Scope.Scope> = Effect.gen(function* () {
       const { id: plugin, log } = yield* Plugin;
       const working = new Set<string>();
       let schedulerStarted = false;
-      const wakeAll = (names: Iterable<string>) => {
-        for (const name of names) wake(plugin, name);
-      };
+      const wakeAll = (names: Iterable<string>) => announce(plugin, names);
 
       const enqueue: JobClient["enqueue"] = (job, payload, enqueueOptions = {}) =>
         Effect.gen(function* () {
@@ -371,8 +459,8 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
               delayMs,
             })
           );
-          // A delayed job wakes the worker too, so that it plans its next look at the queue.
-          wake(plugin, job.name);
+          // A delayed job wakes the workers too, so that they plan their next look at the queue.
+          wakeAll([job.name]);
           return String(added.id);
         });
 
@@ -481,6 +569,7 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
               maxAttempts: schedules.maxAttempts,
               backoffType: schedules.backoffType,
               backoffMs: schedules.backoffMs,
+              maxBackoffMs: schedules.maxBackoffMs,
               nextRunAt: schedules.nextRunAt,
               nowMs: sql<number>`(extract(epoch from now()) * 1000)::float8`,
             })
@@ -501,6 +590,7 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
                 maxAttempts: each.maxAttempts,
                 backoffType: each.backoffType === "fixed" ? "fixed" : "exponential",
                 backoffMs: each.backoffMs,
+                maxBackoffMs: each.maxBackoffMs,
               },
             });
             // oxlint-disable-next-line no-await-in-loop -- same.
@@ -522,15 +612,16 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
             }
             names.add(definition.name);
           }
-          const limited = definitions.filter(definition => definition.settings.rateLimit !== undefined);
-          if (limited.length > 0) {
+          const limiters = new Set(definitions.flatMap(definition => definition.settings.rateLimit?.key ?? []));
+          if (limiters.size > 0) {
             yield* query("work", () =>
               db
-                .insert(queues)
-                .values(limited.map(definition => ({ plugin, queue: definition.name })))
+                .insert(rateLimits)
+                .values([...limiters].map(limiter => ({ plugin, limiter })))
                 .onConflictDoNothing()
             );
           }
+          listen();
           const context = yield* Effect.context<JobServices<Jobs>>();
           for (const definition of definitions) {
             working.add(definition.name);
@@ -555,7 +646,11 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
           const set = signals.get(key) ?? new Set();
           set.add(signal);
           signals.set(key, set);
-          const running = new Map<string, Fiber.Fiber<unknown, unknown>>();
+          /** Jobs running here, by lease token; `renewedAt` is when their lease was last sent. */
+          const running = new Map<
+            string,
+            { readonly fiber: Fiber.Fiber<unknown, unknown>; renewedAt: number; lost?: "refused" | "expired" }
+          >();
           let closing = false;
           const fields = { job: job.name };
           const { concurrency, rateLimit } = job.settings;
@@ -596,6 +691,7 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
                 maxAttempts: jobs.maxAttempts,
                 backoffType: jobs.backoffType,
                 backoffMs: jobs.backoffMs,
+                maxBackoffMs: jobs.maxBackoffMs,
                 lockToken: jobs.lockToken,
               })
               .then(rows =>
@@ -609,28 +705,28 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
               return db.transaction(async tx => {
                 const [window] = await tx
                   .select({
-                    count: queues.windowCount,
-                    expired: sql<boolean>`${queues.windowStartedAt} is null
-                      or ${queues.windowStartedAt} + ${intervalMs}::double precision * interval '1 millisecond' <= now()`,
-                    remainingMs: sql<number>`coalesce(extract(epoch from (${queues.windowStartedAt}
+                    count: rateLimits.windowCount,
+                    expired: sql<boolean>`${rateLimits.windowStartedAt} is null
+                      or ${rateLimits.windowStartedAt} + ${intervalMs}::double precision * interval '1 millisecond' <= now()`,
+                    remainingMs: sql<number>`coalesce(extract(epoch from (${rateLimits.windowStartedAt}
                       + ${intervalMs}::double precision * interval '1 millisecond' - now())) * 1000, 0)::float8`,
                   })
-                  .from(queues)
-                  .where(and(eq(queues.plugin, plugin), eq(queues.queue, job.name)))
+                  .from(rateLimits)
+                  .where(and(eq(rateLimits.plugin, plugin), eq(rateLimits.limiter, rateLimit.key)))
                   .for("update");
-                if (!window) throw new Error("the queue of a limited job is not recorded");
+                if (!window) throw new Error("the rate limit of the job is not recorded");
                 const used = window.expired ? 0 : window.count;
                 const allowed = rateLimit.limit - used;
                 if (allowed <= 0) return { rows: [], waitMs: window.remainingMs };
                 const rows = await claimRows(tx, Math.min(free, allowed));
                 if (rows.length > 0) {
                   await tx
-                    .update(queues)
+                    .update(rateLimits)
                     .set({
                       windowCount: used + rows.length,
                       ...(window.expired ? { windowStartedAt: sql`now()` } : {}),
                     })
-                    .where(and(eq(queues.plugin, plugin), eq(queues.queue, job.name)));
+                    .where(and(eq(rateLimits.plugin, plugin), eq(rateLimits.limiter, rateLimit.key)));
                 }
                 const full = used + rows.length >= rateLimit.limit;
                 return full ? { rows, waitMs: window.expired ? intervalMs : window.remainingMs } : { rows };
@@ -657,7 +753,7 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
                 .update(jobs)
                 .set({ state: "waiting", attempts: sql`${jobs.attempts} - 1`, lockToken: null, lockedUntil: null })
                 .where(fenced(row))
-            );
+            ).pipe(Effect.tap(() => Effect.sync(() => wakeAll([job.name]))));
 
           const complete = (row: Claimed, result: Json) =>
             record(() =>
@@ -683,6 +779,7 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
                     {
                       type: row.backoffType === "fixed" ? "fixed" : "exponential",
                       delay: Duration.millis(row.backoffMs),
+                      maxDelay: Duration.millis(row.maxBackoffMs),
                     },
                     row.attempts
                   );
@@ -703,19 +800,30 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
               })
             ).pipe(Effect.tap(({ ready }) => Effect.sync(() => wakeAll(ready))));
 
-          /** Runs one attempt, then records how it ended; an interruption gives the job back. */
+          /**
+           * Runs one attempt, then records how it ended. An interruption gives the job back when the
+           * worker closes, records nothing when the lease was lost (another host has the job), and
+           * is a failed attempt otherwise (the handler interrupted itself).
+           */
           const run = (row: Claimed) =>
             Effect.uninterruptibleMask(restore =>
               restore(Effect.scoped(job.process(row.payload, contextOf(job, row)))).pipe(
                 Effect.provideContext(context),
                 Effect.exit,
                 Effect.flatMap((exit): Effect.Effect<unknown, JobsUnavailable> => {
+                  const lost = running.get(row.lockToken)?.lost;
+                  if (lost !== undefined) {
+                    return Effect.sync(() =>
+                      log.warn("job lease lost", { ...fields, id: String(row.id), reason: lost })
+                    );
+                  }
                   if (Exit.isSuccess(exit)) return complete(row, exit.value);
-                  if (Cause.hasInterruptsOnly(exit.cause)) return release(row);
+                  const interrupted = Cause.hasInterruptsOnly(exit.cause);
+                  if (interrupted && closing) return release(row);
                   const failure = Cause.findError(exit.cause);
                   const error = Result.isSuccess(failure) ? failure.success : Cause.squash(exit.cause);
-                  const type = errorType(error);
-                  const retry = Result.isSuccess(failure) ? job.isRetryable(error) : true;
+                  const type = interrupted ? INTERRUPTED : errorType(error);
+                  const retry = interrupted || !Result.isSuccess(failure) || job.isRetryable(error);
                   return failAttempt(row, type, retry).pipe(
                     Effect.tap(({ final }) =>
                       Effect.sync(() =>
@@ -743,7 +851,7 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
               )
             );
 
-          const start = (row: Claimed) => {
+          const start = (row: Claimed, renewedAt: number) => {
             const fiber = Effect.runForkWith(context)(
               run(row).pipe(
                 Effect.ensuring(
@@ -754,7 +862,19 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
                 )
               )
             );
-            running.set(row.lockToken, fiber);
+            running.set(row.lockToken, { fiber, renewedAt });
+          };
+
+          const fibers = () => [...running.values()].map(entry => entry.fiber);
+
+          /** Interrupts the handlers of leases this host no longer holds: they record nothing. */
+          const drop = (tokens: Iterable<string>, reason: "refused" | "expired") => {
+            for (const token of tokens) {
+              const entry = running.get(token);
+              if (!entry || entry.lost) continue;
+              entry.lost = reason;
+              Effect.runFork(Fiber.interrupt(entry.fiber));
+            }
           };
 
           const loop = Effect.gen(function* () {
@@ -765,13 +885,14 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
                 yield* signal.wait(pollMs);
                 continue;
               }
+              const claimedAt = Date.now();
               const claimed = yield* claim(free);
               if (closing) {
                 // Taken while the worker started to close: given back at once.
                 yield* Effect.forEach(claimed.rows, release, { discard: true });
                 break;
               }
-              for (const row of claimed.rows) start(row);
+              for (const row of claimed.rows) start(row, claimedAt);
               if (claimed.waitMs !== undefined) {
                 yield* signal.wait(Math.min(pollMs, Math.max(1, claimed.waitMs)));
                 continue;
@@ -783,18 +904,47 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
             }
           }).pipe(recover(log, "jobs worker failed", fields, pollMs), Effect.repeat({ until: () => closing }));
 
-          /** Renews the leases of the running jobs. */
-          const heartbeat = Effect.suspend(() => {
-            const tokens = [...running.keys()];
+          /**
+           * Renews the leases of the running jobs. A lease that is no longer this host's (another
+           * host took the job after it expired) is dropped; so is one this host could not renew
+           * before it expired (the database did not answer).
+           */
+          const renew = Effect.suspend(() => {
+            const tokens = [...running].filter(([, entry]) => !entry.lost).map(([token]) => token);
             if (tokens.length === 0) return Effect.void;
+            const sentAt = Date.now();
             return query("work", () =>
               db
                 .update(jobs)
                 .set({ lockedUntil: nowPlus(leaseMs) })
                 .where(and(eq(jobs.plugin, plugin), eq(jobs.state, "active"), inArray(jobs.lockToken, tokens)))
+                .returning({ lockToken: jobs.lockToken })
+            ).pipe(
+              Effect.map(rows => {
+                const held = new Set(rows.map(row => row.lockToken));
+                for (const token of tokens) {
+                  const entry = running.get(token);
+                  if (entry && held.has(token)) entry.renewedAt = sentAt;
+                }
+                drop(
+                  tokens.filter(token => !held.has(token)),
+                  "refused"
+                );
+              })
             );
-          }).pipe(
+          });
+          const heartbeat = renew.pipe(
             recover(log, "jobs lease renewal failed", fields, 0),
+            Effect.andThen(
+              Effect.sync(() => {
+                // A margin of a tenth of the lease for the clocks and the query's own time.
+                const expired = Date.now() - leaseMs * 0.9;
+                drop(
+                  [...running].filter(([, entry]) => entry.renewedAt <= expired).map(([token]) => token),
+                  "expired"
+                );
+              })
+            ),
             Effect.repeat(Schedule.spaced(Duration.millis(leaseMs / 3)))
           );
 
@@ -859,9 +1009,9 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
               yield* Fiber.await(loopFiber).pipe(Effect.timeoutOption(Duration.millis(graceMs)));
               yield* Fiber.interrupt(loopFiber);
               const remaining = Math.max(0, deadline - Date.now());
-              yield* Fiber.awaitAll([...running.values()]).pipe(Effect.timeoutOption(Duration.millis(remaining)));
+              yield* Fiber.awaitAll(fibers()).pipe(Effect.timeoutOption(Duration.millis(remaining)));
               // Interrupted jobs give their attempt back before their fiber ends.
-              yield* Fiber.interruptAll([...running.values()]);
+              yield* Fiber.interruptAll(fibers());
               yield* Fiber.interrupt(helpers);
               set.delete(signal);
               if (set.size === 0) signals.delete(key);

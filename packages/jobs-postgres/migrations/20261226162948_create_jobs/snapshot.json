@@ -2,7 +2,7 @@
   "type": "base",
   "version": "10",
   "dialect": "postgres",
-  "id": "1fd1b03b-5f4e-4c75-a90d-7eea5578cd2f",
+  "id": "07b0ac2c-fb29-4ba2-bb1f-188f545e188e",
   "prevIds": ["00000000-0000-0000-0000-000000000000"],
   "footprints": [
     {
@@ -36,14 +36,14 @@
     },
     {
       "statementType": "create_table",
-      "statementTarget": ["table", "ntplatform_jobs", "queues"],
+      "statementTarget": ["table", "ntplatform_jobs", "rate_limits"],
       "writes": [
-        "s|tbl|ntplatform_jobs.queues",
-        "n|tbl|ntplatform_jobs.queues",
-        "e|tbl|ntplatform_jobs.queues",
-        "n|rel|ntplatform_jobs.queues",
-        "n|type|ntplatform_jobs.queues",
-        "n|rel|ntplatform_jobs.queues_pkey"
+        "s|tbl|ntplatform_jobs.rate_limits",
+        "n|tbl|ntplatform_jobs.rate_limits",
+        "e|tbl|ntplatform_jobs.rate_limits",
+        "n|rel|ntplatform_jobs.rate_limits",
+        "n|type|ntplatform_jobs.rate_limits",
+        "n|rel|ntplatform_jobs.rate_limits_pkey"
       ],
       "reads": ["n|sch|ntplatform_jobs"]
     },
@@ -167,7 +167,7 @@
     },
     {
       "schema": "ntplatform_jobs",
-      "name": "queues",
+      "name": "rate_limits",
       "isRlsEnabled": false,
       "entityType": "tables"
     },
@@ -351,6 +351,19 @@
     {
       "schema": "ntplatform_jobs",
       "table": "jobs",
+      "name": "max_backoff_ms",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "ntplatform_jobs",
+      "table": "jobs",
       "name": "stalls",
       "type": "integer",
       "typeSchema": null,
@@ -467,7 +480,7 @@
     },
     {
       "schema": "ntplatform_jobs",
-      "table": "queues",
+      "table": "rate_limits",
       "name": "plugin",
       "type": "text",
       "typeSchema": null,
@@ -480,8 +493,8 @@
     },
     {
       "schema": "ntplatform_jobs",
-      "table": "queues",
-      "name": "queue",
+      "table": "rate_limits",
+      "name": "limiter",
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -493,7 +506,7 @@
     },
     {
       "schema": "ntplatform_jobs",
-      "table": "queues",
+      "table": "rate_limits",
       "name": "window_started_at",
       "type": "timestamp with time zone",
       "typeSchema": null,
@@ -506,7 +519,7 @@
     },
     {
       "schema": "ntplatform_jobs",
-      "table": "queues",
+      "table": "rate_limits",
       "name": "window_count",
       "type": "integer",
       "typeSchema": null,
@@ -625,6 +638,19 @@
       "schema": "ntplatform_jobs",
       "table": "schedules",
       "name": "backoff_ms",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "ntplatform_jobs",
+      "table": "schedules",
+      "name": "max_backoff_ms",
       "type": "integer",
       "typeSchema": null,
       "notNull": true,
@@ -811,9 +837,9 @@
     },
     {
       "schema": "ntplatform_jobs",
-      "table": "queues",
-      "name": "queues_pkey",
-      "columns": ["plugin", "queue"],
+      "table": "rate_limits",
+      "name": "rate_limits_pkey",
+      "columns": ["plugin", "limiter"],
       "nameExplicit": false,
       "entityType": "pks"
     },

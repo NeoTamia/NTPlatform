@@ -14,6 +14,7 @@ CREATE TABLE "ntplatform_jobs"."jobs" (
 	"max_attempts" integer NOT NULL,
 	"backoff_type" text NOT NULL,
 	"backoff_ms" integer NOT NULL,
+	"max_backoff_ms" integer NOT NULL,
 	"stalls" integer DEFAULT 0 NOT NULL,
 	"run_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"lock_token" uuid,
@@ -25,12 +26,12 @@ CREATE TABLE "ntplatform_jobs"."jobs" (
 	"finished_at" timestamp with time zone
 );
 --> statement-breakpoint
-CREATE TABLE "ntplatform_jobs"."queues" (
+CREATE TABLE "ntplatform_jobs"."rate_limits" (
 	"plugin" text,
-	"queue" text,
+	"limiter" text,
 	"window_started_at" timestamp with time zone,
 	"window_count" integer DEFAULT 0 NOT NULL,
-	CONSTRAINT "queues_pkey" PRIMARY KEY("plugin","queue")
+	CONSTRAINT "rate_limits_pkey" PRIMARY KEY("plugin","limiter")
 );
 --> statement-breakpoint
 CREATE TABLE "ntplatform_jobs"."schedules" (
@@ -43,6 +44,7 @@ CREATE TABLE "ntplatform_jobs"."schedules" (
 	"max_attempts" integer NOT NULL,
 	"backoff_type" text NOT NULL,
 	"backoff_ms" integer NOT NULL,
+	"max_backoff_ms" integer NOT NULL,
 	"next_run_at" timestamp with time zone NOT NULL,
 	CONSTRAINT "schedules_pkey" PRIMARY KEY("plugin","queue","name")
 );

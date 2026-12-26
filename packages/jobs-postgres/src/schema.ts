@@ -46,6 +46,7 @@ export const jobs = schema.table(
     maxAttempts: integer("max_attempts").notNull(),
     backoffType: text("backoff_type").notNull(),
     backoffMs: integer("backoff_ms").notNull(),
+    maxBackoffMs: integer("max_backoff_ms").notNull(),
     /** Times a host lost the job without finishing it (its lease expired). */
     stalls: integer("stalls").notNull().default(0),
     runAt: timestamp("run_at", { withTimezone: true }).notNull().defaultNow(),
@@ -77,16 +78,16 @@ export const jobs = schema.table(
   ]
 );
 
-/** The rate limit window of each limited queue. */
-export const queues = schema.table(
-  "queues",
+/** The window of each rate limit: a queue's own, or a quota its plugin's jobs share by key. */
+export const rateLimits = schema.table(
+  "rate_limits",
   {
     plugin: text("plugin").notNull(),
-    queue: text("queue").notNull(),
+    limiter: text("limiter").notNull(),
     windowStartedAt: timestamp("window_started_at", { withTimezone: true }),
     windowCount: integer("window_count").notNull().default(0),
   },
-  table => [primaryKey({ columns: [table.plugin, table.queue] })]
+  table => [primaryKey({ columns: [table.plugin, table.limiter] })]
 );
 
 export const schedules = schema.table(
@@ -101,6 +102,7 @@ export const schedules = schema.table(
     maxAttempts: integer("max_attempts").notNull(),
     backoffType: text("backoff_type").notNull(),
     backoffMs: integer("backoff_ms").notNull(),
+    maxBackoffMs: integer("max_backoff_ms").notNull(),
     nextRunAt: timestamp("next_run_at", { withTimezone: true }).notNull(),
   },
   table => [primaryKey({ columns: [table.plugin, table.queue, table.name] })]
