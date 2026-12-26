@@ -167,13 +167,13 @@ yield * cache.invalidateTag("users"); // or cache.invalidatePrefix("user:"), cac
 The SDK holds only the port (`Cache`, `CacheStore`). Each backend is its own package, with its own
 dependencies, and the API imports the one `CACHE_BACKEND` names when it starts, never the other:
 
-| Variable                       | Default      | Meaning                                                                                        |
-| ------------------------------ | ------------ | ---------------------------------------------------------------------------------------------- |
-| `CACHE_BACKEND`                | `memory`     | `memory` (`@neotamia/ntplatform-cache-memory`) or `redis` (`@neotamia/ntplatform-cache-redis`) |
-| `CACHE_MAX_ENTRIES`            | `10000`      | `memory`: most entries held, across every plugin; each plugin holds half at most               |
-| `CACHE_MAX_BYTES`              | `67108864`   | `memory`: most bytes of keys, values and tags (64 MiB), with the same half per plugin          |
-| `REDIS_URL` / `REDIS_URL_FILE` | none         | `redis`: required, a `redis://`, `rediss://` or `valkey://` URL with credentials and database  |
-| `CACHE_KEY_PREFIX`             | `ntplatform` | `redis`: first segment of every key (`<prefix>:<plugin id>:...`), one per host or environment  |
+| Variable                       | Default      | Meaning                                                                                               |
+| ------------------------------ | ------------ | ----------------------------------------------------------------------------------------------------- |
+| `CACHE_BACKEND`                | `memory`     | `memory` (`@neotamia/ntplatform-cache-memory`) or `redis` (`@neotamia/ntplatform-cache-redis`)        |
+| `CACHE_MAX_ENTRIES`            | `10000`      | `memory`: most entries held, across every plugin; each plugin holds half at most                      |
+| `CACHE_MAX_BYTES`              | `67108864`   | `memory`: most bytes of keys, values and tags (64 MiB, at least 4 MiB), with the same half per plugin |
+| `REDIS_URL` / `REDIS_URL_FILE` | none         | `redis`: required, a `redis://`, `rediss://` or `valkey://` URL with credentials and database         |
+| `CACHE_KEY_PREFIX`             | `ntplatform` | `redis`: first segment of every key (`<prefix>:<plugin id>:...`), one per host or environment         |
 
 The memory backend lives in the API process: entries are lost on restart and not shared between
 replicas. Past a plugin's half of either bound, its writes evict its own least recently used

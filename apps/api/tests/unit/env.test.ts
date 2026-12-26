@@ -138,8 +138,8 @@ describe("API environment", () => {
   test("uses the memory cache unless CACHE_BACKEND chooses redis", async () => {
     setEnv({});
     expect((await loadApiEnv()).cache).toEqual({ backend: "memory", maxEntries: 10_000, maxBytes: 67_108_864 });
-    setEnv({ CACHE_MAX_ENTRIES: "50", CACHE_MAX_BYTES: "4096" });
-    expect((await loadApiEnv()).cache).toEqual({ backend: "memory", maxEntries: 50, maxBytes: 4096 });
+    setEnv({ CACHE_MAX_ENTRIES: "50", CACHE_MAX_BYTES: "4194304" });
+    expect((await loadApiEnv()).cache).toEqual({ backend: "memory", maxEntries: 50, maxBytes: 4_194_304 });
     setEnv({ CACHE_BACKEND: "redis", REDIS_URL: "redis://cache:6379/2", CACHE_KEY_PREFIX: "staging" });
     expect((await loadApiEnv()).cache).toEqual({ backend: "redis", url: "redis://cache:6379/2", keyPrefix: "staging" });
 
@@ -167,7 +167,10 @@ describe("API environment", () => {
     await expect(loadApiEnv()).rejects.toThrow("REDIS_URL must be");
     setEnv({ CACHE_MAX_ENTRIES: "0" });
     await expect(loadApiEnv()).rejects.toThrow("CACHE_MAX_ENTRIES must be a positive integer");
-    setEnv({ CACHE_MAX_BYTES: "1.5" });
-    await expect(loadApiEnv()).rejects.toThrow("CACHE_MAX_BYTES must be a positive integer");
+    for (const bytes of ["1.5", "4194303", "2097152"]) {
+      setEnv({ CACHE_MAX_BYTES: bytes });
+      // oxlint-disable-next-line no-await-in-loop -- one environment at a time.
+      await expect(loadApiEnv()).rejects.toThrow("CACHE_MAX_BYTES must be an integer of at least 4194304");
+    }
   });
 });

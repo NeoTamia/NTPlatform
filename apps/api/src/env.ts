@@ -114,6 +114,9 @@ const REDIS_PROTOCOLS = new Set([
   "valkeys:",
 ]);
 
+/** Smallest `CACHE_MAX_BYTES`: 4 MiB, so that each plugin's half holds the largest entry. */
+export const MIN_CACHE_MAX_BYTES = 4 * 1024 * 1024;
+
 /** `CACHE_BACKEND` (`memory` by default, or `redis` with `REDIS_URL`) and its settings. */
 export async function loadCacheEnv(): Promise<CacheEnv> {
   const backend = process.env.CACHE_BACKEND?.trim() || "memory";
@@ -123,7 +126,11 @@ export async function loadCacheEnv(): Promise<CacheEnv> {
       throw new Error("CACHE_MAX_ENTRIES must be a positive integer");
     }
     const maxBytes = Number(process.env.CACHE_MAX_BYTES?.trim() || String(64 * 1024 * 1024));
-    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error("CACHE_MAX_BYTES must be a positive integer");
+    // Each plugin holds half: that half must fit the largest entry, a value of
+    // MAX_CACHE_VALUE_BYTES (1 MiB) with its key and tags, so 1 MiB a plugin is not enough.
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < MIN_CACHE_MAX_BYTES) {
+      throw new Error(`CACHE_MAX_BYTES must be an integer of at least ${MIN_CACHE_MAX_BYTES} (4 MiB)`);
+    }
     return { backend, maxEntries, maxBytes };
   }
   if (backend !== "redis") throw new Error("CACHE_BACKEND must be memory or redis");
