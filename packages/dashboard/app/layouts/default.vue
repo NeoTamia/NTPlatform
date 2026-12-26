@@ -33,6 +33,8 @@
       </template>
 
       <template #footer="{ collapsed }">
+        <!-- Empty here: an authentication layer replaces it with the signed-in account. -->
+        <DashboardAccount :collapsed="collapsed" />
         <UColorModeButton :class="collapsed ? '' : 'ms-auto'" />
       </template>
     </UDashboardSidebar>
