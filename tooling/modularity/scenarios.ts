@@ -28,13 +28,26 @@ export type Project =
       readonly dependencies: Readonly<Record<string, string>>;
     };
 
+export interface ScenarioContext {
+  /** `TEST_DATABASE_URL`, checked to name a test database. Throws when it is not set. */
+  readonly testDatabaseUrl: () => string;
+  /** A TCP port free when the scenario starts. */
+  readonly port: number;
+}
+
 export interface Scenario {
   readonly name: string;
   readonly project: Project;
   /** Script to run: relative to `cwd` for the workspace, to `consumer/` for a packed project. */
   readonly entry: string;
-  readonly env?: Readonly<Record<string, string>>;
-  /** Whether the process must succeed. An entry point stopped by a missing database may not. */
+  /** Its environment, on top of `PATH`, `HOME` and `NODE_ENV=test`. */
+  readonly env?: (context: ScenarioContext) => Readonly<Record<string, string>>;
+  /**
+   * Output that says the host is up: the process gets SIGTERM once it prints it, and must have
+   * printed it. Without it, the process runs until it exits by itself.
+   */
+  readonly readyWhen?: string;
+  /** Whether the process must exit with 0 (after SIGTERM, with `readyWhen`). */
   readonly mustSucceed: boolean;
   /** Packages that must not be resolved, loaded or installed. */
   readonly forbidden: readonly RegExp[];
@@ -42,24 +55,38 @@ export interface Scenario {
   readonly required: readonly string[];
 }
 
-/** Startup fails at the migrations, after the API resolved its imports and loaded its cache. */
-const unreachableDatabase = { DATABASE_URL: "postgres://modularity:modularity@127.0.0.1:1/modularity" };
+/** The API on the test database, serving the example plugin, until it logs that it listens. */
+const api = (context: ScenarioContext) => ({
+  DATABASE_URL: context.testDatabaseUrl(),
+  API_HOST: "127.0.0.1",
+  API_PORT: String(context.port),
+  PLUGINS_DIR: "../../plugins",
+  PLUGINS_ALLOW_IDS: "example",
+  PLUGINS_WATCH: "false",
+});
 
 export const scenarios: readonly Scenario[] = [
   {
-    name: "the API entry point on the memory cache loads no Redis code",
+    name: "the API on the memory cache serves without loading Redis code",
     project: { kind: "workspace", cwd: "apps/api" },
     entry: "src/index.ts",
-    env: { ...unreachableDatabase, CACHE_BACKEND: "memory" },
-    mustSucceed: false,
+    env: context => ({ ...api(context), CACHE_BACKEND: "memory" }),
+    readyWhen: '"event":"server.started"',
+    mustSucceed: true,
     forbidden: OPTIONAL_BACKENDS,
-    required: ["@neotamia/ntplatform-cache-memory"],
+    // The example plugin loads inside `createHost`, after the migrations: the whole startup ran.
+    required: ["@neotamia/ntplatform-cache-memory", "@neotamia/ntplatform-plugin-example"],
   },
   {
     name: "control: the API entry point on Redis loads the Redis backend",
     project: { kind: "workspace", cwd: "apps/api" },
     entry: "src/index.ts",
-    env: { ...unreachableDatabase, CACHE_BACKEND: "redis", REDIS_URL: "redis://127.0.0.1:1" },
+    // Nothing listens on these ports: the startup fails once the backend module is loaded.
+    env: () => ({
+      DATABASE_URL: "postgres://modularity:modularity@127.0.0.1:1/modularity_test",
+      CACHE_BACKEND: "redis",
+      REDIS_URL: "redis://127.0.0.1:1",
+    }),
     mustSucceed: false,
     forbidden: [],
     required: ["@neotamia/ntplatform-cache-redis"],

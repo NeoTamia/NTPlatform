@@ -37,9 +37,6 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run check
       - run: bun run pack:npm
-      # Installs the packed archives in a temporary project: needs the archives above.
-      - name: Check that unchosen backends are neither installed nor loaded
-        run: bun test tooling/modularity
 
   integration:
     name: PostgreSQL and Redis integration
@@ -78,6 +75,10 @@ jobs:
           bun-version: 1.5.0
       - run: bun install --frozen-lockfile
       - run: bun run test:integration
+      # Packs the npm archives, then starts the API on the test database and an npm project
+      # built from the archives.
+      - name: Check that unchosen backends are neither installed nor loaded
+        run: bun run test:modularity
 
   e2e:
     name: Browser E2E

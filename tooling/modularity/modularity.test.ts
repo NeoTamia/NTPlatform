@@ -1,11 +1,12 @@
 // Starts each scenario's host with `record.ts` preloaded and checks which packages it resolved,
-// loaded and installed. See `scenarios.ts`. Packed scenarios need `bun run pack:npm` first:
-// `bun run test:modularity` packs, then runs this file.
+// loaded and installed. See `scenarios.ts`. Packed scenarios need `bun run pack:npm` first, and
+// the API scenarios a test database (TEST_DATABASE_URL): `bun run test:modularity` packs, then
+// runs this file.
 import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { scenarios, type Scenario } from "./scenarios";
 
 const root = resolve(import.meta.dir, "..", "..");
@@ -107,44 +108,88 @@ interface Report {
   readonly installed: Set<string>;
 }
 
+/** `TEST_DATABASE_URL`, refusing one whose database name does not contain `test`. */
+function testDatabaseUrl(): string {
+  const value = process.env.TEST_DATABASE_URL;
+  if (!value) throw new Error("TEST_DATABASE_URL is required: the API scenarios run its migrations");
+  if (!new URL(value).pathname.toLowerCase().includes("test")) {
+    throw new Error("TEST_DATABASE_URL must target a database whose name contains 'test'");
+  }
+  return value;
+}
+
+/** A TCP port nothing listens on right now. */
+function freePort(): number {
+  const server = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  const { port } = server;
+  server.stop(true);
+  return port;
+}
+
+/** Runs the process until it exits, or until it prints `readyWhen` and stops on SIGTERM. */
+async function spawn(
+  command: string[],
+  options: { cwd: string; env: Record<string, string>; readyWhen: string | undefined }
+): Promise<{ exitCode: number; output: string; ready: boolean }> {
+  const child = Bun.spawn(command, { cwd: options.cwd, env: options.env, stdout: "pipe", stderr: "pipe" });
+  let output = "";
+  let ready = false;
+  const deadline = setTimeout(() => child.kill("SIGKILL"), 60_000);
+  const read = async (stream: ReadableStream<Uint8Array>) => {
+    const decoder = new TextDecoder();
+    for await (const chunk of stream) {
+      output += decoder.decode(chunk, { stream: true });
+      if (!ready && options.readyWhen !== undefined && output.includes(options.readyWhen)) {
+        ready = true;
+        child.kill("SIGTERM");
+      }
+    }
+  };
+  await Promise.all([read(child.stdout), read(child.stderr), child.exited]);
+  clearTimeout(deadline);
+  return { exitCode: child.exitCode ?? -1, output, ready };
+}
+
 async function run(scenario: Scenario): Promise<Report> {
   const packed = scenario.project.kind === "packed";
   const cwd = packed ? await packedProject(scenario.project as never) : join(root, scenario.project.cwd);
   const reportDirectory = await mkdtemp(join(tmpdir(), "ntplatform-modularity-report-"));
   temporary.push(reportDirectory);
   const reportFile = join(reportDirectory, "report.json");
-  const child = Bun.spawnSync(
-    ["bun", "--no-env-file", "--preload", join(import.meta.dir, "record.ts"), scenario.entry],
-    {
-      cwd,
-      // Only what the scenario sets: nothing from the caller's environment chooses a backend.
-      env: {
-        PATH: process.env.PATH ?? "",
-        HOME: process.env.HOME ?? "",
-        NODE_ENV: "test",
-        MODULARITY_REPORT: reportFile,
-        ...scenario.env,
-      },
-      stdout: "pipe",
-      stderr: "pipe",
-      timeout: 60_000,
-    }
-  );
-  const output = `${child.stdout.toString()}${child.stderr.toString()}`;
-  if (!existsSync(reportFile)) throw new Error(`${scenario.entry} wrote no report:\n${output}`);
+  const child = await spawn(["bun", "--no-env-file", "--preload", join(import.meta.dir, "record.ts"), scenario.entry], {
+    cwd,
+    // Only what the scenario sets: nothing from the caller's environment chooses a backend.
+    env: {
+      PATH: process.env.PATH ?? "",
+      HOME: process.env.HOME ?? "",
+      NODE_ENV: "test",
+      MODULARITY_REPORT: reportFile,
+      ...scenario.env?.({ testDatabaseUrl, port: freePort() }),
+    },
+    readyWhen: scenario.readyWhen,
+  });
+  if (scenario.readyWhen !== undefined && !child.ready) {
+    throw new Error(`${scenario.entry} never printed ${scenario.readyWhen}:\n${child.output}`);
+  }
+  if (!existsSync(reportFile)) throw new Error(`${scenario.entry} wrote no report:\n${child.output}`);
   const { specifiers, files } = JSON.parse(await readFile(reportFile, "utf8")) as {
     specifiers: string[];
     files: string[];
   };
   const workspaces = await workspaceDirectories();
   const loaded = new Set(
-    [...specifiers.map(packageOfSpecifier), ...files.map(file => packageOfFile(file, workspaces))].filter(
-      (name): name is string => name !== undefined
-    )
+    [
+      // An absolute specifier is a file: the loader imports plugins by path, and releases them
+      // from the module registry when it stops.
+      ...specifiers.map(specifier =>
+        isAbsolute(specifier) ? packageOfFile(specifier, workspaces) : packageOfSpecifier(specifier)
+      ),
+      ...files.map(file => packageOfFile(file, workspaces)),
+    ].filter((name): name is string => name !== undefined)
   );
   return {
-    exitCode: child.exitCode ?? -1,
-    output,
+    exitCode: child.exitCode,
+    output: child.output,
     loaded,
     installed: packed ? await installedPackages(cwd) : new Set(),
   };

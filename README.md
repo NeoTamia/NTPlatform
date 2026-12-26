@@ -348,7 +348,7 @@ Stop it without deleting PostgreSQL data with `docker compose down`. Running
 ```sh
 bun run check             # format, lint, types, unit tests and builds (also: bun check)
 bun run test:integration  # requires the test PostgreSQL database and TEST_REDIS_URL
-bun run test:modularity   # packs the npm archives, checks unchosen backends stay out
+bun run test:modularity   # packs the npm archives, checks unchosen backends stay out (test database)
 bun run test:e2e          # dashboard browser journeys (the admin API is mocked)
 ```
 
