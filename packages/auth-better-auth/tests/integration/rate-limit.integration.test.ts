@@ -98,6 +98,32 @@ describe.skipIf(!production)("rate limiting, under NODE_ENV=production", () => {
     expect(rotating).toEqual([401, 401, 401, 429]);
   });
 
+  test("password changes are limited like sign-ins", async () => {
+    const [route] = direct.routes;
+    if (!route) throw new Error("the backend mounts no route");
+    const socketAddress = "198.51.100.99";
+    const signedIn = await route.handle(
+      new Request(`${api}/api/auth/sign-in/email`, {
+        method: "POST",
+        headers: { origin: api, "content-type": "application/json" },
+        body: JSON.stringify(admin),
+      }),
+      { requestId: "request", socketAddress }
+    );
+    const cookie = (signedIn.headers.getSetCookie()[0] ?? "").split(";")[0] ?? "";
+    const statuses = await attempts(4, async () =>
+      route.handle(
+        new Request(`${api}/api/auth/change-password`, {
+          method: "POST",
+          headers: { cookie, origin: api, "content-type": "application/json" },
+          body: JSON.stringify({ currentPassword: "not-the-password", newPassword: "another-long-password" }),
+        }),
+        { requestId: "request", socketAddress }
+      )
+    );
+    expect(statuses).toEqual([400, 400, 400, 429]);
+  });
+
   test("a request whose client address cannot be known is refused, never counted with others", async () => {
     const unknown = await signIn(direct, undefined, admin.password);
     expect(unknown).toEqual({

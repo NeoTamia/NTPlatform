@@ -17,6 +17,7 @@
 export {
   AUTH_BASE_PATH,
   AuthAdminError,
+  MAX_PASSWORD_LENGTH,
   MIN_PASSWORD_LENGTH,
   createBetterAuthBackend,
   type BetterAuthBackend,

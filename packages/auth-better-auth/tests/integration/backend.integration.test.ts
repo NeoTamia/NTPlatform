@@ -480,6 +480,51 @@ describe("Better Auth backend", () => {
     await expect(backend.setPassword("leaver@example.test", "short")).rejects.toMatchObject({ code: "INVALID_INPUT" });
   });
 
+  test("a signed-in user changes their own password, which signs every other session out", async () => {
+    await backend.createUser({ email: "changer@example.test", name: "Changer", password });
+    const here = await signIn("changer@example.test", password);
+    const elsewhere = await signIn("changer@example.test", password);
+    const fresh = "a-new-password-chosen-by-the-user";
+    const change = (cookie: string, body: Record<string, unknown>, origin = dashboard) =>
+      request("/api/auth/change-password", {
+        method: "POST",
+        headers: { cookie, origin, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    // Without the current password, with a wrong one, or too short: refused.
+    expect((await change(here, { newPassword: fresh })).status).toBe(400);
+    const wrong = await change(here, { currentPassword: "not-the-password", newPassword: fresh });
+    expect(wrong.status).toBe(400);
+    expect(await wrong.json()).toMatchObject({ code: "INVALID_PASSWORD" });
+    const short = await change(here, { currentPassword: password, newPassword: "too-short" });
+    expect(await short.json()).toMatchObject({ code: "PASSWORD_TOO_SHORT" });
+    // From another origin: refused before anything (CSRF).
+    const forged = await change(here, { currentPassword: password, newPassword: fresh }, "http://evil.test");
+    expect(forged.status).toBe(403);
+    expect(await forged.json()).toMatchObject({ code: "INVALID_ORIGIN" });
+    // The client asks to keep its other sessions: the backend signs them out anyway.
+    const changed = await change(here, { currentPassword: password, newPassword: fresh, revokeOtherSessions: false });
+    expect(changed.status).toBe(200);
+    for (const cookie of [here, elsewhere]) {
+      // oxlint-disable-next-line no-await-in-loop
+      expect(await (await request("/api/v1/me", asUser(cookie))).json()).toMatchObject({ principal: null });
+    }
+    // The device that changed it gets a new session.
+    const renewed = sessionCookieOf(changed);
+    expect(await (await request("/api/v1/me", asUser(renewed))).json()).toMatchObject({
+      principal: { email: "changer@example.test" },
+    });
+    await signIn("changer@example.test", fresh);
+    const old = await request("/api/auth/sign-in/email", {
+      method: "POST",
+      headers: { origin: dashboard, "content-type": "application/json" },
+      body: JSON.stringify({ email: "changer@example.test", password }),
+    });
+    expect(old.status).toBe(401);
+    // Logged as events only: no password, no error text.
+    expect(events.some(event => event.includes(password) || event.includes(fresh) || event.includes(" "))).toBe(false);
+  });
+
   test("closes the routes the backend does not offer", async () => {
     const cookie = await signIn("operator@example.test", password);
     const update = await request("/api/auth/update-user", {

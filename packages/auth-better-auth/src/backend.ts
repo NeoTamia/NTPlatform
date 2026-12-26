@@ -10,6 +10,7 @@ import { RequestAbilities, type HostRoute, type RequestCaller } from "@neotamia/
 import { createPlatformAbility, type PlatformRule } from "@neotamia/ntplatform-sdk/abilities";
 import type { Principal } from "@neotamia/ntplatform-sdk/http";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
+import { createAuthMiddleware } from "better-auth/api";
 import { betterAuth } from "better-auth/minimal";
 import { and, eq, isNotNull, notInArray, sql } from "drizzle-orm";
 import { Effect, Layer } from "effect";
@@ -44,6 +45,9 @@ export const AUTH_BASE_PATH = "/api/auth";
 
 /** Shortest password accepted, for every account. */
 export const MIN_PASSWORD_LENGTH = 12;
+
+/** Longest password accepted, for every account. */
+export const MAX_PASSWORD_LENGTH = 128;
 
 /** Lock that makes the creation of the first administrator happen once. */
 const FIRST_ADMIN_LOCK = 734812908;
@@ -184,13 +188,25 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
     basePath: AUTH_BASE_PATH,
     secret: options.secret,
     database: drizzleAdapter(db, { provider: "pg", schema: betterAuthTables }),
-    // Routes this backend does not offer: accounts change through the operators' commands, and
-    // nothing sends mail yet (a reset or a verification would have no way to reach anybody).
+    // Routes this backend does not offer: an account's email, name and existence change through
+    // the operators' commands, and nothing sends mail yet (a reset or a verification would have no
+    // way to reach anybody). A signed-in user still changes their own password (`/change-password`).
     disabledPaths: DISABLED_PATHS,
     emailAndPassword: {
       enabled: true,
       disableSignUp: !(options.allowSignUp ?? false),
       minPasswordLength: MIN_PASSWORD_LENGTH,
+      maxPasswordLength: MAX_PASSWORD_LENGTH,
+    },
+    hooks: {
+      // A user who changes their password signs every other device out, whatever the client asks:
+      // whoever learned the old password loses the sessions it opened. Better Auth checks the
+      // current password and the length policy itself; its origin check and the rate limiter
+      // (3 attempts every 10 seconds) cover this route as they cover the sign-in.
+      before: createAuthMiddleware(async context => {
+        if (context.path !== "/change-password") return undefined;
+        return { context: { body: { ...context.body, revokeOtherSessions: true } } };
+      }),
     },
     session: {
       expiresIn: options.sessionExpiresIn ?? 60 * 60 * 24 * 7,
@@ -321,8 +337,11 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
     const name = input.name.trim();
     if (!/^[^\s@]+@[^\s@]+$/.test(email)) throw new AuthAdminError("INVALID_INPUT", "The email address is invalid");
     if (name === "") throw new AuthAdminError("INVALID_INPUT", "The name is empty");
-    if (input.password.length < MIN_PASSWORD_LENGTH || input.password.length > 128) {
-      throw new AuthAdminError("INVALID_INPUT", `The password needs ${MIN_PASSWORD_LENGTH} to 128 characters`);
+    if (input.password.length < MIN_PASSWORD_LENGTH || input.password.length > MAX_PASSWORD_LENGTH) {
+      throw new AuthAdminError(
+        "INVALID_INPUT",
+        `The password needs ${MIN_PASSWORD_LENGTH} to ${MAX_PASSWORD_LENGTH} characters`
+      );
     }
     const [existing] = await executor.select({ id: user.id }).from(user).where(eq(user.email, email));
     if (existing) throw new AuthAdminError("USER_EXISTS", `A user with the email ${email} already exists`);
@@ -510,8 +529,11 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
 
     /** Sets an account's password, and ends its sessions: whoever knew the old one is signed out. */
     async setPassword(email: string, password: string): Promise<void> {
-      if (password.length < MIN_PASSWORD_LENGTH || password.length > 128) {
-        throw new AuthAdminError("INVALID_INPUT", `The password needs ${MIN_PASSWORD_LENGTH} to 128 characters`);
+      if (password.length < MIN_PASSWORD_LENGTH || password.length > MAX_PASSWORD_LENGTH) {
+        throw new AuthAdminError(
+          "INVALID_INPUT",
+          `The password needs ${MIN_PASSWORD_LENGTH} to ${MAX_PASSWORD_LENGTH} characters`
+        );
       }
       const userId = await userIdOf(email);
       const context = await auth.$context;

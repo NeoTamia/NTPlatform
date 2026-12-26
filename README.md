@@ -330,8 +330,10 @@ counted in the database so replicas share the counters. Production requires `AUT
 proxies in front of it (their `AUTH_CLIENT_IP_HEADER`, `x-forwarded-for` by default, is read from
 the right); a request whose client address cannot be known is refused. Its tables live in the
 `ntplatform_auth` schema, migrated at start under their own
-advisory lock. Nobody can sign up unless `AUTH_SIGN_UP=true`; create the first administrator, once,
-with the operator commands (the password is typed hidden, or piped):
+advisory lock. Nobody can sign up unless `AUTH_SIGN_UP=true`. A signed-in user may change their own
+password (`POST /api/auth/change-password`, the current one required, every other session signed
+out); accounts, roles, disabling and emails stay with the operators. Create the first
+administrator, once, with the operator commands (the password is typed hidden, or piped):
 
 ```sh
 bun run auth create-admin --email admin@example.com --name "Admin"
