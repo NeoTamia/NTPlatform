@@ -659,7 +659,7 @@ describe("unmounting", () => {
     const abilities = Layer.succeed(RequestAbilities, {
       forRequest: () =>
         Effect.andThen(Effect.sync(asked.resolve), Deferred.await(answer)).pipe(
-          Effect.as(createPlatformAbility(everything))
+          Effect.as({ ability: createPlatformAbility(everything), principal: undefined })
         ),
     });
     const host = makeHost({ abilities });

@@ -8,9 +8,11 @@ export interface LogFields {
   host?: string;
   port?: number;
   plugin?: string;
-  /** The jobs backend the host chose. */
-  backend?: "none" | "postgres" | "bullmq";
   errorType?: string;
+  /** A backend the host chose: for jobs (`none`, `postgres`, `bullmq`) or authentication (`token`, `better-auth`). */
+  backend?: "none" | "postgres" | "bullmq" | "token" | "better-auth";
+  /** A role id, as the authentication backend stores it. */
+  role?: string;
 }
 
 export type Log = (level: "info" | "warn" | "error", event: string, fields?: LogFields) => void;

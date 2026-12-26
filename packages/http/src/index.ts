@@ -4,7 +4,14 @@
  *
  * @module
  */
-export { Forbidden, RequestAbilities, authorize, mayActOnAnyPlugin, type RequestAbilitiesShape } from "./abilities";
+export {
+  Forbidden,
+  RequestAbilities,
+  authorize,
+  mayActOnAnyPlugin,
+  type RequestAbilitiesShape,
+  type RequestCaller,
+} from "./abilities";
 export {
   ApiVersionSunset,
   PluginDisabled,
@@ -16,6 +23,7 @@ export {
   ReloadUnavailable,
   UnknownApiVersion,
   createHttpApp,
+  type HostRoute,
   type HttpApp,
   type HttpAppOptions,
 } from "./app";

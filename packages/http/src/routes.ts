@@ -24,6 +24,7 @@ import {
   type Handler,
   type HttpShape,
   type MountOptions,
+  type Principal,
   type RequestContext,
 } from "@neotamia/ntplatform-sdk/http";
 import { Data, Duration, Effect, Scope } from "effect";
@@ -52,7 +53,11 @@ export interface MountedVersion {
   readonly serve: (
     request: Request,
     path: string,
-    context: { readonly requestId: string; readonly ability: PlatformAbility }
+    context: {
+      readonly requestId: string;
+      readonly ability: PlatformAbility;
+      readonly principal: Principal | undefined;
+    }
   ) => Promise<Response>;
 }
 
@@ -110,7 +115,7 @@ export const makePluginRoutes = (options: PluginRoutesOptions = {}): PluginRoute
     const controller = new AbortController();
     const expired = new AbortController();
     const inFlight = new Set<Promise<void>>();
-    const serve: MountedVersion["serve"] = async (request, path, { requestId, ability }) => {
+    const serve: MountedVersion["serve"] = async (request, path, { requestId, ability, principal }) => {
       // Refused before the handler: the request was not applied.
       if (controller.signal.aborted) throw new MountClosed();
       const signal = AbortSignal.any([request.signal, controller.signal]);
@@ -129,7 +134,7 @@ export const makePluginRoutes = (options: PluginRoutesOptions = {}): PluginRoute
         redirect: request.redirect,
         signal,
       });
-      contexts.set(forwarded, { requestId, ability, log: withRequestId(log, requestId) });
+      contexts.set(forwarded, { requestId, ability, principal, log: withRequestId(log, requestId) });
 
       let finish!: () => void;
       const finished = new Promise<void>(resolve => (finish = resolve));
