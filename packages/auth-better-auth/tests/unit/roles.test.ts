@@ -81,6 +81,18 @@ describe("roles", () => {
     ).toEqual([deny, grant]);
   });
 
+  test("a plugin's denial wins over its own grants, whatever its roles are called", () => {
+    const grant = { action: "read", subject: "Note" } as const;
+    const deny = { action: "read", subject: "Note", inverted: true } as const;
+    // `self` sorts after `banned`: by id alone, its grant would come last and win.
+    expect(
+      rulesOfRoles([
+        { id: "notes:banned", rules: [deny], pluginId: "notes" },
+        { id: "notes:self", rules: [grant], pluginId: "notes" },
+      ])
+    ).toEqual([grant, deny]);
+  });
+
   test("no role restricts the platform's administrator", () => {
     const deny = { action: "manage", subject: "Plugin", inverted: true } as const;
     const rules = rulesOfRoles([

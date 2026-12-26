@@ -98,12 +98,20 @@ const byId = (left: HeldRole, right: HeldRole) => (left.id < right.id ? -1 : lef
  * Rules of a user who holds `roles`. CASL lets a later rule win, so the order decides who may deny:
  *
  * - `platform-admin` grants everything, whatever else the user holds: no role can restrict it;
- * - plugins' roles come first, then the operators' (each by id): an operator's denial overrides a
- *   plugin's grant, never the reverse.
+ * - plugins' roles come first, their grants then their denials (a plugin's denial wins over every
+ *   grant of its own roles, whatever they are called), then the operators' roles by id: an
+ *   operator's denial overrides a plugin's grant, never the reverse.
  */
 export function rulesOfRoles(roles: readonly HeldRole[]): readonly PlatformRule[] {
   if (roles.some(held => held.id === PLATFORM_ADMIN_ROLE.id)) return PLATFORM_ADMIN_ROLE.rules;
   const plugins = roles.filter(held => held.pluginId !== null).toSorted(byId);
   const operators = roles.filter(held => held.pluginId === null).toSorted(byId);
-  return [...plugins, ...operators].flatMap(held => held.rules);
+  // A plugin's denials come after its grants, whatever its roles are called: its subjects are its
+  // own, so they never touch another plugin's rules.
+  const pluginRules = plugins.flatMap(held => held.rules);
+  return [
+    ...pluginRules.filter(rule => rule.inverted !== true),
+    ...pluginRules.filter(rule => rule.inverted === true),
+    ...operators.flatMap(held => held.rules),
+  ];
 }

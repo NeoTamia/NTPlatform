@@ -112,8 +112,10 @@ export interface PlatformRole {
 }
 
 /**
- * The roles a plugin offers, for `definePlugin({ roles })`. Only the type changes: the compiler
- * checks each rule's actions and conditions against the subjects they name.
+ * The roles a plugin offers, for `definePlugin({ roles })`. A user may hold several of them: the
+ * host applies every grant of a plugin's roles first, then every denial (`inverted`), so that a
+ * plugin's denial wins over its own grants whatever its roles are called. Only the type changes:
+ * the compiler checks each rule's actions and conditions against the subjects they name.
  *
  * ```ts
  * roles: defineRoles([{ id: "editor", name: "Note editor", rules: [{ action: ["read", "create"], subject: "Note" }] }])
