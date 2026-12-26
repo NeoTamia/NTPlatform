@@ -8,7 +8,7 @@
  * `maxEntries` entries and `maxBytes` bytes: past either, the least recently used entries go,
  * whatever their namespace. Bytes are those of the keys, values and tags in UTF-8, an estimate of
  * what the cache holds, not of the process's memory. An entry larger than its namespace's budget
- * is not stored. Values are the encoded strings the `Cache` service hands over, so a value read is
+ * is not stored, and evicts nothing (the value it replaces goes). Values are the encoded strings the `Cache` service hands over, so a value read is
  * a copy, as with a remote backend. Expired entries are dropped when read or evicted.
  *
  * @module
@@ -138,6 +138,8 @@ export function makeMemoryCacheStore(options: MemoryCacheOptions = {}): CacheSto
         const previous = namespace.entries.get(key);
         if (previous) remove(previous);
         const size = sizeOf(key, value, tags);
+        // Refused before anything is evicted: storing it would empty the namespace, then drop it.
+        if (size > namespaceBytes) return;
         const entry: Entry = {
           namespace,
           key,
@@ -155,8 +157,7 @@ export function makeMemoryCacheStore(options: MemoryCacheOptions = {}): CacheSto
           keys.add(key);
           namespace.tags.set(tag, keys);
         }
-        // The writer pays first, from its own entries (an entry larger than its budget evicts
-        // itself); then the whole cache, by recency alone.
+        // The writer pays first, from its own entries; then the whole cache, by recency alone.
         for (const oldest of namespace.recency) {
           if (namespace.entries.size <= namespaceEntries && namespace.bytes <= namespaceBytes) break;
           remove(oldest);

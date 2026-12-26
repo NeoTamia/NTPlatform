@@ -102,8 +102,11 @@ describe("memory cache store", () => {
         yield* store.set("noisy", "k1", "123456789", entry);
         yield* store.set("noisy", "k2", "123456789", entry);
         expect(yield* store.get("noisy", "k1")).toEqual(Option.none());
+        yield* store.set("noisy", "small", "1", entry);
         yield* store.set("noisy", "k2", "x".repeat(19), entry);
         expect(yield* store.get("noisy", "k2")).toEqual(Option.none());
+        // Refused without evicting: the namespace keeps what it held.
+        expect(yield* store.get("noisy", "small")).toEqual(Option.some("1"));
         expect(yield* store.get("quiet", "k")).toEqual(Option.some("12345678"));
       })
     );
