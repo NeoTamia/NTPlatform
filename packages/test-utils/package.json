@@ -4,14 +4,22 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./cache": "./src/cache.ts"
   },
   "scripts": {
     "typecheck": "bun check"
   },
+  "dependencies": {
+    "@neotamia/ntplatform-sdk": "workspace:*"
+  },
+  "peerDependencies": {
+    "effect": "catalog:"
+  },
   "devDependencies": {
     "@neotamia/ntplatform-config": "workspace:*",
     "@types/bun": "catalog:",
+    "effect": "catalog:",
     "typescript": "catalog:"
   }
 }
