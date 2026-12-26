@@ -63,6 +63,9 @@ export interface Scenario {
   readonly required: readonly string[];
 }
 
+/** Redis drivers: BullMQ itself must not bring one, it runs on Bun's built-in client. */
+const REDIS_DRIVERS: readonly RegExp[] = [/^(ioredis|redis)$/u, /^@redis\//u];
+
 /** The API on the test database, serving the example plugin, until it logs that it listens. */
 const api = (context: ScenarioContext) => ({
   DATABASE_URL: context.testDatabaseUrl(),
@@ -78,23 +81,28 @@ export const scenarios: readonly Scenario[] = [
     name: "the API on the memory cache serves without loading Redis code",
     project: { kind: "workspace", cwd: "apps/api" },
     entry: "src/index.ts",
-    env: context => ({ ...api(context), CACHE_BACKEND: "memory" }),
+    env: context => ({ ...api(context), CACHE_BACKEND: "memory", JOBS_BACKEND: "postgres" }),
     readyWhen: '"event":"server.started"',
     mustSucceed: true,
     forbidden: OPTIONAL_BACKENDS,
     // The example plugin loads inside `createHost`, after the migrations: the whole startup ran.
-    required: ["@neotamia/ntplatform-cache-memory", "@neotamia/ntplatform-plugin-example"],
+    required: [
+      "@neotamia/ntplatform-cache-memory",
+      "@neotamia/ntplatform-jobs-postgres",
+      "@neotamia/ntplatform-plugin-example",
+    ],
   },
   {
     name: "the API bundle on the memory cache serves without loading Redis code",
     project: { kind: "workspace", cwd: "apps/api" },
     prepare: ["bun", "run", "build"],
     entry: "dist/index.js",
-    env: context => ({ ...api(context), CACHE_BACKEND: "memory" }),
+    env: context => ({ ...api(context), CACHE_BACKEND: "memory", JOBS_BACKEND: "postgres" }),
     readyWhen: '"event":"server.started"',
     mustSucceed: true,
     forbidden: OPTIONAL_BACKENDS,
-    required: ["@neotamia/ntplatform-plugin-example"],
+    // The bundle leaves the jobs backends out: it resolves the chosen one from node_modules.
+    required: ["@neotamia/ntplatform-jobs-postgres", "@neotamia/ntplatform-plugin-example"],
   },
   {
     name: "control: the API entry point on Redis loads the Redis backend",
@@ -111,11 +119,53 @@ export const scenarios: readonly Scenario[] = [
     required: ["@neotamia/ntplatform-cache-redis"],
   },
   {
+    name: "the API without jobs serves without loading a jobs backend",
+    project: { kind: "workspace", cwd: "apps/api" },
+    entry: "src/index.ts",
+    env: context => ({ ...api(context), CACHE_BACKEND: "memory", JOBS_BACKEND: "none" }),
+    readyWhen: '"event":"server.started"',
+    mustSucceed: true,
+    forbidden: [...OPTIONAL_BACKENDS, /^@neotamia\/ntplatform-jobs-/u],
+    required: ["@neotamia/ntplatform-plugin-example"],
+  },
+  {
+    name: "control: the API on BullMQ loads the BullMQ backend, and no Redis driver",
+    project: { kind: "workspace", cwd: "apps/api" },
+    entry: "src/index.ts",
+    // Nothing listens on this Redis port: the startup goes on past the import, then fails.
+    env: context => ({ ...api(context), JOBS_BACKEND: "bullmq", REDIS_URL: "redis://127.0.0.1:1" }),
+    mustSucceed: false,
+    forbidden: REDIS_DRIVERS,
+    required: ["@neotamia/ntplatform-jobs-bullmq", "bullmq"],
+  },
+  {
     name: "an npm project on every package but the optional backends installs and loads none of them",
     project: { kind: "packed", except: OPTIONAL_BACKENDS, dependencies: { effect: "catalog:" } },
     entry: "host.ts",
     mustSucceed: true,
     forbidden: OPTIONAL_BACKENDS,
     required: ["@neotamia/ntplatform-core", "@neotamia/ntplatform-cache-memory"],
+  },
+  {
+    name: "an npm project on the PostgreSQL jobs backend installs and loads no BullMQ",
+    project: { kind: "packed", except: OPTIONAL_BACKENDS, dependencies: { effect: "catalog:" } },
+    entry: "jobs-postgres-host.ts",
+    // No query runs: the database is never reached.
+    env: () => ({ DATABASE_URL: "postgres://modularity:modularity@127.0.0.1:1/modularity_test" }),
+    mustSucceed: true,
+    forbidden: OPTIONAL_BACKENDS,
+    required: ["@neotamia/ntplatform-jobs-postgres"],
+  },
+  {
+    name: "control: an npm project on the BullMQ jobs backend installs BullMQ, and no Redis driver",
+    project: {
+      kind: "packed",
+      except: [/^@neotamia\/ntplatform-cache-redis$/u],
+      dependencies: { effect: "catalog:" },
+    },
+    entry: "jobs-bullmq-host.ts",
+    mustSucceed: true,
+    forbidden: REDIS_DRIVERS,
+    required: ["@neotamia/ntplatform-jobs-bullmq", "bullmq"],
   },
 ];
