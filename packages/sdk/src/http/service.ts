@@ -60,7 +60,13 @@ export interface Principal {
   readonly email?: string;
 }
 
-/** What the host knows about the request a plugin handles. */
+/**
+ * What the host knows about the request a plugin handles.
+ *
+ * With a cookie-based backend, a safe request (`GET`, `HEAD`, `OPTIONS`) passes no origin check,
+ * and a top-level `GET` from another site still carries the session (`SameSite=Lax`): a `GET`
+ * route must never change anything.
+ */
 export interface RequestContext {
   /** Also in the forwarded request's `x-request-id` header. */
   readonly requestId: string;

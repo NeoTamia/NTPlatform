@@ -128,6 +128,18 @@ const anonymous: RequestCaller = { ability: createPlatformAbility(), principal: 
 
 export type BetterAuthBackend = Awaited<ReturnType<typeof createBetterAuthBackend>>;
 
+/** Better Auth's routes the backend closes (404): see `disabledPaths` below. */
+export const DISABLED_PATHS = [
+  "/update-user",
+  "/change-email",
+  "/delete-user",
+  "/request-password-reset",
+  "/forget-password",
+  "/reset-password",
+  "/verify-email",
+  "/send-verification-email",
+];
+
 /** Better Auth's cookies, named `__Host-ntplatform.<name>` over HTTPS. */
 const hostOnlyCookies = Object.fromEntries(
   ["session_token", "session_data", "account_data", "dont_remember", "oauth_state"].map(name => [
@@ -163,6 +175,9 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
     basePath: AUTH_BASE_PATH,
     secret: options.secret,
     database: drizzleAdapter(db, { provider: "pg", schema: betterAuthTables }),
+    // Routes this backend does not offer: accounts change through the operators' commands, and
+    // nothing sends mail yet (a reset or a verification would have no way to reach anybody).
+    disabledPaths: DISABLED_PATHS,
     emailAndPassword: {
       enabled: true,
       disableSignUp: !(options.allowSignUp ?? false),

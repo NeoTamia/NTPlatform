@@ -80,6 +80,11 @@ refused with `503 CLIENT_ADDRESS_UNKNOWN` instead of sharing one counter with ev
   cookie when its `Origin` (or `Referer`) is trusted: the base URL or one of `trustedOrigins`.
   Otherwise the caller is anonymous. Better Auth's own endpoints check the same list, and the
   backend keeps that check on even when `NODE_ENV` is `test`, where Better Auth turns it off.
+- Routes the backend does not offer answer 404: `update-user`, `change-email`, `delete-user`, the
+  password reset and the email verification (nothing sends mail yet). Accounts change through the
+  operator commands.
+- A safe request (`GET`, `HEAD`, `OPTIONS`) passes no origin check, and `SameSite=Lax` sends the
+  cookie with a top-level `GET` from another site: no `GET` route may change anything.
 - Better Auth's errors become RFC 9457 problem documents: its error code as `code` (its slug as
   `type`), a title per code, the host's `requestId`. Its messages stay out.
 
