@@ -9,7 +9,7 @@ import {
   type JobsContractTarget,
 } from "@neotamia/ntplatform-test-utils/jobs-contract";
 import { Effect, Schema } from "effect";
-import { JOBS_SCHEMA, makePostgresJobs, purgePluginJobs, runJobsMigrations } from "../../src";
+import { JOBS_RETENTION_LOCK, JOBS_SCHEMA, makePostgresJobs, purgePluginJobs, runJobsMigrations } from "../../src";
 
 const databaseUrl = testDatabaseUrl();
 await runJobsMigrations(databaseUrl);
@@ -156,5 +156,51 @@ test("a rate limit window starts when its jobs do, not when the claim waited for
     expect((starts[1] ?? 0) - (starts[0] ?? 0)).toBeGreaterThanOrEqual(550);
   } finally {
     await host.close();
+  }
+});
+
+test("one host purges at a time: none while another holds the retention's lock", async () => {
+  const plugin = testPluginId();
+  await client.unsafe(
+    `insert into "${JOBS_SCHEMA}".jobs (plugin, queue, state, payload, max_attempts, backoff_type, backoff_ms,
+       max_backoff_ms, finished_at)
+     select $1, 'old', 'completed', '{}'::jsonb, 1, 'fixed', 1, 1, now() - interval '1 hour'
+     from generate_series(1, 10)`,
+    [plugin]
+  );
+  const remaining = async () => {
+    const [row] = await client.unsafe<{ left: number }[]>(
+      `select count(*)::int as left from "${JOBS_SCHEMA}".jobs where plugin = $1`,
+      [plugin]
+    );
+    return row?.left ?? -1;
+  };
+  const retaining = {
+    ...slowPolling,
+    make: (options: Parameters<typeof slowPolling.make>[0]) =>
+      makePostgresJobs({ databaseUrl, ...options, retention: "1 minute" }).pipe(Effect.orDie),
+  };
+  // Another host is purging: it holds the lock in its transaction.
+  const other = await client.reserve();
+  await other.unsafe("begin");
+  await other.unsafe(`select pg_advisory_xact_lock(${JOBS_RETENTION_LOCK})`);
+  const waiting = await openHost(retaining);
+  try {
+    await Bun.sleep(1_000);
+    expect(await remaining()).toBe(10);
+  } finally {
+    await other.unsafe("commit");
+    other.release();
+    await waiting.close();
+  }
+  // Its round over, the next host's purge goes through.
+  const next = await openHost(retaining);
+  try {
+    await eventually(async () => ((await remaining()) === 0 ? true : undefined), {
+      timeout: 10_000,
+      what: "the purge",
+    });
+  } finally {
+    await next.close();
   }
 });

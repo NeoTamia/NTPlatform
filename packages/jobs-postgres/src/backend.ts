@@ -78,7 +78,8 @@ export interface PostgresJobsOptions {
   readonly maxStalls?: number;
   /**
    * How long finished jobs (and their idempotency keys) are kept. One host at a time deletes the
-   * older ones, by batches, every minute. Defaults to 1 day.
+   * older ones every minute, by batches of finished root jobs: a root's flow goes with it, in the
+   * same statement (`on delete cascade`), however many descendants it has. Defaults to 1 day.
    */
   readonly retention?: Duration.Input;
 }
@@ -178,7 +179,7 @@ const CHANNEL = "ntplatform_jobs";
 const RETENTION_BATCH = 1_000;
 
 /** Transaction-level advisory lock of the retention: one host deletes at a time. */
-const RETENTION_LOCK = Bun.hash.crc32("ntplatform_jobs:retention") | 0;
+export const JOBS_RETENTION_LOCK = Bun.hash.crc32("ntplatform_jobs:retention") | 0;
 
 /** `now()` plus a number of milliseconds, in SQL. */
 const nowPlus = (millis: number) => sql`now() + ${millis}::double precision * interval '1 millisecond'`;
@@ -385,7 +386,7 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
     const purgeBatch = () =>
       db.transaction(async tx => {
         const [locked] = await tx.execute<{ locked: boolean }>(
-          sql`select pg_try_advisory_xact_lock(${RETENTION_LOCK}) as locked`
+          sql`select pg_try_advisory_xact_lock(${JOBS_RETENTION_LOCK}) as locked`
         );
         if (!locked?.locked) return 0;
         const deleted = await tx

@@ -9,7 +9,7 @@
  *
  * @module
  */
-export { makePostgresJobs, type PostgresJobsOptions } from "./backend";
+export { JOBS_RETENTION_LOCK, makePostgresJobs, type PostgresJobsOptions } from "./backend";
 export {
   JOBS_MIGRATIONS_LOCK,
   JOBS_MIGRATIONS_TABLE,
