@@ -3,8 +3,8 @@
  * host that uses the same Redis and key prefix, and outlive a restart.
  *
  * Keys live under `<keyPrefix>:<plugin id>:`, so several hosts can share one Redis with different
- * prefixes. TTLs are Redis' own (`PEXPIRE`). Tags are Redis sets kept consistent by Lua scripts
- * (see `scripts.ts`). Prefix invalidation walks the keys with `SCAN`, never `KEYS`, so it does not
+ * prefixes. TTLs are Redis' own (`PEXPIRE`). Tags are sorted sets scored by expiry, kept consistent
+ * and bounded by Lua scripts (see `scripts.ts`). Prefix invalidation walks the keys with `SCAN`, never `KEYS`, so it does not
  * block the server; entries written while it runs may survive it. Works with Redis 7 or later and
  * with Valkey, standalone: Redis Cluster is not supported.
  *
@@ -38,6 +38,8 @@ export interface RedisCacheOptions {
   readonly operationTimeout?: Duration.Input;
   /** Keys a `SCAN` step asks for while invalidating a prefix. Defaults to 500. */
   readonly scanCount?: number;
+  /** Members of a tag one script handles while invalidating it. Defaults to 500. */
+  readonly tagBatchSize?: number;
 }
 
 /** Key prefix when `keyPrefix` is not given. */
@@ -87,6 +89,10 @@ export function makeRedisCacheStore(
   }
   const scanCount = options.scanCount ?? 500;
   if (!Number.isSafeInteger(scanCount) || scanCount < 1) throw new RangeError("scanCount must be a positive integer");
+  const tagBatchSize = options.tagBatchSize ?? 500;
+  if (!Number.isSafeInteger(tagBatchSize) || tagBatchSize < 1) {
+    throw new RangeError("tagBatchSize must be a positive integer");
+  }
   const timeout = Duration.fromInputUnsafe(options.operationTimeout ?? "2 seconds");
 
   /** Where the keys of a namespace live. Plugin ids hold no `:`: namespaces cannot overlap. */
@@ -187,11 +193,19 @@ export function makeRedisCacheStore(
           return step("0", 0);
         }),
       deleteTag: (namespace, tag) =>
-        within(namespace, keys =>
-          command("invalidateTag", () => evaluate(scripts.deleteTag, [keys.tags + tag], [tag, keys.tags])).pipe(
-            Effect.map(count)
-          )
-        ),
+        within(namespace, keys => {
+          // One script per batch: a large tag never holds the server, or one timeout.
+          const batch = (removed: number): Effect.Effect<number, CacheUnavailable> =>
+            Effect.gen(function* () {
+              const reply = yield* command("invalidateTag", () =>
+                evaluate(scripts.deleteTag, [keys.tags + tag], [tag, keys.tags, tagBatchSize])
+              );
+              const [deleted, handled] = Array.isArray(reply) ? reply.map(count) : [0, 0];
+              const total = removed + (deleted ?? 0);
+              return (handled ?? 0) < tagBatchSize ? total : yield* batch(total);
+            });
+          return batch(0);
+        }),
     };
     return store;
   });

@@ -45,8 +45,72 @@ describe("redis cache store", () => {
     expect(await admin.hget(`${keyPrefix}:layout:v:user:1`, "v")).toBe('"Ada"');
     const ttl = await admin.send("PTTL", [`${keyPrefix}:layout:v:user:1`]);
     expect(ttl).toBeGreaterThan(50_000);
-    expect(await admin.smembers(`${keyPrefix}:layout:t:users`)).toEqual([`${keyPrefix}:layout:v:user:1`]);
+    expect(await admin.send("ZRANGE", [`${keyPrefix}:layout:t:users`, 0, -1])).toEqual([
+      `${keyPrefix}:layout:v:user:1`,
+    ]);
     expect(await admin.send("PTTL", [`${keyPrefix}:layout:t:users`])).toBeGreaterThan(50_000);
+  });
+
+  test("a tag index holds about its live entries under continuous writes, and expires with them", async () => {
+    const tagIndex = `${keyPrefix}:churn:t:users`;
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const cache = makeCache(yield* makeRedisCacheStore({ url, keyPrefix }));
+          for (let index = 0; index < 600; index++) {
+            yield* asPlugin(
+              "churn",
+              cache.set(`user:${index}`, Schema.String, "v", { ttl: "200 millis", tags: ["users"] })
+            );
+            if (index % 10 === 9) yield* Effect.sleep(10);
+          }
+        })
+      )
+    );
+    const members = Number(await admin.send("ZCARD", [tagIndex]));
+    const live = (await admin.scan("0", "MATCH", `${keyPrefix}:churn:v:*`, "COUNT", 10_000))[1].length;
+    // Members expire between the two reads: allow those of one write burst.
+    expect(members).toBeLessThanOrEqual(live + 20);
+    // Without pruning, all 600 would stay.
+    expect(members).toBeLessThan(400);
+    expect(Number(await admin.send("PTTL", [tagIndex]))).toBeLessThanOrEqual(200);
+    await Bun.sleep(300);
+    expect(await admin.exists(tagIndex)).toBe(false);
+  });
+
+  test("a tag index of entries rewritten with a TTL is no longer persistent", async () => {
+    const index = `${keyPrefix}:rewrite:t:t`;
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const cache = makeCache(yield* makeRedisCacheStore({ url, keyPrefix }));
+          for (const key of ["a", "b"]) yield* asPlugin("rewrite", cache.set(key, Schema.String, "v", { tags: ["t"] }));
+          expect(yield* Effect.promise(() => admin.send("PTTL", [index]))).toBe(-1);
+          for (const key of ["a", "b"]) {
+            yield* asPlugin("rewrite", cache.set(key, Schema.String, "v", { ttl: "100 millis", tags: ["t"] }));
+          }
+        })
+      )
+    );
+    expect(Number(await admin.send("PTTL", [index]))).toBeGreaterThan(0);
+    expect(Number(await admin.send("ZCARD", [index]))).toBe(2);
+    await Bun.sleep(200);
+    expect(await admin.exists(index)).toBe(false);
+  });
+
+  test("invalidates a tag in batches", async () => {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const cache = makeCache(yield* makeRedisCacheStore({ url, keyPrefix, tagBatchSize: 2 }));
+          for (let index = 0; index < 5; index++) {
+            yield* asPlugin("batches", cache.set(`k${index}`, Schema.String, "v", { tags: ["t"] }));
+          }
+          expect(yield* asPlugin("batches", cache.invalidateTag("t"))).toBe(5);
+        })
+      )
+    );
+    expect(await admin.exists(`${keyPrefix}:batches:t:t`)).toBe(false);
   });
 
   test("two hosts with different prefixes share a Redis without seeing each other", async () => {

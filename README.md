@@ -175,8 +175,9 @@ dependencies, and the API imports the one `CACHE_BACKEND` names when it starts, 
 | `CACHE_KEY_PREFIX`             | `ntplatform` | `redis`: first segment of every key (`<prefix>:<plugin id>:...`), one per host or environment  |
 
 The memory backend lives in the API process: entries are lost on restart and not shared between
-replicas. The Redis backend uses Bun's native client: Redis TTLs, tags as Redis sets kept exact by
-Lua scripts, prefix invalidation with `SCAN` (never `KEYS`), a 2-second bound on each command, and
+replicas. The Redis backend uses Bun's native client: Redis TTLs, tags as sorted sets scored by
+expiry (Lua scripts keep them exact, drop expired members on each write and expire them with their
+last entry), prefix invalidation with `SCAN` (never `KEYS`), a 2-second bound on each command, and
 the connection closed when the host stops, after its plugins. It needs a standalone Redis 7+ or
 Valkey; Redis Cluster is not supported. For development, `docker compose --profile redis up -d
 redis` starts one on `127.0.0.1:${REDIS_HOST_PORT:-56399}`. A host built on the packages that does

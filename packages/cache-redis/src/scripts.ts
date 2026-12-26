@@ -1,52 +1,88 @@
 /**
  * The Lua scripts that keep an entry and its tags consistent: Redis runs each one atomically, so a
- * concurrent write never sees a value without its tags, or a tag set missing a member.
+ * concurrent write never sees a value without its tags, or a tag index missing a member.
  *
  * Layout, under `<host prefix>:<plugin id>:`:
  * - `v:<key>` is a hash: `v` holds the encoded value, `t` the JSON array of its tags. The hash
  *   carries the entry's TTL.
- * - `t:<tag>` is a set of the value keys tagged `tag`. It lives as long as its longest-lived member,
- *   so a tag set never outlives what it indexes by long, and never expires before it.
+ * - `t:<tag>` is a sorted set of the value keys tagged `tag`, scored by when each one expires, in
+ *   milliseconds of the Redis clock (`+inf` without TTL).
  *
- * Tags are exact: `invalidateTag` removes only the members that still carry the tag. A member that
- * expired stays in its tag sets until they expire or the tag is invalidated, where it is skipped.
+ * Every write to a tag drops its members that expired, so the index holds about as many members as
+ * there are live entries with the tag, however often they are written. The index expires with its
+ * last member (`PEXPIRE AT` its highest score), or never while a member has no TTL. A member that
+ * left the index's tag (rewritten after it expired, or evicted by Redis) is dropped when found.
  *
- * The scripts reach tag sets their caller does not list in `KEYS`, which a standalone Redis or
+ * Tags are exact: `invalidateTag` removes only the members that still carry the tag. It works in
+ * batches, one script each, so a large tag never holds the server for long.
+ *
+ * The scripts reach tag indexes their caller does not list in `KEYS`, which a standalone Redis or
  * Valkey allows but a cluster does not: this backend does not support Redis Cluster.
  *
  * @module
  */
 
+/** Milliseconds of the Redis clock, the one Redis expires keys by. */
+const NOW = `
+local time = redis.call('TIME')
+local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
+`;
+
+/**
+ * `refresh(tagKey)`: expires the index with its last member, never while one has no TTL. Scores
+ * are integers below 2^53: `%.0f` writes them without an exponent.
+ */
+const REFRESH = `
+local function refresh(tagKey)
+  local last = redis.call('ZRANGE', tagKey, 0, 0, 'REV', 'WITHSCORES')
+  if #last == 0 then return end
+  if last[2] == 'inf' then
+    redis.call('PERSIST', tagKey)
+  else
+    redis.call('PEXPIREAT', tagKey, string.format('%.0f', tonumber(last[2])))
+  end
+end
+`;
+
+/** `untag(key, encodedTags, tagPrefix)`: removes `key` from the indexes of its tags. */
+const UNTAG = `
+local function untag(key, encoded, tagPrefix)
+  for _, tag in ipairs(cjson.decode(encoded)) do
+    local tagKey = tagPrefix .. tag
+    redis.call('ZREM', tagKey, key)
+    refresh(tagKey)
+  end
+end
+`;
+
 /** KEYS[1] value key. ARGV: tag key prefix, value, TTL in ms (0: none), tags as JSON. */
-export const SET = `
+export const SET = `${NOW}${REFRESH}${UNTAG}
 local key, tagPrefix, ttl = KEYS[1], ARGV[1], tonumber(ARGV[3])
 local previous = redis.call('HGET', key, 't')
-if previous then
-  for _, tag in ipairs(cjson.decode(previous)) do redis.call('SREM', tagPrefix .. tag, key) end
-end
+if previous then untag(key, previous, tagPrefix) end
 redis.call('DEL', key)
 redis.call('HSET', key, 'v', ARGV[2], 't', ARGV[4])
-if ttl > 0 then redis.call('PEXPIRE', key, ttl) end
+local score = '+inf'
+if ttl > 0 then
+  redis.call('PEXPIRE', key, ttl)
+  score = string.format('%.0f', now + ttl)
+end
 for _, tag in ipairs(cjson.decode(ARGV[4])) do
   local tagKey = tagPrefix .. tag
-  local remaining = redis.call('PTTL', tagKey)
-  redis.call('SADD', tagKey, key)
-  if ttl == 0 then
-    redis.call('PERSIST', tagKey)
-  elseif remaining == -2 or (remaining >= 0 and remaining < ttl) then
-    redis.call('PEXPIRE', tagKey, ttl)
-  end
+  redis.call('ZREMRANGEBYSCORE', tagKey, '-inf', string.format('%.0f', now))
+  redis.call('ZADD', tagKey, score, key)
+  refresh(tagKey)
 end
 return 1
 `;
 
 /** KEYS: value keys. ARGV[1] tag key prefix. Returns how many live entries it removed. */
-export const DELETE = `
+export const DELETE = `${REFRESH}${UNTAG}
 local removed = 0
 for _, key in ipairs(KEYS) do
   local tags = redis.call('HGET', key, 't')
   if tags then
-    for _, tag in ipairs(cjson.decode(tags)) do redis.call('SREM', ARGV[1] .. tag, key) end
+    untag(key, tags, ARGV[1])
     redis.call('DEL', key)
     removed = removed + 1
   end
@@ -54,24 +90,31 @@ end
 return removed
 `;
 
-/** KEYS[1] tag key. ARGV: the tag, tag key prefix. Returns how many live entries it removed. */
-export const DELETE_TAG = `
+/**
+ * KEYS[1] tag index. ARGV: the tag, tag key prefix, batch size. Handles one batch of members and
+ * returns `{ entries removed, members handled }`: fewer members than the batch size means the
+ * index is done.
+ */
+export const DELETE_TAG = `${REFRESH}${UNTAG}
+local tagKey, wanted, tagPrefix = KEYS[1], ARGV[1], ARGV[2]
+local members = redis.call('ZRANGE', tagKey, 0, tonumber(ARGV[3]) - 1)
 local removed = 0
-for _, key in ipairs(redis.call('SMEMBERS', KEYS[1])) do
+for _, key in ipairs(members) do
   local encoded = redis.call('HGET', key, 't')
+  local tagged = false
   if encoded then
-    local tags = cjson.decode(encoded)
-    local tagged = false
-    for _, tag in ipairs(tags) do
-      if tag == ARGV[1] then tagged = true end
-    end
-    if tagged then
-      for _, tag in ipairs(tags) do redis.call('SREM', ARGV[2] .. tag, key) end
-      redis.call('DEL', key)
-      removed = removed + 1
+    for _, tag in ipairs(cjson.decode(encoded)) do
+      if tag == wanted then tagged = true end
     end
   end
+  if tagged then
+    untag(key, encoded, tagPrefix)
+    redis.call('DEL', key)
+    removed = removed + 1
+  else
+    redis.call('ZREM', tagKey, key)
+  end
 end
-redis.call('DEL', KEYS[1])
-return removed
+refresh(tagKey)
+return { removed, #members }
 `;
