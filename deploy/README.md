@@ -89,6 +89,8 @@ docker compose --env-file deploy/production.env -f compose.production.yaml ps
 docker compose --env-file deploy/production.env -f compose.production.yaml logs --tail=100 api
 ```
 
+The API caches in its own memory by default. To share a cache between replicas, add a Redis to the stack and set `CACHE_BACKEND=redis` on the `api` service, with `REDIS_URL_FILE` pointing to a secret that holds the URL (see the README's cache section); the image ships both backends and loads only the chosen one.
+
 Keep `deploy/production.env` and `deploy/secrets/` outside version control. Health checks report readiness; JSON API logs include a server-generated request ID also returned in `x-request-id` and error responses. Only explicit operational fields are logged, not payloads or raw exception messages.
 
 ## Updates

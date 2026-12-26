@@ -1,0 +1,110 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { memoryCacheStore } from "@neotamia/ntplatform-cache-memory";
+import { PluginManager } from "@neotamia/ntplatform-core";
+import { definePlugin, type Logger, type PluginDefinition } from "@neotamia/ntplatform-sdk";
+import { Cache, CacheStore } from "@neotamia/ntplatform-sdk/cache";
+import { Effect, Layer, Option, Schema } from "effect";
+import { loadCacheStore } from "@/cache";
+import { createHost, type Host, type HostOptions } from "@/host";
+
+let host: Host | undefined;
+const silent: Logger = { info() {}, warn() {}, error() {} };
+
+afterEach(async () => {
+  await host?.runtime.dispose();
+  host = undefined;
+});
+
+const start = async (options: Partial<HostOptions>) => {
+  host = await createHost({
+    corsOrigins: [],
+    adminToken: undefined,
+    log: () => {},
+    discovery: { allow: {}, logger: silent },
+    ...options,
+  });
+  return host;
+};
+
+const status = (id: string) => host!.runtime.runPromise(PluginManager.use(manager => manager.status(id)));
+
+/** What each plugin read from the cache, by plugin id. */
+const seen = new Map<string, Option.Option<string>>();
+
+const writer = definePlugin({
+  id: "writer",
+  name: "Writer",
+  requires: [Cache],
+  enable: Effect.gen(function* () {
+    const cache = yield* Cache;
+    yield* cache.set("secret", Schema.String, "of the writer", { tags: ["shared"] });
+    seen.set("writer", yield* cache.get("secret", Schema.String));
+  }),
+});
+
+const reader = definePlugin({
+  id: "reader",
+  name: "Reader",
+  requires: [Cache],
+  enable: Effect.gen(function* () {
+    const cache = yield* Cache;
+    seen.set("reader", yield* cache.get("secret", Schema.String));
+    // Nothing a plugin does reaches the entries of another one.
+    yield* cache.invalidatePrefix("");
+    yield* cache.invalidateTag("shared");
+  }),
+});
+
+describe("host cache", () => {
+  test("gives each plugin its own namespace of the chosen backend", async () => {
+    seen.clear();
+    await start({ cache: memoryCacheStore(), plugins: [writer, reader] });
+    expect((await status("writer")).state).toBe("enabled");
+    expect((await status("reader")).state).toBe("enabled");
+    expect(seen.get("writer")).toEqual(Option.some("of the writer"));
+    expect(seen.get("reader")).toEqual(Option.none());
+    const store = await host!.runtime.runPromise(Effect.serviceOption(CacheStore).pipe(Effect.map(Option.isSome)));
+    // The store stays the host's: plugins only see it through `Cache`.
+    expect(store).toBe(false);
+  });
+
+  test("without a backend, a plugin that requires the cache waits", async () => {
+    await start({ plugins: [writer] });
+    const writerStatus = await status("writer");
+    expect(writerStatus.state).toBe("waiting");
+    expect(writerStatus.waitingFor).toEqual(["ntplatform/Cache"]);
+  });
+
+  test("releases the backend after the plugins stopped", async () => {
+    const events: string[] = [];
+    const tracked = Layer.effect(
+      CacheStore,
+      Effect.acquireRelease(
+        Effect.gen(function* () {
+          return yield* CacheStore;
+        }),
+        () => Effect.sync(() => events.push("backend released"))
+      )
+    ).pipe(Layer.provide(memoryCacheStore()));
+    const plugin: PluginDefinition = definePlugin({
+      id: "tracked",
+      name: "Tracked",
+      requires: [Cache],
+      enable: Effect.addFinalizer(() => Effect.sync(() => events.push("plugin stopped"))),
+    });
+    const started = await start({ cache: tracked, plugins: [plugin] });
+    await started.stop();
+    host = undefined;
+    expect(events).toEqual(["plugin stopped", "backend released"]);
+  });
+
+  test("fails the startup when the backend cannot start", async () => {
+    const broken = Layer.effect(CacheStore, Effect.fail(new Error("unreachable")));
+    await expect(start({ cache: broken })).rejects.toThrow("unreachable");
+  });
+
+  test("loads the memory backend from the environment's choice", async () => {
+    await start({ cache: await loadCacheStore({ backend: "memory", maxEntries: 10 }), plugins: [writer] });
+    expect((await status("writer")).state).toBe("enabled");
+  });
+});

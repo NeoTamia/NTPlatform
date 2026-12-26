@@ -13,6 +13,16 @@ export interface PluginsEnv {
   retrySeconds: number;
 }
 
+/** The cache backend behind the plugins' `Cache` service. */
+export type CacheEnv =
+  | { backend: "memory"; /** Most entries held, across every plugin. */ maxEntries: number }
+  | {
+      backend: "redis";
+      url: string;
+      /** First segment of every key: one per host or environment sharing the Redis. */
+      keyPrefix: string;
+    };
+
 export interface ApiEnv {
   host: string;
   port: number;
@@ -21,6 +31,7 @@ export interface ApiEnv {
   /** Bearer token that grants every permission. Without it, the admin API denies every request. */
   adminToken: string | undefined;
   plugins: PluginsEnv;
+  cache: CacheEnv;
 }
 
 // A leading `*.` allows any subdomain depth, for example worktree-isolated
@@ -87,6 +98,39 @@ function loadPluginsEnv(): PluginsEnv {
   };
 }
 
+const REDIS_PROTOCOLS = new Set([
+  "redis:",
+  "rediss:",
+  "redis+tls:",
+  "redis+unix:",
+  "redis+tls+unix:",
+  "valkey:",
+  "valkeys:",
+]);
+
+/** `CACHE_BACKEND` (`memory` by default, or `redis` with `REDIS_URL`) and its settings. */
+export async function loadCacheEnv(): Promise<CacheEnv> {
+  const backend = process.env.CACHE_BACKEND?.trim() || "memory";
+  if (backend === "memory") {
+    const maxEntries = Number(process.env.CACHE_MAX_ENTRIES?.trim() || "10000");
+    if (!Number.isSafeInteger(maxEntries) || maxEntries < 1) {
+      throw new Error("CACHE_MAX_ENTRIES must be a positive integer");
+    }
+    return { backend, maxEntries };
+  }
+  if (backend !== "redis") throw new Error("CACHE_BACKEND must be memory or redis");
+  const url = await readSecret("REDIS_URL");
+  if (!url) throw new Error("REDIS_URL or REDIS_URL_FILE is required when CACHE_BACKEND is redis");
+  if (!REDIS_PROTOCOLS.has(URL.parse(url)?.protocol ?? "")) {
+    throw new Error("REDIS_URL must be a redis://, rediss:// or valkey:// URL");
+  }
+  const keyPrefix = process.env.CACHE_KEY_PREFIX?.trim() || "ntplatform";
+  if (!/^[A-Za-z0-9._-]{1,64}$/u.test(keyPrefix)) {
+    throw new Error("CACHE_KEY_PREFIX must be 1 to 64 letters, digits, '.', '_' or '-'");
+  }
+  return { backend, url, keyPrefix };
+}
+
 export async function loadApiEnv(): Promise<ApiEnv> {
   const databaseUrl = await readSecret("DATABASE_URL");
   if (!databaseUrl) throw new Error("DATABASE_URL or DATABASE_URL_FILE is required");
@@ -119,5 +163,6 @@ export async function loadApiEnv(): Promise<ApiEnv> {
     databaseUrl,
     adminToken,
     plugins: loadPluginsEnv(),
+    cache: await loadCacheEnv(),
   };
 }
