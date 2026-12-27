@@ -232,18 +232,19 @@ describe("plugin migrations", () => {
     }
   });
 
-  test("a migration fails when the connection holding its lock is lost", async () => {
+  test("a migration stops without applying DDL when the connection holding its lock is lost", async () => {
     const run = runPluginMigrations(databaseUrl, {
       pluginId: "notes",
       folder: migrationsOf("notes"),
-      // Drops the session between the lock and the migrations. Once postgres.js has seen it close,
-      // the next query reconnects silently, on a session that does not hold the lock.
+      // A replacement session would not hold the lock: the migration must not continue on it.
       onLocked: async pid => {
         await client`select pg_terminate_backend(${pid})`;
         await Bun.sleep(100);
       },
     });
-    await expect(run).rejects.toThrow("the connection holding the migration lock was lost");
+    await expect(run).rejects.toThrow();
+    expect(await schemaExists("plugin_notes")).toBe(false);
+    expect(await tablesOf(PLUGIN_MIGRATIONS_SCHEMA)).not.toContain("plugin_notes");
   });
 });
 

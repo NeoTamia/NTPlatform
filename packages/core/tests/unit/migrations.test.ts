@@ -85,6 +85,25 @@ describe("migrations", () => {
     expect(events).toEqual([`migrate ${migrations}`, "enable"]);
   });
 
+  test("cancels a migration when shutdown starts before its cleanup is registered", async () => {
+    let committed = false;
+    const manager = await managerWith(self => ({
+      get migrate() {
+        // Read after the manager's last halting check, but before startCleanup records the run.
+        Effect.runSync(self().halt);
+        return () => Effect.sleep("10 millis").pipe(Effect.andThen(Effect.sync(() => (committed = true))));
+      },
+    }));
+    await run(manager.register(notes()));
+    expect(await run(manager.enable("notes"))).toMatchObject({
+      state: "failed",
+      failure: { reason: "interrupted" },
+    });
+    await Bun.sleep(30);
+    await run(manager.close);
+    expect(committed).toBe(false);
+  });
+
   test("a failed migration leaves the plugin failed without enabling it", async () => {
     let enabled = false;
     const manager = await managerWith(() => ({

@@ -189,6 +189,27 @@ describe("Better Auth backend", () => {
     await backend.revokeRole("rescue@example.test", "platform-admin");
   });
 
+  test("createUser is all or nothing, and the same email can be retried", async () => {
+    const input = { email: "partial@example.test", name: "Partial", password: adminPassword };
+    await sql`create function ntplatform_auth.refuse_account() returns trigger language plpgsql as $$
+      begin raise exception 'refused'; end $$`;
+    await sql`create trigger refuse_account before insert on ntplatform_auth.account
+      for each row execute function ntplatform_auth.refuse_account()`;
+    try {
+      await expect(backend.createUser(input)).rejects.toThrow();
+      expect(await sql`select id from ntplatform_auth.user where email = ${input.email}`).toHaveLength(0);
+    } finally {
+      await sql`drop trigger refuse_account on ntplatform_auth.account`;
+      await sql`drop function ntplatform_auth.refuse_account()`;
+    }
+    await backend.createUser(input);
+    expect(
+      await sql`select a.id from ntplatform_auth.account a
+        join ntplatform_auth.user u on u.id = a.user_id where u.email = ${input.email}`
+    ).toHaveLength(1);
+    await sql`delete from ntplatform_auth.user where email = ${input.email}`;
+  });
+
   test("signs in with an email and a password, as a session cookie", async () => {
     const response = await request("/api/auth/sign-in/email", {
       method: "POST",

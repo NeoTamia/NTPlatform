@@ -5,8 +5,10 @@ import {
   child,
   defineJob,
   encodeFlow,
+  expiredLeaseKeys,
   InvalidJobPayload,
   JobInterrupted,
+  leaseExpiryIntervalMs,
   RateLimitMismatch,
   type JobClient,
   type JobContext,
@@ -83,6 +85,16 @@ test("backoffDelay doubles from the first delay up to maxDelay, or keeps it", ()
   const exponential = { type: "exponential", delay: Duration.millis(100), maxDelay: Duration.millis(500) } as const;
   expect([1, 2, 3, 4, 60].map(n => Duration.toMillis(backoffDelay(exponential, n)))).toEqual([100, 200, 400, 500, 500]);
   expect(Duration.toMillis(backoffDelay({ ...exponential, type: "fixed" }, 4))).toBe(100);
+});
+
+test("lease expiry selects the leases not renewed within half the lease", () => {
+  const running = new Map([
+    ["fresh", { renewedAt: 501 }],
+    ["boundary", { renewedAt: 500 }],
+    ["stale", { renewedAt: 499 }],
+  ]);
+  expect(expiredLeaseKeys(running, 1_000, 1_000)).toEqual(["boundary", "stale"]);
+  expect(leaseExpiryIntervalMs(1_000)).toBe(50);
 });
 
 /** The rate limit key of a job, with or without one of its own. */

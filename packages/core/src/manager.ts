@@ -756,6 +756,8 @@ export const makePluginManager = <HostServices = never>(
         // Interruptible, but only a shutdown interrupts it: the timeout and the caller stop waiting.
         const running = yield* startCleanup(entry, migration, { migration: true });
         op.migrated = true;
+        // The shutdown may have started after the last check but before this cleanup was recorded.
+        if (halting()) running.fiber.interruptUnsafe();
         const outcome = yield* op.restore(untilHalt(Fiber.await(running.fiber), timeout)).pipe(Effect.exit);
         if (Exit.isFailure(outcome)) {
           watch.abandoned = true;

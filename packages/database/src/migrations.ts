@@ -123,9 +123,10 @@ export async function migrateLocked(databaseUrl: string, run: MigrationRun): Pro
     max_lifetime: 0,
     idle_timeout: 0,
     onnotice: () => {},
-    // postgres.js reconnects silently, and a new session no longer holds the lock.
+    // A new session would not hold the lock: end the pool instead of letting postgres.js reconnect.
     onclose: () => {
       closed = true;
+      void client.end({ timeout: 0 });
     },
     ...(run.searchPath === undefined ? {} : { connection: { search_path: run.searchPath } }),
   });
