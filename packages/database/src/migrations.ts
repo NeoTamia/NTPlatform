@@ -117,6 +117,7 @@ export async function migrateLocked(databaseUrl: string, run: MigrationRun): Pro
   if (signal?.aborted) throw new MigrationCancelled("none");
   const lockTimeout = Math.max(1, Math.trunc(run.lockTimeout ?? DEFAULT_LOCK_TIMEOUT_MS));
   let closed = false;
+  let lockAcquired = false;
   // A dedicated single connection holds the session lock across Drizzle's migration transaction.
   const client = postgres(databaseUrl, {
     max: 1,
@@ -158,8 +159,12 @@ export async function migrateLocked(databaseUrl: string, run: MigrationRun): Pro
       await client`create schema if not exists ${client(run.migrationsSchema)}`;
       await client`select pg_advisory_unlock(${MIGRATIONS_LOCK})`;
     }
-    if (typeof run.lock === "number") await waitFor(client`select pg_advisory_lock(${run.lock})`);
-    else await waitFor(client`select pg_advisory_lock(${run.lock[0]}, ${run.lock[1]})`);
+    await waitFor(
+      typeof run.lock === "number"
+        ? client`select pg_advisory_lock(${run.lock})`
+        : client`select pg_advisory_lock(${run.lock[0]}, ${run.lock[1]})`
+    );
+    lockAcquired = true;
     const locked = await currentSession(client);
     session = locked;
     closed = false;
@@ -177,7 +182,7 @@ export async function migrateLocked(databaseUrl: string, run: MigrationRun): Pro
       throw new Error("the connection holding the migration lock was lost; the migrations ran without the lock");
     }
   } catch (error) {
-    if (closed && !signal?.aborted) {
+    if (closed && lockAcquired && !signal?.aborted) {
       // onclose ended the pool (see above): the session that held the lock is gone, and the
       // driver's own error would not say the lock did not hold.
       throw new Error("the connection holding the migration lock was lost", { cause: error });
