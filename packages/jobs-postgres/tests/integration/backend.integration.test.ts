@@ -294,7 +294,8 @@ const lateClaim = async (holdMs: number, gracePeriod: Duration.Input, refuseRele
     const plugin = await host.plugin();
     pluginId = plugin.id;
     if (refuseRelease) {
-      await client.unsafe(`create function "${JOBS_SCHEMA}".refuse_late_release() returns trigger language plpgsql as $$
+      await client.unsafe(`drop trigger if exists refuse_late_release on "${JOBS_SCHEMA}".jobs`);
+      await client.unsafe(`create or replace function "${JOBS_SCHEMA}".refuse_late_release() returns trigger language plpgsql as $$
         begin
           if old.state = 'active' and new.state = 'waiting' and new.queue = 'late-claim' then
             raise exception 'refused';

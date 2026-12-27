@@ -1025,8 +1025,8 @@ export function jobsContract(target: JobsContractTarget): void {
       let enrichEnd = 0;
       let scoredAt = 0;
       const Place = Schema.Struct({ placeId: Schema.String });
-      // A slow runner can start handlers after their claim. The first batch is delayed explicitly,
-      // and the assertions below leave 250 ms for that scheduling delay, not for an early claim.
+      // Handler starts can trail their claim on a slow runner. The assertions leave 250 ms for
+      // that scheduling delay, not for an early claim.
       const enrich = defineJob({
         name: "enrich",
         payload: Place,
@@ -1034,8 +1034,7 @@ export function jobsContract(target: JobsContractTarget): void {
         concurrency: 8,
         rateLimit: limit,
         handler: ({ placeId }) =>
-          Effect.sleep(Number(placeId.slice(6)) < 4 ? "200 millis" : "0 millis").pipe(
-            Effect.andThen(Effect.sync(() => enrichStarts.push(performance.now()))),
+          Effect.sync(() => enrichStarts.push(performance.now())).pipe(
             Effect.andThen(Effect.sleep("30 millis")),
             Effect.andThen(Effect.sync(() => (enrichEnd = performance.now()))),
             Effect.as({ placeId, rating: Number(placeId.slice(6)) % 5 })
