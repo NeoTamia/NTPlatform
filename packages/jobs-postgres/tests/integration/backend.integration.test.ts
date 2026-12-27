@@ -9,7 +9,7 @@ import {
   testPluginId,
   type JobsContractTarget,
 } from "@neotamia/ntplatform-test-utils/jobs-contract";
-import { Effect, Schema } from "effect";
+import { Duration, Effect, Schema } from "effect";
 import { JOBS_RETENTION_LOCK, JOBS_SCHEMA, makePostgresJobs, purgePluginJobs, runJobsMigrations } from "../../src";
 
 const databaseUrl = testDatabaseUrl();
@@ -229,10 +229,10 @@ test("a rate limit window starts when its jobs do, not when the claim waited for
   }
 });
 
-test("a claim answered after shutdown gives its job back", async () => {
+/** A claim whose answer the proxy holds back `holdMs`, then a shutdown within `gracePeriod`. */
+const lateClaim = async (holdMs: number, gracePeriod: Duration.Input) => {
   const direct = new URL(databaseUrl);
   const sockets = new Set<Socket>();
-  let holding = false;
   let claimSeen!: () => void;
   let claimReleased!: () => void;
   const claimed = new Promise<void>(resolve => (claimSeen = resolve));
@@ -243,6 +243,8 @@ test("a claim answered after shutdown gives its job back", async () => {
     sockets.add(upstream);
     let input = "";
     let detected = false;
+    // Per socket pair: a second connection would otherwise hang on the first one's held answer.
+    let holding = false;
     const pending: (string | Uint8Array)[] = [];
     socket.on("data", chunk => {
       input = (input + chunk.toString()).slice(-131072);
@@ -255,7 +257,7 @@ test("a claim answered after shutdown gives its job back", async () => {
           for (const buffered of pending) socket.write(buffered);
           pending.length = 0;
           claimReleased();
-        }, 1500);
+        }, holdMs);
       }
       upstream.write(chunk);
     });
@@ -285,7 +287,7 @@ test("a claim answered after shutdown gives its job back", async () => {
           pollInterval: "50 millis",
         }).pipe(Effect.orDie),
     },
-    { gracePeriod: "100 millis", lease: "5 seconds" }
+    { gracePeriod, lease: "5 seconds" }
   );
   let pluginId: string | undefined;
   try {
@@ -323,6 +325,16 @@ test("a claim answered after shutdown gives its job back", async () => {
     for (const socket of sockets) socket.destroy();
     await new Promise<void>(resolve => proxy.close(() => resolve()));
   }
+};
+
+test("a claim answered after shutdown gives its job back", async () => {
+  // The grace period ends first: the shutdown interrupts the wait, and the answer arrives late.
+  await lateClaim(1_500, "100 millis");
+}, 20_000);
+
+test("a claim answered within the grace period is given back by the loop's handoff", async () => {
+  // The answer lands before the grace ends: the handoff inside the mask releases the rows itself.
+  await lateClaim(300, "3 seconds");
 }, 20_000);
 
 test("one host purges at a time: none while another holds the retention's lock", async () => {

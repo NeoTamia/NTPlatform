@@ -193,14 +193,28 @@ describe("Better Auth backend", () => {
     const input = { email: "partial@example.test", name: "Partial", password: adminPassword };
     await sql`create function ntplatform_auth.refuse_account() returns trigger language plpgsql as $$
       begin raise exception 'refused'; end $$`;
-    await sql`create trigger refuse_account before insert on ntplatform_auth.account
-      for each row execute function ntplatform_auth.refuse_account()`;
     try {
-      await expect(backend.createUser(input)).rejects.toThrow();
+      await sql`create trigger refuse_account before insert on ntplatform_auth.account
+        for each row execute function ntplatform_auth.refuse_account()`;
+      let failure: unknown;
+      try {
+        await backend.createUser(input);
+      } catch (error) {
+        failure = error;
+      }
+      expect(failure).toBeInstanceOf(Error);
+      // Drizzle wraps the driver's error: the trigger's refusal is read through the cause chain,
+      // so this can only pass because the trigger refused the insert.
+      let refused = false;
+      for (let current: unknown = failure, depth = 0; current instanceof Error && depth < 5; depth++) {
+        if (current.message.includes("refused")) refused = true;
+        current = current.cause;
+      }
+      expect(refused).toBe(true);
       expect(await sql`select id from ntplatform_auth.user where email = ${input.email}`).toHaveLength(0);
     } finally {
-      await sql`drop trigger refuse_account on ntplatform_auth.account`;
-      await sql`drop function ntplatform_auth.refuse_account()`;
+      await sql`drop trigger if exists refuse_account on ntplatform_auth.account`;
+      await sql`drop function if exists ntplatform_auth.refuse_account()`;
     }
     await backend.createUser(input);
     expect(

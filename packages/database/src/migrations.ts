@@ -177,6 +177,11 @@ export async function migrateLocked(databaseUrl: string, run: MigrationRun): Pro
       throw new Error("the connection holding the migration lock was lost; the migrations ran without the lock");
     }
   } catch (error) {
+    if (closed && !signal?.aborted) {
+      // onclose ended the pool (see above): the session that held the lock is gone, and the
+      // driver's own error would not say the lock did not hold.
+      throw new Error("the connection holding the migration lock was lost", { cause: error });
+    }
     if (!signal?.aborted) throw error;
     // A cancelled run ends once its session has: its transaction rolled back, its lock released.
     throw new MigrationCancelled((await terminated) ?? "none", { cause: error });

@@ -242,7 +242,7 @@ describe("plugin migrations", () => {
         await Bun.sleep(100);
       },
     });
-    await expect(run).rejects.toThrow();
+    await expect(run).rejects.toThrow("the connection holding the migration lock was lost");
     expect(await schemaExists("plugin_notes")).toBe(false);
     expect(await tablesOf(PLUGIN_MIGRATIONS_SCHEMA)).not.toContain("plugin_notes");
   });

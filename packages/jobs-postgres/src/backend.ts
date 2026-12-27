@@ -376,7 +376,18 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
       opened =>
         Effect.promise(async () => {
           // An interrupted claim can still confirm rows and release them; let that finish before the pool closes.
-          await Promise.race([Promise.allSettled(pendingClaims), Bun.sleep(5_000)]);
+          // A cleared timer, not Bun.sleep: a pending sleep would keep the process alive once the wait has won.
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([
+              Promise.allSettled(pendingClaims),
+              new Promise<void>(resolve => {
+                timer = setTimeout(resolve, RECORD_TIMEOUT_MS);
+              }),
+            ]);
+          } finally {
+            if (timer !== undefined) clearTimeout(timer);
+          }
           await opened.end({ timeout: 5 });
         })
     );
@@ -769,21 +780,28 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
               return full ? { rows, waitMs: window.expired ? intervalMs : window.remainingMs } : { rows };
             });
           };
-          const claim = (free: number) => {
-            const runClaim = async (claimSignal: AbortSignal) => {
-              const claimed = await claimOnce(free);
-              if (claimSignal.aborted) {
-                // The Effect was interrupted, but its SQL was not: give back what it confirms late.
-                await Promise.all(claimed.rows.map(row => Effect.runPromise(release(row))));
-                return { ...claimed, rows: [] };
-              }
-              return claimed;
-            };
-            return Effect.tryPromise({
-              try: claimSignal => trackClaim(runClaim(claimSignal)),
-              catch: cause => new JobsUnavailable({ operation: "work", cause }),
+          const claim = (free: number) =>
+            Effect.suspend(() => {
+              const pending = trackClaim(claimOnce(free));
+              return Effect.tryPromise({
+                try: () => pending,
+                catch: cause => new JobsUnavailable({ operation: "work", cause }),
+              }).pipe(
+                // Interrupted while the claim ran: its SQL may still confirm rows, and the loop's
+                // handoff will never see them. The result or the interrupt wins, never both, so
+                // exactly one side owns the rows: the handoff, or this late release.
+                Effect.onInterrupt(() =>
+                  Effect.sync(() => {
+                    void trackClaim(
+                      pending.then(
+                        claimed => Promise.all(claimed.rows.map(row => Effect.runPromise(release(row)))),
+                        () => {}
+                      )
+                    );
+                  })
+                )
+              );
             });
-          };
 
           /** When the next delayed job of the queue is due, in milliseconds from now. */
           const nextDueMs = query("work", () =>
@@ -954,7 +972,11 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
                   Effect.flatMap(result => {
                     // Do not let closing slip between the claim's answer and its handoff.
                     if (closing) {
-                      return Effect.forEach(result.rows, release, { discard: true }).pipe(Effect.as(result));
+                      // In parallel: each release can wait out its record timeout, inside the
+                      // uninterruptible mask that the shutdown's interrupt waits for.
+                      return Effect.forEach(result.rows, release, { discard: true, concurrency: "unbounded" }).pipe(
+                        Effect.as(result)
+                      );
                     }
                     for (const row of result.rows) start(row, claimedAt);
                     return Effect.succeed(result);

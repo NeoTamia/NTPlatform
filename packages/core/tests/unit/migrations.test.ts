@@ -104,6 +104,37 @@ describe("migrations", () => {
     expect(committed).toBe(false);
   });
 
+  test("a disableAll in that window leaves no migration record behind: retryFailed re-enables the plugin", async () => {
+    let calls = 0;
+    let stopper: Fiber.Fiber<void, never> | undefined;
+    const manager = await managerWith(self => ({
+      get migrate() {
+        calls++;
+        if (calls > 1) return () => Effect.void;
+        // Read after the manager's last halting check, but before startCleanup records the run:
+        // a disableAll, whose shutdown starts before it takes the operation lock.
+        stopper = Effect.runFork(self().disableAll);
+        return () => Effect.sleep("10 millis");
+      },
+    }));
+    await run(manager.register(notes()));
+    await run(manager.register(definePlugin({ id: "other", name: "Other" })));
+    expect(await run(manager.enable("notes"))).toMatchObject({
+      state: "failed",
+      failure: { reason: "interrupted" },
+    });
+    // The disableAll has returned: its shutdown is over and the manager runs again.
+    const started = stopper;
+    if (!started) throw new Error("the migrate getter never ran");
+    await run(Fiber.await(started));
+    // The host runs again, so a retry is allowed. It must not skip the plugin: no migration of
+    // its still runs here, the interrupted run's record having gone with its fiber.
+    await run(manager.enable("other"));
+    expect(await run(manager.retryFailed())).toEqual(["notes"]);
+    expect(await run(manager.status("notes"))).toMatchObject({ state: "enabled" });
+    await run(manager.close);
+  });
+
   test("a failed migration leaves the plugin failed without enabling it", async () => {
     let enabled = false;
     const manager = await managerWith(() => ({
