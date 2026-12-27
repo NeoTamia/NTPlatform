@@ -189,6 +189,41 @@ describe("Better Auth backend", () => {
     await backend.revokeRole("rescue@example.test", "platform-admin");
   });
 
+  test("createUser is all or nothing, and the same email can be retried", async () => {
+    const input = { email: "partial@example.test", name: "Partial", password: adminPassword };
+    await sql`create function ntplatform_auth.refuse_account() returns trigger language plpgsql as $$
+      begin raise exception 'refused'; end $$`;
+    try {
+      await sql`create trigger refuse_account before insert on ntplatform_auth.account
+        for each row execute function ntplatform_auth.refuse_account()`;
+      let failure: unknown;
+      try {
+        await backend.createUser(input);
+      } catch (error) {
+        failure = error;
+      }
+      expect(failure).toBeInstanceOf(Error);
+      // Drizzle wraps the driver's error: the trigger's refusal is read through the cause chain,
+      // so this can only pass because the trigger refused the insert.
+      let refused = false;
+      for (let current: unknown = failure, depth = 0; current instanceof Error && depth < 5; depth++) {
+        if (current.message.includes("refused")) refused = true;
+        current = current.cause;
+      }
+      expect(refused).toBe(true);
+      expect(await sql`select id from ntplatform_auth.user where email = ${input.email}`).toHaveLength(0);
+    } finally {
+      await sql`drop trigger if exists refuse_account on ntplatform_auth.account`;
+      await sql`drop function if exists ntplatform_auth.refuse_account()`;
+    }
+    await backend.createUser(input);
+    expect(
+      await sql`select a.id from ntplatform_auth.account a
+        join ntplatform_auth.user u on u.id = a.user_id where u.email = ${input.email}`
+    ).toHaveLength(1);
+    await sql`delete from ntplatform_auth.user where email = ${input.email}`;
+  });
+
   test("signs in with an email and a password, as a session cookie", async () => {
     const response = await request("/api/auth/sign-in/email", {
       method: "POST",

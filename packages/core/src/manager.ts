@@ -660,10 +660,7 @@ export const makePluginManager = <HostServices = never>(
       Effect.gen(function* () {
         // `forkDetach` never starts the fiber synchronously: the record is in the set before the
         // cleanup can end and remove it.
-        const record: { cleanup?: Cleanup } = {};
-        const fiber = yield* Effect.forkDetach(
-          inRuntime(effect).pipe(Effect.ensuring(Effect.sync(() => record.cleanup && cleanups.delete(record.cleanup))))
-        );
+        const fiber = yield* Effect.forkDetach(inRuntime(effect));
         const cleanup: Cleanup = {
           pluginId: entry.definition.id,
           requires: requiredKeys(entry),
@@ -671,8 +668,11 @@ export const makePluginManager = <HostServices = never>(
           expired: false,
           ...kind,
         };
-        record.cleanup = cleanup;
         cleanups.add(cleanup);
+        // Removed on the fiber's exit, not from inside its effect: a fiber interrupted before it
+        // started never runs its effect, so an `ensuring` there would never run and the record
+        // would stay in the set forever. The observer also fires at once on a fiber already done.
+        fiber.addObserver(() => cleanups.delete(cleanup));
         return cleanup;
       });
 
@@ -756,6 +756,8 @@ export const makePluginManager = <HostServices = never>(
         // Interruptible, but only a shutdown interrupts it: the timeout and the caller stop waiting.
         const running = yield* startCleanup(entry, migration, { migration: true });
         op.migrated = true;
+        // The shutdown may have started after the last check but before this cleanup was recorded.
+        if (halting()) running.fiber.interruptUnsafe();
         const outcome = yield* op.restore(untilHalt(Fiber.await(running.fiber), timeout)).pipe(Effect.exit);
         if (Exit.isFailure(outcome)) {
           watch.abandoned = true;

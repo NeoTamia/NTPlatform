@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { createDatabase } from "@neotamia/ntplatform-database";
 import { testDatabaseUrl } from "@neotamia/ntplatform-database/test-support";
+import { connect, createServer, type Socket } from "node:net";
 import { defineJob } from "@neotamia/ntplatform-sdk/jobs";
 import {
   eventually,
@@ -8,7 +9,7 @@ import {
   testPluginId,
   type JobsContractTarget,
 } from "@neotamia/ntplatform-test-utils/jobs-contract";
-import { Effect, Schema } from "effect";
+import { Duration, Effect, Schema } from "effect";
 import { JOBS_RETENTION_LOCK, JOBS_SCHEMA, makePostgresJobs, purgePluginJobs, runJobsMigrations } from "../../src";
 
 const databaseUrl = testDatabaseUrl();
@@ -227,6 +228,114 @@ test("a rate limit window starts when its jobs do, not when the claim waited for
     await host.close();
   }
 });
+
+/** A claim whose answer the proxy holds back `holdMs`, then a shutdown within `gracePeriod`. */
+const lateClaim = async (holdMs: number, gracePeriod: Duration.Input) => {
+  const direct = new URL(databaseUrl);
+  const sockets = new Set<Socket>();
+  let claimSeen!: () => void;
+  let claimReleased!: () => void;
+  const claimed = new Promise<void>(resolve => (claimSeen = resolve));
+  const released = new Promise<void>(resolve => (claimReleased = resolve));
+  const proxy = createServer(socket => {
+    sockets.add(socket);
+    const upstream = connect(Number(direct.port || 5432), direct.hostname);
+    sockets.add(upstream);
+    let input = "";
+    let detected = false;
+    // Per socket pair: a second connection would otherwise hang on the first one's held answer.
+    let holding = false;
+    const pending: (string | Uint8Array)[] = [];
+    socket.on("data", chunk => {
+      input = (input + chunk.toString()).slice(-131072);
+      if (!detected && input.includes("gen_random_uuid()")) {
+        detected = true;
+        holding = true;
+        claimSeen();
+        setTimeout(() => {
+          holding = false;
+          for (const buffered of pending) socket.write(buffered);
+          pending.length = 0;
+          claimReleased();
+        }, holdMs);
+      }
+      upstream.write(chunk);
+    });
+    upstream.on("data", chunk => {
+      if (holding) pending.push(chunk);
+      else socket.write(chunk);
+    });
+    socket.on("error", () => upstream.destroy());
+    upstream.on("error", () => socket.destroy());
+    socket.on("close", () => upstream.destroy());
+    upstream.on("close", () => socket.destroy());
+  });
+  await new Promise<void>(resolve => proxy.listen(0, "127.0.0.1", resolve));
+  const address = proxy.address();
+  if (address === null || typeof address === "string") throw new Error("the proxy has no TCP port");
+  const proxyUrl = new URL(databaseUrl);
+  proxyUrl.hostname = "127.0.0.1";
+  proxyUrl.port = String(address.port);
+  const host = await openHost(
+    {
+      ...slowPolling,
+      make: options =>
+        makePostgresJobs({
+          databaseUrl: proxyUrl.toString(),
+          ...options,
+          max: 1,
+          pollInterval: "50 millis",
+        }).pipe(Effect.orDie),
+    },
+    { gracePeriod, lease: "5 seconds" }
+  );
+  let pluginId: string | undefined;
+  try {
+    const plugin = await host.plugin();
+    pluginId = plugin.id;
+    let runs = 0;
+    const job = defineJob({
+      name: "late-claim",
+      payload: Schema.Struct({}),
+      handler: () => Effect.sync(() => runs++),
+    });
+    await plugin.run(plugin.jobs.enqueue(job, {}));
+    await plugin.run(plugin.jobs.work(job));
+    await claimed;
+    await Bun.sleep(200);
+    await host.close();
+    await released;
+    const row = await eventually(
+      async () => {
+        const [current] = await client.unsafe<{ state: string; attempts: number; stalls: number }[]>(
+          `select state, attempts, stalls from "${JOBS_SCHEMA}".jobs where plugin = $1`,
+          [plugin.id]
+        );
+        return current?.state === "waiting" ? current : undefined;
+      },
+      { timeout: 5_000, what: "the late claim to be released" }
+    );
+    expect(row).toEqual({ state: "waiting", attempts: 0, stalls: 0 });
+    expect(runs).toBe(0);
+  } finally {
+    await host.close().catch(() => {});
+    if (pluginId !== undefined) {
+      await client.unsafe(`delete from "${JOBS_SCHEMA}".jobs where plugin = $1`, [pluginId]);
+    }
+    for (const socket of sockets) socket.destroy();
+    await new Promise<void>(resolve => proxy.close(() => resolve()));
+  }
+};
+
+test("a claim answered after shutdown gives its job back", async () => {
+  // The grace period ends first: the shutdown interrupts the wait, and the answer arrives late.
+  await lateClaim(1_500, "100 millis");
+}, 20_000);
+
+test("a claim answered within the grace period is given back by the loop's handoff", async () => {
+  // The answer lands before the grace ends: the handoff inside the mask releases the rows itself.
+  await lateClaim(300, "3 seconds");
+}, 20_000);
 
 test("one host purges at a time: none while another holds the retention's lock", async () => {
   const plugin = testPluginId();

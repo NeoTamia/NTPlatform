@@ -17,8 +17,8 @@ export type AppRule = RawRuleOf<AppAbility>;
 export type AbilitySource = () => AppRule[] | Promise<AppRule[]>;
 
 /**
- * Placeholder source until authentication lands: everything is allowed.
- * TODO(auth): load the signed-in user's rules from the API instead.
+ * Development-token playground source: everything is allowed. Authentication layers replace it
+ * through `ntplatform:ability-source` with the signed-in user's rules.
  */
 export const placeholderAbilitySource: AbilitySource = () => [{ action: "manage", subject: "all" }];
 

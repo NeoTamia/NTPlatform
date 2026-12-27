@@ -451,12 +451,11 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
 
   /**
    * Creates an account as Better Auth's own sign-up does (the user, then a `credential` account
-   * holding the password's hash), on `executor`: the pool, or the transaction of a caller that
-   * must not leave an account behind when it fails.
+   * holding the password's hash), in the caller's transaction, so a failure leaves no account behind.
    */
   const createAccount = async (
     input: { readonly email: string; readonly name: string; readonly password: string },
-    executor: Pick<Database, "insert" | "select"> = db
+    executor: Pick<Database, "insert" | "select">
   ): Promise<string> => {
     const email = input.email.trim().toLowerCase();
     const name = input.name.trim();
@@ -767,7 +766,13 @@ export function createBetterAuthBackend(options: BetterAuthBackendOptions) {
     },
 
     /** Creates an account with an email and a password. It holds no role. */
-    createUser: createAccount,
+    async createUser(input: {
+      readonly email: string;
+      readonly name: string;
+      readonly password: string;
+    }): Promise<string> {
+      return await db.transaction(tx => createAccount(input, tx));
+    },
 
     /**
      * Creates the first administrator: an account holding the platform's administrator role, in one

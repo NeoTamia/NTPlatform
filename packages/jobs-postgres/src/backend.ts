@@ -39,7 +39,9 @@ import {
   decodeResult,
   encodeFlow,
   encodePayload,
+  expiredLeaseKeys,
   isJobName,
+  leaseExpiryIntervalMs,
   type AnyJob,
   type ChildJobFailed,
   type FlowFailed,
@@ -151,15 +153,6 @@ function makeSignal(): Signal {
       }),
   };
 }
-
-/**
- * Share of the lease after which a job whose lease was not renewed is interrupted. The check runs
- * every twentieth of the lease, so the interruption comes by 0.55 of the lease after the last
- * renewal: before another host may take the job (once the lease ended), with the renewal period
- * (a third, BullMQ: a quarter, of the lease) to spare for when that renewal was. A healthy lease,
- * renewed every period, stays below unless a renewal takes longer than a sixth of the lease.
- */
-const EXPIRY_SHARE = 0.5;
 
 /** How long recording the outcome of an attempt may take, in milliseconds. */
 const RECORD_TIMEOUT_MS = 5_000;
@@ -369,9 +362,34 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
     const graceMs = Duration.toMillis(Duration.fromInputUnsafe(options.gracePeriod ?? "5 seconds"));
     const retentionMs = Duration.toMillis(Duration.fromInputUnsafe(options.retention ?? "1 day"));
     const maxStalls = options.maxStalls ?? 1;
+    const pendingClaims = new Set<Promise<unknown>>();
+    const trackClaim = <A>(promise: Promise<A>): Promise<A> => {
+      pendingClaims.add(promise);
+      void promise.then(
+        () => pendingClaims.delete(promise),
+        () => pendingClaims.delete(promise)
+      );
+      return promise;
+    };
     const client = yield* Effect.acquireRelease(
       Effect.sync(() => postgres(options.databaseUrl, { max: options.max ?? 5, onnotice: () => {} })),
-      opened => Effect.promise(() => opened.end({ timeout: 5 }))
+      opened =>
+        Effect.promise(async () => {
+          // An interrupted claim can still confirm rows and release them; let that finish before the pool closes.
+          // A cleared timer, not Bun.sleep: a pending sleep would keep the process alive once the wait has won.
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([
+              Promise.allSettled(pendingClaims),
+              new Promise<void>(resolve => {
+                timer = setTimeout(resolve, RECORD_TIMEOUT_MS);
+              }),
+            ]);
+          } finally {
+            if (timer !== undefined) clearTimeout(timer);
+          }
+          await opened.end({ timeout: 5 });
+        })
     );
     const db = drizzle({ client });
     /** Workers of this host, by plugin and queue, to wake when a job of theirs is ready. */
@@ -727,41 +745,62 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
               );
 
           /** Takes up to `free` jobs; `waitMs` says when the rate limit lets the next one start. */
-          const claim = (free: number) =>
-            query("work", async (): Promise<{ readonly rows: Claimed[]; readonly waitMs?: number }> => {
-              if (rateLimit === undefined) return { rows: await claimRows(db, free) };
-              return db.transaction(async tx => {
-                const [window] = await tx
-                  .select({
-                    count: rateLimits.windowCount,
-                    expired: sql<boolean>`${rateLimits.windowStartedAt} is null
-                      or ${rateLimits.windowStartedAt} + ${intervalMs}::double precision * interval '1 millisecond'
-                        <= clock_timestamp()`,
-                    remainingMs: sql<number>`coalesce(extract(epoch from (${rateLimits.windowStartedAt}
-                      + ${intervalMs}::double precision * interval '1 millisecond' - clock_timestamp())) * 1000, 0)::float8`,
+          const claimOnce = async (free: number): Promise<{ readonly rows: Claimed[]; readonly waitMs?: number }> => {
+            if (rateLimit === undefined) return { rows: await claimRows(db, free) };
+            return db.transaction(async tx => {
+              const [window] = await tx
+                .select({
+                  count: rateLimits.windowCount,
+                  expired: sql<boolean>`${rateLimits.windowStartedAt} is null
+                    or ${rateLimits.windowStartedAt} + ${intervalMs}::double precision * interval '1 millisecond'
+                      <= clock_timestamp()`,
+                  remainingMs: sql<number>`coalesce(extract(epoch from (${rateLimits.windowStartedAt}
+                    + ${intervalMs}::double precision * interval '1 millisecond' - clock_timestamp())) * 1000, 0)::float8`,
+                })
+                .from(rateLimits)
+                .where(and(eq(rateLimits.plugin, plugin), eq(rateLimits.limiter, rateLimit.key)))
+                .for("update");
+              if (!window) throw new Error("the rate limit of the job is not recorded");
+              const used = window.expired ? 0 : window.count;
+              const allowed = rateLimit.limit - used;
+              if (allowed <= 0) return { rows: [], waitMs: window.remainingMs };
+              const rows = await claimRows(tx, Math.min(free, allowed));
+              if (rows.length > 0) {
+                await tx
+                  .update(rateLimits)
+                  .set({
+                    windowCount: used + rows.length,
+                    // When the jobs started, not when the transaction did: it may have waited
+                    // for the window's lock, and a window dated earlier would end too soon.
+                    ...(window.expired ? { windowStartedAt: sql`clock_timestamp()` } : {}),
                   })
-                  .from(rateLimits)
-                  .where(and(eq(rateLimits.plugin, plugin), eq(rateLimits.limiter, rateLimit.key)))
-                  .for("update");
-                if (!window) throw new Error("the rate limit of the job is not recorded");
-                const used = window.expired ? 0 : window.count;
-                const allowed = rateLimit.limit - used;
-                if (allowed <= 0) return { rows: [], waitMs: window.remainingMs };
-                const rows = await claimRows(tx, Math.min(free, allowed));
-                if (rows.length > 0) {
-                  await tx
-                    .update(rateLimits)
-                    .set({
-                      windowCount: used + rows.length,
-                      // When the jobs started, not when the transaction did: it may have waited
-                      // for the window's lock, and a window dated earlier would end too soon.
-                      ...(window.expired ? { windowStartedAt: sql`clock_timestamp()` } : {}),
-                    })
-                    .where(and(eq(rateLimits.plugin, plugin), eq(rateLimits.limiter, rateLimit.key)));
-                }
-                const full = used + rows.length >= rateLimit.limit;
-                return full ? { rows, waitMs: window.expired ? intervalMs : window.remainingMs } : { rows };
-              });
+                  .where(and(eq(rateLimits.plugin, plugin), eq(rateLimits.limiter, rateLimit.key)));
+              }
+              const full = used + rows.length >= rateLimit.limit;
+              return full ? { rows, waitMs: window.expired ? intervalMs : window.remainingMs } : { rows };
+            });
+          };
+          const claim = (free: number) =>
+            Effect.suspend(() => {
+              const pending = trackClaim(claimOnce(free));
+              return Effect.tryPromise({
+                try: () => pending,
+                catch: cause => new JobsUnavailable({ operation: "work", cause }),
+              }).pipe(
+                // Interrupted while the claim ran: its SQL may still confirm rows, and the loop's
+                // handoff will never see them. The result or the interrupt wins, never both, so
+                // exactly one side owns the rows: the handoff, or this late release.
+                Effect.onInterrupt(() =>
+                  Effect.sync(() => {
+                    void trackClaim(
+                      pending.then(
+                        claimed => Promise.all(claimed.rows.map(row => Effect.runPromise(release(row)))),
+                        () => {}
+                      )
+                    );
+                  })
+                )
+              );
             });
 
           /** When the next delayed job of the queue is due, in milliseconds from now. */
@@ -928,13 +967,23 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
                 continue;
               }
               const claimedAt = Date.now();
-              const claimed = yield* claim(free);
-              if (closing) {
-                // Taken while the worker started to close: given back at once.
-                yield* Effect.forEach(claimed.rows, release, { discard: true });
-                break;
-              }
-              for (const row of claimed.rows) start(row, claimedAt);
+              const claimed = yield* Effect.uninterruptibleMask(restore =>
+                restore(claim(free)).pipe(
+                  Effect.flatMap(result => {
+                    // Do not let closing slip between the claim's answer and its handoff.
+                    if (closing) {
+                      // In parallel: each release can wait out its record timeout, inside the
+                      // uninterruptible mask that the shutdown's interrupt waits for.
+                      return Effect.forEach(result.rows, release, { discard: true, concurrency: "unbounded" }).pipe(
+                        Effect.as(result)
+                      );
+                    }
+                    for (const row of result.rows) start(row, claimedAt);
+                    return Effect.succeed(result);
+                  })
+                )
+              );
+              if (closing) break;
               if (claimed.waitMs !== undefined) {
                 yield* signal.wait(Math.min(pollMs, Math.max(1, claimed.waitMs)));
                 continue;
@@ -983,12 +1032,8 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
           );
           /** Interrupts the jobs whose lease this host could not renew in time: on its own schedule. */
           const expiry = Effect.sync(() => {
-            const expired = Date.now() - leaseMs * EXPIRY_SHARE;
-            drop(
-              [...running].filter(([, entry]) => entry.renewedAt <= expired).map(([token]) => token),
-              "expired"
-            );
-          }).pipe(Effect.repeat(Schedule.spaced(Duration.millis(leaseMs / 20))));
+            drop(expiredLeaseKeys(running, leaseMs), "expired");
+          }).pipe(Effect.repeat(Schedule.spaced(Duration.millis(leaseExpiryIntervalMs(leaseMs)))));
 
           /** Gives back, or fails, the jobs of the queue whose holder went away. */
           const sweep = query("work", () =>
