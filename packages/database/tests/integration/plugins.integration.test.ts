@@ -13,7 +13,7 @@ import { definePlugin, type Logger, type PluginDefinition } from "@neotamia/ntpl
 import { PluginDatabase, connectPluginDatabase, type PluginDb } from "@neotamia/ntplatform-sdk/database";
 import { sql } from "drizzle-orm";
 import { Context, Effect } from "effect";
-import postgres from "postgres";
+import postgres, { PostgresError } from "postgres";
 import {
   STUCK_GATE,
   brokenPlugin,
@@ -245,6 +245,32 @@ describe("plugin migrations", () => {
     await expect(run).rejects.toThrow("the connection holding the migration lock was lost");
     expect(await schemaExists("plugin_notes")).toBe(false);
     expect(await tablesOf(PLUGIN_MIGRATIONS_SCHEMA)).not.toContain("plugin_notes");
+  });
+
+  test("a connection lost while waiting for the lock keeps the driver error", async () => {
+    const [classId, objectId] = pluginMigrationLock("notes");
+    const holder = await client.reserve();
+    await holder`select pg_advisory_lock(${classId}, ${objectId})`;
+    const run = runPluginMigrations(databaseUrl, {
+      pluginId: "notes",
+      folder: migrationsOf("notes"),
+      timeout: "10 seconds",
+    });
+    try {
+      const waitingPid = async () => (await migrationLockHolders("notes")).find(row => !row.granted)?.pid;
+      await eventually(async () => (await waitingPid()) !== undefined);
+      const pid = await waitingPid();
+      if (pid === undefined) throw new Error("the migration is not waiting for the lock");
+      await client`select pg_terminate_backend(${pid})`;
+      const error: unknown = await run.catch((cause: unknown) => cause);
+      expect(error).toBeInstanceOf(PostgresError);
+      expect((error as PostgresError).code).toBe("57P01");
+      expect((error as Error).message).not.toContain("the connection holding the migration lock was lost");
+    } finally {
+      await holder`select pg_advisory_unlock_all()`;
+      holder.release();
+      await run.catch(() => {});
+    }
   });
 });
 

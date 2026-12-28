@@ -1,4 +1,5 @@
 export { KNOWN_ERROR_NAMES, UNKNOWN_ERROR_TYPE, errorType, withoutErrors } from "./error-type";
+export { expiredLeaseKeys, leaseExpiryIntervalMs } from "./lease";
 export {
   DuplicatePlugin,
   InvalidPlugin,

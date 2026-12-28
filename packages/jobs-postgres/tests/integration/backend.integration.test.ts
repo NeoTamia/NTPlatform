@@ -230,7 +230,7 @@ test("a rate limit window starts when its jobs do, not when the claim waited for
 });
 
 /** A claim whose answer the proxy holds back `holdMs`, then a shutdown within `gracePeriod`. */
-const lateClaim = async (holdMs: number, gracePeriod: Duration.Input) => {
+const lateClaim = async (holdMs: number, gracePeriod: Duration.Input, refuseRelease = false) => {
   const direct = new URL(databaseUrl);
   const sockets = new Set<Socket>();
   let claimSeen!: () => void;
@@ -293,6 +293,18 @@ const lateClaim = async (holdMs: number, gracePeriod: Duration.Input) => {
   try {
     const plugin = await host.plugin();
     pluginId = plugin.id;
+    if (refuseRelease) {
+      await client.unsafe(`drop trigger if exists refuse_late_release on "${JOBS_SCHEMA}".jobs`);
+      await client.unsafe(`create or replace function "${JOBS_SCHEMA}".refuse_late_release() returns trigger language plpgsql as $$
+        begin
+          if old.state = 'active' and new.state = 'waiting' and new.queue = 'late-claim' then
+            raise exception 'refused';
+          end if;
+          return new;
+        end $$`);
+      await client.unsafe(`create trigger refuse_late_release before update on "${JOBS_SCHEMA}".jobs
+        for each row execute function "${JOBS_SCHEMA}".refuse_late_release()`);
+    }
     let runs = 0;
     const job = defineJob({
       name: "late-claim",
@@ -305,6 +317,19 @@ const lateClaim = async (holdMs: number, gracePeriod: Duration.Input) => {
     await Bun.sleep(200);
     await host.close();
     await released;
+    if (refuseRelease) {
+      await eventually(
+        () => (plugin.logs.some(entry => entry.message === "late job release failed") ? true : undefined),
+        { timeout: 5_000, what: "the late release failure to be logged" }
+      );
+      expect(plugin.logs).toContainEqual({
+        level: "error",
+        message: "late job release failed",
+        data: { job: "late-claim", id: expect.any(String), errorType: "JobsUnavailable" },
+      });
+      expect(JSON.stringify(plugin.logs)).not.toContain("refused");
+      return;
+    }
     const row = await eventually(
       async () => {
         const [current] = await client.unsafe<{ state: string; attempts: number; stalls: number }[]>(
@@ -319,6 +344,10 @@ const lateClaim = async (holdMs: number, gracePeriod: Duration.Input) => {
     expect(runs).toBe(0);
   } finally {
     await host.close().catch(() => {});
+    if (refuseRelease) {
+      await client.unsafe(`drop trigger if exists refuse_late_release on "${JOBS_SCHEMA}".jobs`);
+      await client.unsafe(`drop function if exists "${JOBS_SCHEMA}".refuse_late_release()`);
+    }
     if (pluginId !== undefined) {
       await client.unsafe(`delete from "${JOBS_SCHEMA}".jobs where plugin = $1`, [pluginId]);
     }
@@ -330,6 +359,10 @@ const lateClaim = async (holdMs: number, gracePeriod: Duration.Input) => {
 test("a claim answered after shutdown gives its job back", async () => {
   // The grace period ends first: the shutdown interrupts the wait, and the answer arrives late.
   await lateClaim(1_500, "100 millis");
+}, 20_000);
+
+test("a late release failure is logged without its error text", async () => {
+  await lateClaim(1_500, "100 millis", true);
 }, 20_000);
 
 test("a claim answered within the grace period is given back by the loop's handoff", async () => {

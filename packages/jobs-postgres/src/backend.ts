@@ -27,7 +27,7 @@
  *
  * @module
  */
-import { errorType } from "@neotamia/ntplatform-core";
+import { errorType, expiredLeaseKeys, leaseExpiryIntervalMs } from "@neotamia/ntplatform-core";
 import { Plugin, type Logger } from "@neotamia/ntplatform-sdk";
 import {
   InvalidJobResult,
@@ -39,9 +39,7 @@ import {
   decodeResult,
   encodeFlow,
   encodePayload,
-  expiredLeaseKeys,
   isJobName,
-  leaseExpiryIntervalMs,
   type AnyJob,
   type ChildJobFailed,
   type FlowFailed,
@@ -794,7 +792,18 @@ export const makePostgresJobs = (options: PostgresJobsOptions): Effect.Effect<Jo
                   Effect.sync(() => {
                     void trackClaim(
                       pending.then(
-                        claimed => Promise.all(claimed.rows.map(row => Effect.runPromise(release(row)))),
+                        claimed =>
+                          Promise.all(
+                            claimed.rows.map(row =>
+                              Effect.runPromise(release(row)).catch(cause =>
+                                log.error("late job release failed", {
+                                  ...fields,
+                                  id: String(row.id),
+                                  errorType: errorType(cause),
+                                })
+                              )
+                            )
+                          ),
                         () => {}
                       )
                     );
