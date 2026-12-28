@@ -32,15 +32,15 @@
     "@iconify-json/lucide": "catalog:",
     "@neotamia/ntplatform-api-client": "workspace:*",
     "@neotamia/ntplatform-contracts": "workspace:*",
-    "@neotamia/ntplatform-sdk": "workspace:*",
-    "@nuxt/ui": "catalog:",
-    "tailwindcss": "catalog:"
+    "@neotamia/ntplatform-sdk": "workspace:*"
   },
   "peerDependencies": {
     "@casl/ability": "catalog:",
     "@casl/vue": "catalog:",
+    "@nuxt/ui": "catalog:",
     "effect": "catalog:",
     "nuxt": "catalog:",
+    "tailwindcss": "catalog:",
     "vue": "catalog:",
     "vue-router": "catalog:"
   },
@@ -48,11 +48,13 @@
     "@casl/ability": "catalog:",
     "@casl/vue": "catalog:",
     "@neotamia/ntplatform-config": "workspace:*",
+    "@nuxt/ui": "catalog:",
     "@types/bun": "catalog:",
     "@typescript/native": "catalog:",
     "@vue/content-mapper": "catalog:",
     "effect": "catalog:",
     "nuxt": "catalog:",
+    "tailwindcss": "catalog:",
     "typescript": "catalog:vue-compiler",
     "vue": "catalog:",
     "vue-router": "catalog:"
