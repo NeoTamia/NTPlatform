@@ -18,7 +18,7 @@
     },
     "apps/api": {
       "name": "@neotamia/ntplatform-api",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "dependencies": {
         "@casl/ability": "catalog:",
         "@neotamia/ntplatform-auth-better-auth": "workspace:*",
@@ -43,7 +43,7 @@
     },
     "apps/web": {
       "name": "@neotamia/ntplatform-web",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "dependencies": {
         "@casl/ability": "catalog:",
         "@casl/vue": "catalog:",
@@ -72,7 +72,7 @@
     },
     "packages/api-client": {
       "name": "@neotamia/ntplatform-api-client",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "dependencies": {
         "@elysia/eden": "catalog:",
       },
@@ -93,7 +93,7 @@
     },
     "packages/auth-better-auth": {
       "name": "@neotamia/ntplatform-auth-better-auth",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "dependencies": {
         "@neotamia/ntplatform-database": "workspace:*",
         "@neotamia/ntplatform-http": "workspace:*",
@@ -121,7 +121,7 @@
     },
     "packages/cache-memory": {
       "name": "@neotamia/ntplatform-cache-memory",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "dependencies": {
         "@neotamia/ntplatform-sdk": "workspace:*",
       },
@@ -138,7 +138,7 @@
     },
     "packages/cache-redis": {
       "name": "@neotamia/ntplatform-cache-redis",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "dependencies": {
         "@neotamia/ntplatform-sdk": "workspace:*",
       },
@@ -159,7 +159,7 @@
     },
     "packages/contracts": {
       "name": "@neotamia/ntplatform-contracts",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "dependencies": {
         "@neotamia/ntplatform-sdk": "workspace:*",
       },
@@ -177,7 +177,7 @@
     },
     "packages/core": {
       "name": "@neotamia/ntplatform-core",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "dependencies": {
         "@neotamia/ntplatform-sdk": "workspace:*",
       },
@@ -193,7 +193,7 @@
     },
     "packages/dashboard": {
       "name": "@neotamia/ntplatform-dashboard",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "dependencies": {
         "@iconify-json/lucide": "catalog:",
         "@neotamia/ntplatform-api-client": "workspace:*",
@@ -228,7 +228,7 @@
     },
     "packages/database": {
       "name": "@neotamia/ntplatform-database",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "dependencies": {
         "@neotamia/ntplatform-contracts": "workspace:*",
         "@neotamia/ntplatform-core": "workspace:*",
@@ -250,7 +250,7 @@
     },
     "packages/http": {
       "name": "@neotamia/ntplatform-http",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "dependencies": {
         "@elysia/cors": "catalog:",
         "@neotamia/ntplatform-contracts": "workspace:*",
@@ -273,7 +273,7 @@
     },
     "packages/jobs-bullmq": {
       "name": "@neotamia/ntplatform-jobs-bullmq",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "dependencies": {
         "@neotamia/ntplatform-core": "workspace:*",
         "@neotamia/ntplatform-sdk": "workspace:*",
@@ -292,7 +292,7 @@
     },
     "packages/jobs-postgres": {
       "name": "@neotamia/ntplatform-jobs-postgres",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "dependencies": {
         "@neotamia/ntplatform-core": "workspace:*",
         "@neotamia/ntplatform-database": "workspace:*",
@@ -315,7 +315,7 @@
     },
     "packages/sdk": {
       "name": "@neotamia/ntplatform-sdk",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "devDependencies": {
         "@casl/ability": "catalog:",
         "@elysia/eden": "catalog:",
