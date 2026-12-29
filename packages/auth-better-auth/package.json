@@ -1,6 +1,6 @@
 {
   "name": "@neotamia/ntplatform-auth-better-auth",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Better Auth backend of NTPlatform: accounts, cookie sessions and roles turned into CASL abilities.",
   "license": "GPL-3.0-only",
   "repository": {

@@ -1,6 +1,6 @@
 {
   "name": "@neotamia/ntplatform-contracts",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Framework-independent contracts shared by the NTPlatform API and dashboard.",
   "license": "GPL-3.0-only",
   "repository": {

@@ -1,6 +1,6 @@
 {
   "name": "@neotamia/ntplatform-cache-redis",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Redis NTPlatform cache backend, on Bun's native Redis client.",
   "license": "GPL-3.0-only",
   "repository": {
