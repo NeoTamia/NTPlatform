@@ -1,6 +1,6 @@
 {
   "name": "@neotamia/ntplatform-dashboard",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Nuxt layer with the NTPlatform dashboard shell, the plugin admin pages and plugin layer discovery.",
   "license": "GPL-3.0-only",
   "repository": {

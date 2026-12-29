@@ -1,6 +1,6 @@
 {
   "name": "@neotamia/ntplatform-http",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "NTPlatform host HTTP layer: the Elysia app, the admin API, the plugin gate and CORS.",
   "license": "GPL-3.0-only",
   "repository": {

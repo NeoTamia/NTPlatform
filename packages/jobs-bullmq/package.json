@@ -1,6 +1,6 @@
 {
   "name": "@neotamia/ntplatform-jobs-bullmq",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "BullMQ and Redis backend of the NTPlatform jobs port, on Bun's built-in Redis client.",
   "license": "GPL-3.0-only",
   "repository": {

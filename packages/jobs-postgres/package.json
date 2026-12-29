@@ -1,6 +1,6 @@
 {
   "name": "@neotamia/ntplatform-jobs-postgres",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "PostgreSQL backend of the NTPlatform jobs port: queues, retries, rate limits, flows and cron, without Redis.",
   "license": "GPL-3.0-only",
   "repository": {

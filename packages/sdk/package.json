@@ -1,6 +1,6 @@
 {
   "name": "@neotamia/ntplatform-sdk",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Public API that every NTPlatform plugin builds against.",
   "license": "GPL-3.0-only",
   "repository": {
