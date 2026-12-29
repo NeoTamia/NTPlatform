@@ -455,14 +455,17 @@ const uninterrupted = (): Operation => ({ restore: effect => effect, interrupted
 /** Keys a plugin may list in `requires` but that are never looked up as services. */
 const IMPLICIT_SERVICES: ReadonlySet<string> = new Set([Plugin.key, Scope.Scope.key]);
 
-/** Observe forks only. The manager already reports the exit of enable itself. */
+/** A captured plugin context also runs HTTP requests and job attempts as roots with their own error handling. */
 function pluginSupervisor(log: Logger): Supervisor.Supervisor {
+  const forks = new WeakSet<Fiber.Fiber<unknown, unknown>>();
   return {
-    onStart() {},
+    onStart(fiber, parent) {
+      if (parent !== undefined) forks.add(fiber);
+    },
     onBlock() {},
     onUnblock() {},
-    onEnd(_fiber, exit) {
-      if (Exit.isSuccess(exit) || Cause.hasInterruptsOnly(exit.cause)) return;
+    onEnd(fiber, exit) {
+      if (Exit.isSuccess(exit) || !forks.has(fiber) || Cause.hasInterruptsOnly(exit.cause)) return;
       // Effect runs supervisor hooks synchronously. Keep plugin data and user loggers out of that path.
       queueMicrotask(() => {
         try {
