@@ -145,6 +145,13 @@ export default definePlugin({
 });
 ```
 
+The host logs `plugin fiber failed` with the plugin id and `errorType` when a fiber forked in the
+plugin's Effect context fails or dies. This includes `forkScoped`, `forkIn` and `forkDetach`.
+The observer sees the fiber's exit before a caller can handle it at join time. Recover expected
+failures inside the forked effect to keep them silent. Success and interruption alone produce no
+log. The event neither changes the plugin's state nor restarts its task. Prefer `forkScoped` for
+background work that should stop when the plugin is disabled.
+
 A plugin's response stream that fails (an SSE whose upstream broke) cuts the client's connection,
 as any failed stream does; the host logs `plugin stream failed` with the request id and `errorType`
 under the plugin's logger, and the runtime writes nothing of its own.
