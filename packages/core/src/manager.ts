@@ -62,6 +62,7 @@ import {
   References,
   Scope,
   Semaphore,
+  Supervisor,
   Tracer,
 } from "effect";
 import { errorType, withoutErrors } from "./error-type";
@@ -454,6 +455,29 @@ const uninterrupted = (): Operation => ({ restore: effect => effect, interrupted
 /** Keys a plugin may list in `requires` but that are never looked up as services. */
 const IMPLICIT_SERVICES: ReadonlySet<string> = new Set([Plugin.key, Scope.Scope.key]);
 
+/** A captured plugin context also runs HTTP requests and job attempts as roots with their own error handling. */
+function pluginSupervisor(log: Logger): Supervisor.Supervisor {
+  const forks = new WeakSet<Fiber.Fiber<unknown, unknown>>();
+  return {
+    onStart(fiber, parent) {
+      if (parent !== undefined) forks.add(fiber);
+    },
+    onBlock() {},
+    onUnblock() {},
+    onEnd(fiber, exit) {
+      if (Exit.isSuccess(exit) || !forks.has(fiber) || Cause.hasInterruptsOnly(exit.cause)) return;
+      // Effect runs supervisor hooks synchronously. Keep plugin data and user loggers out of that path.
+      queueMicrotask(() => {
+        try {
+          log.error("plugin fiber failed", { errorType: errorType(Cause.squash(exit.cause)) });
+        } catch {
+          // A failing logger must not turn a background failure into an uncaught exception.
+        }
+      });
+    },
+  };
+}
+
 export const makePluginManager = <HostServices = never>(
   options: PluginManagerOptions<HostServices> = {}
 ): Effect.Effect<PluginManagerShape> =>
@@ -616,6 +640,9 @@ export const makePluginManager = <HostServices = never>(
         const source = holds(hostServices, service.key) ? hostServices : enabledProvider(service.key)?.provided;
         if (source) context = Context.merge(context, Context.pick(service)(source));
       }
+      const current = Context.get(context, Supervisor.Supervisor);
+      const observer = pluginSupervisor(entry.log);
+      context = Context.add(context, Supervisor.Supervisor, current ? Supervisor.combine(current, observer) : observer);
       return Context.add(context, Plugin, { id: entry.definition.id, log: entry.log });
     };
 

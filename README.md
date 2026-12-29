@@ -145,6 +145,17 @@ export default definePlugin({
 });
 ```
 
+The host logs `plugin fiber failed` with the plugin id and `errorType` when a fiber forked in the
+plugin's Effect context fails or dies. This includes `forkScoped`, `forkIn` and `forkDetach`.
+Success, interruption alone and root fibers started with a captured context stay silent. The
+event leaves the plugin's state unchanged and does not restart the task. Prefer `forkScoped`
+for background work that should stop when the plugin is disabled.
+
+The host sees each fork's exit before its caller can handle the failure. Concurrent operations
+such as `Effect.all` and `Effect.forEach` can fork internally. A failure that propagates through
+nested forks can produce one log per failed fiber, even if a caller recovers later. To keep an
+expected failure silent, handle it inside the fork or wrap each concurrent item in `Effect.exit`.
+
 A plugin's response stream that fails (an SSE whose upstream broke) cuts the client's connection,
 as any failed stream does; the host logs `plugin stream failed` with the request id and `errorType`
 under the plugin's logger, and the runtime writes nothing of its own.
