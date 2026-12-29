@@ -34,7 +34,7 @@
       "lefthook": "2.3.3",
       "nuxt": "4.7.1",
       "oxlint": "1.99.0",
-      "postgres": "4.3.0",
+      "postgres": "4.4.0",
       "tailwindcss": "4.3.5",
       "turbo": "2.11.17",
       "typebox": "1.4.12",
