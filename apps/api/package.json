@@ -3,10 +3,20 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts"
+    }
+  },
   "scripts": {
+<<<<<<< dest
     "auth": "bun src/auth-cli.ts",
     "build": "rm -rf dist && bun build src/index.ts src/auth-cli.ts --outdir dist --target bun --splitting --external @neotamia/ntplatform-cache-redis --external @neotamia/ntplatform-jobs-postgres --external @neotamia/ntplatform-jobs-bullmq --external @neotamia/ntplatform-auth-better-auth && mkdir -p migrations && cp -R ../../packages/database/migrations/. migrations/",
+=======
+    "build": "bun build src/index.ts --outdir dist --target bun --dts && mkdir -p migrations && cp -R ../../packages/database/migrations/. migrations/",
+>>>>>>> template
     "dev": "nook-run -- bun --watch src/index.ts",
+    "dev:types": "bun build src/index.ts --outdir dist --target bun --dts --watch --no-clear-screen",
     "start": "bun dist/index.js",
     "test:coverage": "bun test --coverage tests/unit tests/integration",
     "test:integration": "bun test tests/integration",
@@ -14,6 +24,7 @@
     "typecheck": "bun check"
   },
   "dependencies": {
+<<<<<<< dest
     "@casl/ability": "catalog:",
     "@neotamia/ntplatform-auth-better-auth": "workspace:*",
     "@neotamia/ntplatform-cache-memory": "workspace:*",
@@ -27,6 +38,15 @@
     "drizzle-orm": "catalog:",
     "effect": "catalog:",
     "elysia": "catalog:"
+=======
+    "@elysia/cors": "catalog:",
+    "@elysia/openapi": "catalog:",
+    "@neotamia/NTPlatform-contracts": "workspace:*",
+    "@neotamia/NTPlatform-database": "workspace:*",
+    "drizzle-orm": "catalog:",
+    "elysia": "catalog:",
+    "typebox": "catalog:"
+>>>>>>> template
   },
   "devDependencies": {
     "@neotamia/ntplatform-config": "workspace:*",

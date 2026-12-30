@@ -1,5 +1,9 @@
 {
   "extends": "../config/tsconfig/base.json",
   "compilerOptions": { "paths": { "@/*": ["./src/*"] } },
+<<<<<<< dest
   "include": ["src/**/*.ts", "tests/**/*.ts"]
+=======
+  "include": ["src/**/*.ts"]
+>>>>>>> template
 }

@@ -9,6 +9,7 @@
     "start": "bun --bun .output/server/index.mjs",
     "test:coverage": "vitest run --coverage",
     "test:unit": "vitest run",
+<<<<<<< dest
     "typecheck": "bun --bun nuxt prepare && bun check --runExternalCode && AUTH_BACKEND=better-auth bun --bun nuxt prepare && bun check --runExternalCode"
   },
   "dependencies": {
@@ -20,6 +21,19 @@
     "effect": "catalog:",
     "nuxt": "catalog:",
     "tailwindcss": "catalog:",
+=======
+    "typecheck": "bun --bun nuxt prepare && bun check --runExternalCode && bun check -p server"
+  },
+  "dependencies": {
+    "@lucide/vue": "catalog:",
+    "@neotamia/NTPlatform-api-client": "workspace:*",
+    "@neotamia/NTPlatform-contracts": "workspace:*",
+    "class-variance-authority": "catalog:",
+    "clsx": "catalog:",
+    "nuxt": "catalog:",
+    "reka-ui": "catalog:",
+    "tailwind-merge": "catalog:",
+>>>>>>> template
     "vue": "catalog:",
     "vue-router": "catalog:"
   },
