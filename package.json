@@ -85,7 +85,7 @@
     "typescript": "catalog:"
   },
   "overrides": {
-    "tar": "8.1.12"
+    "tar": "8.2.2"
   },
   "engines": {
     "bun": "1.5.0"
