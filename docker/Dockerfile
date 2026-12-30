@@ -5,9 +5,12 @@ COPY package.json bun.lock bunfig.toml ./
 COPY apps/api/package.json ./apps/api/
 COPY apps/web/package.json ./apps/web/
 COPY packages/api-client/package.json ./packages/api-client/
+<<<<<<< dest
 COPY packages/auth-better-auth/package.json ./packages/auth-better-auth/
 COPY packages/cache-memory/package.json ./packages/cache-memory/
 COPY packages/cache-redis/package.json ./packages/cache-redis/
+=======
+>>>>>>> template
 COPY packages/config/package.json ./packages/config/
 COPY packages/core/package.json ./packages/core/
 COPY packages/dashboard/package.json ./packages/dashboard/

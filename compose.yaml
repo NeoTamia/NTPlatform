@@ -14,9 +14,12 @@ x-workspace: &workspace
     - api-node-modules:/workspace/apps/api/node_modules
     - web-node-modules:/workspace/apps/web/node_modules
     - api-client-node-modules:/workspace/packages/api-client/node_modules
+<<<<<<< dest
     - auth-better-auth-node-modules:/workspace/packages/auth-better-auth/node_modules
     - cache-memory-node-modules:/workspace/packages/cache-memory/node_modules
     - cache-redis-node-modules:/workspace/packages/cache-redis/node_modules
+=======
+>>>>>>> template
     - config-node-modules:/workspace/packages/config/node_modules
     - contracts-node-modules:/workspace/packages/contracts/node_modules
     - core-node-modules:/workspace/packages/core/node_modules
@@ -31,7 +34,7 @@ x-workspace: &workspace
 
 services:
   postgres:
-    image: postgres:18.4-trixie@sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636
+    image: postgres:18.7-trixie@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
     environment:
       POSTGRES_DB: app
       POSTGRES_PASSWORD: app
@@ -141,9 +144,12 @@ volumes:
   api-node-modules:
   web-node-modules:
   api-client-node-modules:
+<<<<<<< dest
   auth-better-auth-node-modules:
   cache-memory-node-modules:
   cache-redis-node-modules:
+=======
+>>>>>>> template
   config-node-modules:
   contracts-node-modules:
   core-node-modules:
